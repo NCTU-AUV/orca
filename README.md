@@ -45,7 +45,7 @@ deploy/jetson/view.sh                    # 轉埠，Foxglove 開 ws://localhost:
 deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/jetson/logs/session/
 ```
 
-拔線後沒辦法中止，只能靠樹的逾時和 kill switch。任務結束、逾時、出錯都會上鎖，船浮上來。
+拔線後沒辦法中止，只能靠樹的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會上鎖，船浮上來。
 
 ### 實機（筆電＋RPi）
 
@@ -125,6 +125,7 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 | `src/orca_cam_bridge/` | 接收 RPi 轉出的相機影像，發布成跟 `realsense2_camera` 一樣的 topic（只有 RPi 轉接時用） |
 | `src/orca_perception/` | 物件偵測節點（RF-DETR），前視、底部相機共用一個模型；筆電用 PyTorch，Jetson 用 TensorRT |
 | `src/orca_mission/` | 行為樹決策層：任務流程寫在 `trees/*.yaml`（旁邊有產生出來的流程圖 `.md`），見 [README](src/orca_mission/README.md) |
+| `src/orca_safety/` | 安全節點。目前只有 kill switch（`kill_switch`）：讀霍爾感測器（GPIO），磁鐵移開就讓飛控上鎖，只在 Jetson 上跑 |
 | `src/orca_session/` | 場次紀錄的共用部分：紀錄放哪裡、標記（`/session/marker`、`markers.csv`）、飛控參數快照、rosbag 切片。實機的 `deploy/laptop/*.sh` 透過 [`deploy/common.sh`](deploy/common.sh) 使用 |
 | `sim/` | Gazebo 世界與模型、自寫的 gz 外掛、SITL 啟動腳本 |
 | `firmware/ardusub/` | 飛控參數：實機快照、SITL |
@@ -134,7 +135,7 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 | `tools/` | 水池測試腳本、鍵盤操控（`teleop/keyboard.py`）、系統辨識（`sysid/`）、CAD 轉模擬網格（`cad/`）等不屬於 ROS package 的工具 |
 | `docs/` | 架構、操作、排錯紀錄；`docs/archive/` 是已完成的計畫書、需求書 |
 
-之後會加的 package（用到時再建）：`orca_safety`（漏水、電池、kill switch、節點看門狗）、`orca_localization`、`orca_actuators`（電磁鐵、投放）、`orca_description`（URDF、TF）、`orca_bringup`（同一台機器上多個節點的 launch）。
+之後會加的 package（用到時再建）：`orca_safety` 再加漏水、電池、節點看門狗；`orca_localization`、`orca_actuators`（電磁鐵、投放）、`orca_description`（URDF、TF）、`orca_bringup`（同一台機器上多個節點的 launch）。
 
 ## 開發
 

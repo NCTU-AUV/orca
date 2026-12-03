@@ -13,6 +13,7 @@
 #   camera           realsense2_camera 直接讀 D435i → /camera/camera/color/*（跟筆電轉接時的 topic 一樣）
 #   object_detector  RF-DETR（TensorRT FP16）：影像 → /detections
 #   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml）+ auv_adapter
+#   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
 #   recorder         全程把所有 topic 錄成 rosbag（MCAP），錄進目前場次
 #   marker_log       把標記（/session/marker）寫進目前場次的 markers.csv
 #   foxglove         foxglove_bridge（只聽 127.0.0.1:8765），筆電用 ssh 轉埠連進來看（../../tools/foxglove/）
@@ -104,6 +105,19 @@ services:
     stop_grace_period: 20s
     command: [bash, /opt/orca_ws/install/orca_bridge/share/orca_bridge/bridge.sh, serial]
 
+  # 霍爾感測器接在 J401 排針 Pin 29（gpiochip0 line 105）：有磁鐵 = 正常運行，沒磁鐵 = kill，
+  # 飛控解鎖著就直接經 mavros 上鎖。說明見 src/orca_safety/orca_safety/kill_switch.py、
+  # 接線見 docs/hardware/kill-switch-hall.md
+  kill_switch:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    devices:
+      - /dev/gpiochip0
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+    command: [ros2, run, orca_safety, kill_switch]
+
   # 全程錄影，同 deploy/laptop（說明見那邊）。不錄沒壓縮的影像
   recorder:
     <<: [*ros, *base]
@@ -155,6 +169,7 @@ services:
       <<: *ros-env
       ORCA_TREES_DIR: /opt/orca_ws/src/orca_mission/trees
       ORCA_MISSION_CONFIG_DIR: /opt/orca_ws/src/orca_mission/config
+      ORCA_KILL_SWITCH: "1"         # 開始前要收到 /kill_switch 而且磁鐵在（WaitReady），kill 中不解鎖
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro

@@ -15,6 +15,7 @@ class Snapshot:
     depth: float = math.nan         # [m]，往下為正；沒有資料時 NaN
     heading: float = math.nan       # [deg]，順時針為正；沒有資料時 NaN
     adapter_alive: bool = False
+    killed: object = None           # /kill_switch：True = kill、False = 正常運行；1 秒內沒收到是 None
     cameras_ready: frozenset = frozenset()      # 收到 camera_info 的相機
     detections_t: float = -math.inf            # 最後一次收到 /detections
     frames: dict = field(default_factory=dict)  # Perception.snapshot()

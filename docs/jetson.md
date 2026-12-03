@@ -7,6 +7,8 @@
  D435i ─USB─> camera（realsense2_camera）─> /camera/camera/color/* ─> object_detector（TensorRT）─> /detections
                                                                                        │
  AET-H743 ─USB─> fc_adapter（mavros serial + auv_adapter）<── /auv_control ── mission（背景，orca-mission）
+                    ↑ /mavros/cmd/arming（上鎖）
+ 霍爾感測器 ─GPIO─> kill_switch ─> /kill_switch（mission 開始前檢查）
                  recorder（全程 rosbag）、marker_log、foxglove_bridge（127.0.0.1:8765）
 
  筆電 ─ssh（網路線或 Wi-Fi）─> 下指令；view.sh 轉埠看 Foxglove；pull.sh 拉紀錄；sync.sh 同步程式

@@ -1,0 +1,90 @@
+# 霍爾感測器 kill switch：實測紀錄
+
+2026-11-26 在 Orin 上測試，用來實作軟體 kill switch。
+
+## 元件和接點
+
+- **感測器**：Keyes KY-003。霍爾元件是 A3144，開集極輸出，板上有接到 VCC 的 10 kΩ 上拉電阻。低電位有效（active low）：有磁鐵時輸出 0。只對南極有反應。
+- **主機**：Orin NX，載板 Seeed reComputer J401 v1.0。
+- **訊號腳**：J401 排針 Pin 29（`GPIO01`，`PQ.05`）＝ `gpiochip0` line 105。
+
+## 接線
+
+| 模組 | 線色 | 3.3V 接法 | 5V 接法（僅暫時測試） |
+|---|---|---|---|
+| VCC | 橘 | Pin 1（3V3） | Pin 2（5V） |
+| GND | 紅 | Pin 9 | Pin 9 |
+| S | 黃 | Pin 29 | Pin 29 |
+
+5V 接法會讓 S 被上拉到 5V，直接灌進 3.3V 的 GPIO，只能在測試時短時間使用（見[電壓限制](#電壓限制)）。插拔黃線前，先把磁鐵貼在感測器上，讓 S 維持在 0V。
+
+## 測試結果
+
+- **3.3V 供電**：霍爾元件不動作，跟 A3144 規格要求的 4.5V 以上一致。
+- **5V 供電**：運作正常。一次動作只產生一個邊緣，沒有抖動。
+- **orin2 重測**（2026-12-03，同樣接在 Pin 29 ＝ line 105）：結果和 Orin 一樣，有磁鐵讀 0、沒磁鐵讀 1，邊緣乾淨，沒有快速來回切換。
+- **orin2 上跑 `kill_switch` 節點**（2026-12-03，5V 供電）：磁鐵在上面時，讀值會自己變成 1（誤 kill），原因還沒查明。每次都是單次切換、之後維持好幾分鐘，沒有來回抖動。`docker compose logs kill_switch` 的紀錄：
+
+  | 時間 | 讀值 | 磁鐵 |
+  |---|---|---|
+  | 20:43:23 | 1（kill） | 在上面（節點剛啟動）：**異常** |
+  | 20:47:57 | 0 | 沒動，自己恢復 |
+  | 20:49:05 | 1（kill） | 拿開 |
+  | 20:59:26 | 0 | 放回 |
+  | 21:06:01 | 1（kill） | 使用者表示沒碰：**異常** |
+  | 21:13:13 | 0 | 放上（最後一筆） |
+
+  - 推測：磁場剛好落在 A3144 的動作點和釋放點之間（距離、極性、溫度漂移），其次是 GND 接觸不良（斷線表格 ④）。
+  - 還沒做的驗證：磁鐵貼緊印字面、用膠帶固定放 15 分鐘以上；翻面比較；讀到 1 時看 KY-003 的 LED 亮不亮；晃 GND 線看讀值會不會跳。
+  - 觸發距離：未記錄
+  - 會觸發的磁極和元件面：未記錄
+  - 隔著艙殼：未記錄
+
+**斷線時的讀值**（5V 供電）：
+
+| 情況 | 有磁鐵 | 沒磁鐵 |
+|---|---|---|
+| ① 全部接好 | 0 | 1 |
+| ② 拔掉 S | 0 | 0 |
+| ③ S 接著，拔掉 VCC | 0 | 0 |
+| ④ S 接著，拔掉 GND | 1 | 1 |
+
+②③ 讀 0，是因為 Pin 29 預設有內部下拉電阻。④ 讀 1，是因為霍爾元件沒接地，無法把 S 拉低，只剩模組的上拉電阻把 S 拉到 VCC。
+
+## 電壓限制
+
+J401 的 GPIO 是 3.3V 邏輯，官方文件沒有寫可以承受 5V，所以一律當作不能接 5V。Pin 2 和 Pin 4 是 5V 電源輸出，只能拿來供電，不代表 GPIO 能承受 5V。
+
+- [reComputer Jetson GPIO](https://wiki.seeedstudio.com/reComputer_Jetson_GPIO)：「The voltage level per GPIO pin is 3.3V」
+- [J401 Carrier Board Interfaces Usage](https://wiki.seeedstudio.com/J401_carrierboard_Hardware_Interfaces_Usage/)
+
+## 決定
+
+2026-12-03 改成**有磁鐵 = 正常運行，沒磁鐵 = kill**（讀值 0 = 運行，1 = kill），用法跟拔掉安全鑰匙一樣。11-26 原本定的是有磁鐵 = kill。
+
+- kill 時 `kill_switch` 直接經 mavros 讓飛控上鎖，不經 adapter，見 [`kill_switch.py`](../../src/orca_safety/orca_safety/kill_switch.py)。
+- kill 後鎖住（latch）：任務在飛控被上鎖時就結束了，磁鐵放回去也不會自動解鎖，要重新跑 `./mission.sh`。
+- 極性反過來之後，斷線表格的意義跟著變：S 或 VCC 鬆脫讀 0，被當成正常運行，kill 失效；GND 鬆脫讀 1，會 kill，是安全的方向。
+
+## 待辦
+
+- [ ] **降壓方式要重新選**：原本打算在 Pin 29 和 GND 之間加分壓電阻，是照「有磁鐵 = kill」設計的；在新極性下 S 或 VCC 鬆脫時讀 0，等於繼續運行，不安全。BSS138 level shifter 反而變成比較好的選擇：兩側都有上拉電阻，任何一條線鬆脫都讀 1，也就是 kill。接上前要實測斷線表格。
+- [ ] **確認可以接受的限制**：軟體 kill 要靠 Jetson、ROS 和 mavros 都正常運作，Jetson 當機時就失效。
+- [ ] **確認 SAUVC 規則**：是否要求 kill switch 直接切斷推進器電源。如果是，軟體 kill 只能當輔助。
+
+## 指令
+
+在 Jetson 上（`ssh orin`、`ssh orin2`）。`kill_switch` 容器在跑時會佔住這條 GPIO，`gpioget` 會回 `Device or resource busy`，改看 topic：
+
+```bash
+cd ~/workspace/orca/deploy/jetson
+docker compose logs -f kill_switch                                                  # 狀態改變時印一行
+docker compose exec kill_switch bash -ic 'ros2 topic echo /kill_switch'             # true = kill
+```
+
+`kill_switch` 沒在跑時（`docker compose stop kill_switch`）直接讀 GPIO：
+
+```bash
+gpioget gpiochip0 105    # 讀目前的值
+gpiomon gpiochip0 105    # 即時看邊緣：FALLING = 磁鐵靠近，RISING = 磁鐵移開
+```

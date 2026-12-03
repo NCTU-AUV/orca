@@ -8,9 +8,9 @@
 | 介面 | `orca_bridge`（mavros + `auv_adapter.py`） | 20 Hz 送搖桿指令 | `/auv_control` 轉成 MAVLink：模式、解鎖、六自由度 effort、目標深度、目標航向 |
 | 感知 | `orca_perception` | 跟相機同步，前視 15 fps | 影像 → `/detections` |
 | 決策 | `orca_mission`（py_trees） | 行為樹 10 Hz、指令 20 Hz | 偵測結果 + 飛控狀態 → `/auv_control`。任務層（行為樹：順序、重試、逾時、就緒檢查、歸零、解鎖）與執行層（TaskRunner + 執行器：送目標深度、目標航向、正規化 surge／sway）分開，見 [src/orca_mission/README.md](../src/orca_mission/README.md) |
-| 安全（未來） | `orca_safety` | | 監看飛控與各節點，有問題時中止任務 |
+| 安全 | `orca_safety` | 50 Hz 讀 GPIO | kill switch（`kill_switch`）：磁鐵移開就經 mavros 讓飛控上鎖。漏水、電池、節點看門狗之後加 |
 
-AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、浮上來：
+AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、浮上來；另外人可以拿掉磁鐵（kill switch）讓船上鎖：
 
 1. `orca_mission`：樹結束（完成、逾時、失敗）、程式出錯、收到 SIGTERM（`./stop.sh`）都會 MANUAL、全 0、上鎖。
 2. `auv_adapter`：上層 5 秒沒送 `/auv_control`（mission 被強制結束、沒走收尾）就上鎖。
@@ -21,6 +21,7 @@ AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、
 ## 介面
 
 - `/auv_control`（`orca_msgs/AuvControl`）：上層唯一的控制出口，欄位說明在 [`AuvControl.msg`](../src/orca_msgs/msg/AuvControl.msg) 的註解。上層要以 20 Hz 持續發送：adapter 超過 0.5 秒沒收到就改送中位（不切模式、不上鎖），超過 5 秒而且飛控還解鎖著就上鎖（上層被強制結束、沒走收尾時，船才會浮上來）。同一時間只能有一個程式發（鍵盤、水池測試腳本、之後的 `orca_mission` 擇一）。
+- `/kill_switch`（`std_msgs/Bool`，10 Hz）：`true` = kill（磁鐵移開，或 GPIO 讀不到）。只有 Jetson 有。kill 時 `kill_switch` 自己呼叫 `/mavros/cmd/arming` 上鎖，不經 adapter；`orca_mission` 只拿它做開始前的檢查（`ORCA_KILL_SWITCH=1` 時，收不到或是 kill 就不開始、不解鎖）。磁鐵放回去不會自動解鎖，任務在被上鎖時已經結束，要重新啟動。
 - `/auv_adapter/zero`（`std_srvs/Trigger`）：以當下的深度與航向為 0。剛下水、浮在水面時呼叫一次。
 - `/camera/camera/color/image_raw`、`camera_info`：前視相機，名稱跟 `realsense2_camera` 預設一樣，換相機來源時下游不用改。`frame_id` 是 `camera_color_optical_frame`。
 - `/bottom_camera/image_raw`、`camera_info`：底部相機，`frame_id` 是 `bottom_camera_optical_frame`。模擬已經有；實機還沒接（RPi 轉接沒有這一路，Jetson 上之後用 `usb_cam` 之類的 driver 發這兩個 topic 即可）。
