@@ -1,6 +1,6 @@
 # 過門（行為樹），先轉向對準門再鎖航向。流程圖：gate_pass_yaw.md（render_tree 產生）
 # 跟 gate_pass.yaml 的差別：下潛之後先原地轉 yaw，讓門中心落在船頭正前方，對準後把當下的航向鎖住；
-# 之後的流程（sway 平移對準 → 接近 → 盲走 → 停 → 上鎖）跟 gate_pass.yaml 一樣，航向不再變。
+# 之後的流程（sway 平移對準 → 接近 → 盲走 → 停 → U-turn → 回程過門 → 上浮）跟 gate_pass.yaml 一樣。
 #
 #   ros2 run orca_mission mission gate_pass_yaw                   # 實機（會列檢查清單、等 Enter）
 #   ros2 run orca_mission mission gate_pass_yaw --no-checklist    # 模擬
@@ -11,12 +11,14 @@ name: gate_pass_yaw
 description: >
   歸零（浮在水面）→ 解鎖 → 下潛 → 原地轉 yaw 對準門（門中心方位 ≤ ±align_tol 度）→
   鎖住當下的航向 → 原地用 sway 平移，讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→
-  前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 上鎖。
+  前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 →
+  原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
 
 vars:
   depth: 0.30           # 過門深度 [m]
   surge: 0.2            # 前進推力
   pass_s: 7.0           # 完全看不到門之後盲走幾秒（水平沒有定位，只能用時間估）
+  return_s: 12.0        # U-turn 之後往回走幾秒再上浮（要比過門後走的距離長，才會整個穿回門）
   labels: [gate, qualification_gate]
   min_score: 0.5
   align_tol: 3.0        # 轉向對準的門檻：門中心的方位角 ≤ ±align_tol 度
@@ -47,7 +49,7 @@ root:
 
     - type: Sequence
       name: 下水之後
-      timeout: 180      # 從解鎖後算，整段的上限
+      timeout: 240      # 從解鎖後算，整段的上限（含 U-turn 回程）
       children:
         - type: Dive
           name: 下潛
@@ -81,4 +83,17 @@ root:
           seconds: $pass_s
 
         - {type: Hold, name: 停, seconds: 2.0}
-        - {type: Finish, name: 上鎖}
+
+        # 二次過門：不用視覺，原地轉 180°（相對目前鎖住的航向），照新航向往回直走，然後上浮
+        - type: TurnTo
+          name: U-turn
+          yaw: 180
+          relative: true
+          timeout: 20
+
+        - type: Cruise
+          name: 回程過門
+          surge: $surge
+          seconds: $return_s
+
+        - {type: Finish, name: 上浮（上鎖）}

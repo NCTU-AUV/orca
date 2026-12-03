@@ -167,7 +167,7 @@ def test_find_tree():
 
 def test_mermaid_and_generated_docs_up_to_date():
     text = mermaid(read(os.path.join(TREES, 'gate_pass.yaml')))
-    assert text.startswith('flowchart TD') and '對準門' in text and '⏱ 180 s' in text
+    assert text.startswith('flowchart TD') and '對準門' in text and '⏱ 240 s' in text
     assert render_main(['--check']) == 0, '跑 ros2 run orca_mission render_tree 重新產生 trees/*.md'
 
 

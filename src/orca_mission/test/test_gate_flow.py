@@ -1,6 +1,7 @@
 """過門的行為樹（trees/gate_pass.yaml）在平面模型裡跑。
 
-流程：下潛 → 航向鎖住、只用 sway 平移對準（CenterGate）→ 接近（直到完全看不到門）→ 盲走 → 停。
+流程：下潛 → 航向鎖住、只用 sway 平移對準（CenterGate）→ 接近（直到完全看不到門）→ 盲走 → 停
+→ U-turn（TurnTo 180°）→ 不看門往回直走（二次過門）→ 上浮。
 其餘情境：跟丟、逾時、資料中斷。
 
     cd src/orca_mission && python3 -m pytest test/
@@ -15,10 +16,13 @@ from py_trees.common import Status
 from harness import CX, GATE_W, W, Harness, World
 from orca_mission.bt.loader import read
 from orca_mission.task_runner import Mode
+from orca_mission.vehicle import wrap
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
 GATE_PASS = os.path.join(TREES, 'gate_pass.yaml')
-ORDER = ['Dive', 'CenterGate', 'ApproachGate', 'Cruise', 'Hold']
+ORDER = ['Dive', 'CenterGate', 'ApproachGate', 'Cruise', 'Hold', 'TurnTo', 'Cruise']
+FIRST = 5               # 前 5 段是第一次過門（U-turn 之前）
+RETURN_S = 12.0         # gate_pass.yaml 的 return_s
 
 
 def spec_with(**task_params):
@@ -35,20 +39,41 @@ def spec_with(**task_params):
     return read(copy.deepcopy(spec))
 
 
-def assert_passed(h):
+def seg_cmds(segs):
+    return [c for _, cmds in segs for _, c in cmds]
+
+
+def duration(seg):
+    return seg[1][-1][0] - seg[1][0][0]
+
+
+def assert_passed(h, yaw0=0.0):
+    """yaw0：歸零時的世界航向。"""
     w = h.world
     assert h.status == Status.SUCCESS, h.logs
     assert w.cross_y is not None, '沒有通過門的平面'
     assert abs(w.cross_y) < GATE_W / 2 - 0.3, f'通過時偏離門中心 {w.cross_y:+.2f} m'
     assert not w.surged_blind
     assert h.task_order() == ORDER, h.task_order()
-    # 航向從解鎖起就鎖在歸零時的 0°，整個流程都不轉
-    assert {round(c.target_yaw, 6) for t in ORDER for c in h.cmds(t)} == {0.0}
+    segs = h.segments()
+    first, (_, turn), back = segs[:FIRST], segs[FIRST], segs[FIRST + 1]
+    # 第一次過門：航向從解鎖起就鎖在歸零時的 0°，不轉
+    assert {round(c.target_yaw, 6) for c in seg_cmds(first)} == {0.0}
     assert all(c.surge == 0 and c.sway == 0 for t in ('Dive', 'Hold') for c in h.cmds(t))
     assert all(c.surge == 0 for c in h.cmds('CenterGate'))      # 對準完才往前
     assert all(c.sway == 0 for c in h.cmds('Cruise'))
-    assert all(abs(c.target_depth - 0.30) < 1e-9 for t in ORDER for c in h.cmds(t))
-    # 結束：Finish 節點上鎖
+    assert all(abs(c.target_depth - 0.30) < 1e-9 for c in seg_cmds(segs))
+    # U-turn：原地轉 180°，轉速受 Shaper 限制；之後照轉完的航向往回直走 return_s 秒，二次過門
+    assert all(c.surge == 0 and c.sway == 0 for _, c in turn)
+    yaws = [c.target_yaw for _, c in turn]
+    assert max(abs(wrap(b - a)) for a, b in zip(yaws, yaws[1:])) <= 30.0 * 0.05 + 1e-6
+    assert {round(c.target_yaw, 6) for _, c in back[1]} == {-180.0}
+    assert all(c.surge == 0.2 for _, c in back[1])
+    assert duration(back) == pytest.approx(RETURN_S, abs=0.15)
+    assert abs(wrap(w.yaw - (yaw0 + 180.0))) < 2.0
+    assert w.cross_back_y is not None, '回程沒有穿回門的平面'
+    assert abs(w.cross_back_y) < GATE_W / 2 - 0.3, f'回程偏離門中心 {w.cross_back_y:+.2f} m'
+    # 結束：Finish 節點上鎖（上浮）
     assert h.runner.mode == Mode.FINISH and not h.armed
 
 
@@ -62,6 +87,7 @@ def run(world, spec=GATE_PASS):
     h = Harness(world, spec)
     h.lateral_at = {}
     h.ahead_at = {}
+    h.yaw_at = {}
     step = world.step
 
     def logged(cmd):        # 記錄每一步「門中心在船頭方向的左右偏離」與「前方還有多遠」
@@ -69,6 +95,7 @@ def run(world, spec=GATE_PASS):
         dx, dy = world.gate_xy[0] - world.x, world.gate_xy[1] - world.y
         h.lateral_at[round(h.t, 3)] = -dx * s + dy * c
         h.ahead_at[round(h.t, 3)] = dx * c + dy * s
+        h.yaw_at[round(h.t, 3)] = world.yaw
         step(cmd)
     world.step = logged
     h.run()
@@ -95,11 +122,23 @@ def test_gate_on_the_left_sways_left():
     assert abs(lateral_when_centered(h)) <= 0.1 * GATE_W + 0.05
 
 
+def test_small_offset_uses_min_sway():
+    """偏離只比門檻大一點（0.25 m ≈ 0.17 門寬）：sway 至少 sway_min，很快就對準，不會卡到 give_up_s。"""
+    h = run(World(gate_xy=(6.0, 0.25)))
+    assert_passed(h)
+    moving = [c.sway for c in h.cmds('CenterGate') if c.sway != 0]
+    assert moving and min(moving) >= 0.08 - 1e-9                # 增益算出來只有約 0.04
+    center = h.segments()[1][1]
+    assert center[-1][0] - center[0][0] < 10.0
+    assert not any('秒內沒對準' in line for line in h.logs), h.logs
+
+
 def test_heading_off_keeps_heading():
     """歸零時船頭偏右 10°：不轉回來，照鎖住的航向平移、斜著過門。"""
     h = run(World(gate_xy=(6.0, 1.0), yaw=10.0))
-    assert_passed(h)
-    assert abs(h.world.yaw - 10.0) < 1.0
+    assert_passed(h, yaw0=10.0)
+    first_cruise = h.segments()[3][1]
+    assert abs(h.yaw_at[round(first_cruise[-1][0], 3)] - 10.0) < 1.0
 
 
 def test_center_tol_from_vars():
@@ -116,7 +155,7 @@ def test_approach_until_gate_gone_then_blind_7s():
     assert_passed(h)
     assert any('近距離完全看不到門' in line for line in h.logs), h.logs
     approach = [t for t, name, _ in h.trace if name == 'ApproachGate']
-    cruise = [t for t, name, _ in h.trace if name == 'Cruise']
+    cruise = [t for t, _ in h.segments()[3][1]]
     # 門框寬 0.7 大約在 1.55 m；ApproachGate 不看寬度，要到 1 m 內、看不到門之後才開始盲走
     assert h.ahead_at[round(approach[-1], 3)] < h.world.min_range
     assert any(c.surge > 0 for t, name, c in h.trace if name == 'ApproachGate' and h.ahead_at[round(t, 3)] < 1.5)
@@ -195,8 +234,17 @@ def test_override_vars():
     h.run()
     assert h.status == Status.SUCCESS, h.logs
     assert all(abs(c.target_depth - 0.5) < 1e-9 for c in h.cmds('Cruise'))
-    cruise_t = [t for t, name, _ in h.trace if name == 'Cruise']
-    assert cruise_t[-1] - cruise_t[0] == pytest.approx(3.0, abs=0.15)
+    segs = h.segments()
+    assert duration(segs[3]) == pytest.approx(3.0, abs=0.15)
+
+
+def test_return_s_from_vars():
+    """return_s 改成 20：U-turn 之後往回走 20 秒才上浮，走得比預設遠。"""
+    h = run(World(gate_xy=(6.0, 0.0)), read(GATE_PASS, {'return_s': 20}))
+    assert h.status == Status.SUCCESS, h.logs
+    assert h.task_order() == ORDER
+    assert duration(h.segments()[-1]) == pytest.approx(20.0, abs=0.15)
+    assert h.world.x < 6.0 - 3.0                                # 穿回門之後又走了好幾公尺
 
 
 def test_smoke_tree_without_gate():

@@ -41,6 +41,7 @@ class World:
         self.min_range, self.max_range, self.has_gate = min_range, max_range, has_gate
         self.max_depth = max_depth  # 池子的深度（測試「到不了目標深度」用）
         self.cross_y = None         # 通過門的平面時，相對門中心的橫向位置
+        self.cross_back_y = None    # 往回（x 變小）穿過門的平面時，相對門中心的橫向位置
         self.surged_blind = False   # 還沒看過門就前進過
 
     def detect(self):
@@ -77,6 +78,8 @@ class World:
         self.y += (self.u * s + self.v * c) * DT
         if x0 < self.gate_xy[0] <= self.x:
             self.cross_y = self.y - self.gate_xy[1]
+        elif self.cross_y is not None and x0 > self.gate_xy[0] >= self.x:
+            self.cross_back_y = self.y - self.gate_xy[1]
 
 
 DRUM_D, DRUM_H = 0.6, 0.3
@@ -215,6 +218,18 @@ class Harness:
     def task_order(self):
         names = [name for _, name, _ in self.trace if name]
         return [name for i, name in enumerate(names) if i == 0 or names[i - 1] != name]
+
+    def segments(self):
+        """[(執行器名稱, [(t, Command)])]：依序每一段連續跑同一個執行器的區段（同一種可以出現好幾段）。"""
+        out = []
+        for t, name, c in self.trace:
+            if not name:
+                continue
+            if out and out[-1][0] == name:
+                out[-1][1].append((t, c))
+            else:
+                out.append((name, [(t, c)]))
+        return out
 
     def cmds(self, task):
         return [c for _, name, c in self.trace if name == task]
