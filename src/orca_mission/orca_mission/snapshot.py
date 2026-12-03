@@ -20,6 +20,9 @@ class Snapshot:
     frames: dict = field(default_factory=dict)  # Perception.snapshot()
     last_seen: dict = field(default_factory=dict)   # label → Sighting
     dropper_holding: object = None  # 放球機構：True 吸住、False 放開、None 沒有回報（/ball_dropper/holding）
+    flare_order: str = ''           # 水下通訊收到的 flare 順序（例如 R-B-Y），還沒收到是空字串
+    pose: tuple = (0.0, 0.0)        # 推算的位置（localizer.py 的 zero 框：歸零時船頭 +x、右舷 +y）[m]
+    flare_map: dict = field(default_factory=dict)  # 看過的 flare 推算位置：label → (x, y, 觀測次數)
 
     @property
     def state_ok(self):

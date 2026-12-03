@@ -60,6 +60,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 cd deploy/sim
 WORLD=orca_pool.sdf ./mission.sh smoke_test    # 動作測試，空池，不需要相機
 SEED=7 WORLD=sauvc_final.sdf ./mission.sh      # 決賽主場地的隨機佈局（SEED=random 隨機挑；同一個 SEED 佈局一樣），見 world-2027.md
+START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit   # 從投完球的位置出發（可以加 SEED），見 world-2027.md
 UNDERWATER=0 ./mission.sh                      # 關掉水下效果（乾淨明亮的畫面）
 UNDERWATER_STRENGTH=0.5 ./mission.sh           # 水下效果的強度，預設 1.0；0.5 更清澈、2 更混
 RECORD=0 ./mission.sh                          # 不錄 rosbag

@@ -14,3 +14,16 @@ random_layout() {
   fi
   python3 "$(dirname "${BASH_SOURCE[0]}")/../../tools/sim/layout.py" "$1" --seed "$SEED"
 }
+
+# 出發位置：用 source 載入後
+#   start_point <世界檔>      START 沒設：原樣印出 <世界檔>
+#                             START=drop：用 tools/sim/start_at.py 改成從投完球的位置（藍 drum 正上方）出發，
+#                             產生 sim/worlds/generated/<世界>_drop.sdf，印出它。要在 random_layout 之後呼叫
+# 用法：WORLD=$(start_point "$WORLD")
+start_point() {
+  if [[ -z ${START:-} ]]; then
+    echo "$1"
+    return 0
+  fi
+  python3 "$(dirname "${BASH_SOURCE[0]}")/../../tools/sim/start_at.py" "$1" --at "$START"
+}

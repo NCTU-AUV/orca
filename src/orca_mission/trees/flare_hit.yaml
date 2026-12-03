@@ -1,0 +1,168 @@
+# 撞柱（SAUVC 2027 §9.4 Communication & Localization，行為樹）。流程圖：flare_hit.md（render_tree 產生）
+# 從投球完的位置（drum 正上方）出發，把紅／黃／藍三支 flare 頂端的高爾夫球撞掉：每支 20 分，照順序再加 60 分。
+# 順序由水下通訊給（config/orca.yaml 的 comms.flare_order_topic，例如 R-B-Y）；等 order_wait_s 秒沒收到
+# 就用預設的 default_order（之後才收到的會蓋過它）。
+# 撞完不驗證球有沒有掉（偵測沒有高爾夫球這一類），衝的時候多走一段當保險。
+#
+#   ros2 run orca_mission mission flare_hit                     # 實機（會列檢查清單、等 Enter）
+#   ros2 run orca_mission mission flare_hit --no-checklist      # 模擬
+#   START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit     # 模擬，從藍 drum 正上方出發（deploy/sim）
+#
+# 深度固定（depth），整段不換深度。每一支：PickFlare（決定顏色）→ Search（原地掃一圈，沒看到就照 legs
+#   走一段再掃；之前看過的先往推算的位置走；走的時候前面近處有 flare 就停下來掃，不會順手撞掉別支，
+#   快出 arena_bounds 就不走了）→ AlignTo
+#   → ApproachFlare（估的距離 ≤ near_dist）→ Cruise（衝過去）→ MarkHit → Cruise（後退）。
+# 對準、接近時跟丟（常常是在偵測距離邊上看到的）：再找一次（地圖上推算在遠處就先往那裡走）再撞。找不到（search_timeout）：跳過這支（ForceSuccess），之後改成最近的先撞
+# （順序亂了、60 分拿不到，不再花時間找特定顏色），最後再回頭補撞跳過的。
+# 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
+name: flare_hit
+description: >
+  歸零（浮在 drum 正上方的水面）→ 解鎖 → 下潛 → 等水下通訊的 flare 順序（3 秒沒收到就用預設的）→
+  三支各自：決定顏色 → 原地掃一圈找它（沒看到就照 legs 走一段再掃）→ 轉向對準 → 接近到約 2 m →
+  盲衝過去 → 記成撞過 → 後退 → 補撞跳過的 → 上鎖。深度全程固定。
+
+vars:
+  # 深度是飛控的讀數：歸零時船浮在水面，船的中心已經在水面下約 0.2 m（模擬 0.21 m），實際深度 = 讀數 + 0.2。
+  # 池深 2 m：flare 頂端（球）在實際 1.2 m、底在 2.0 m。
+  depth: 1.0            # 整段固定的深度（找、對準、接近、衝撞都一樣）：船身（高約 28 cm）實際在 1.06～1.34 m，
+                        # 撞球（約 1.16～1.2 m）和桿子最上面 14 cm，力臂大、桿子容易歪；定深誤差 ±5 cm 也還撞得到。
+                        # 2026-12-03 模擬用 1.3（實際撞在離桿底 0.42 m）只把 flare 推走、球沒掉。
+                        # 相機（實際約 1.2 m）跟 flare 頂端差不多高，約 1.9 m 內 flare 下半截出畫面
+  min_score: 0.5
+  order_wait_s: 3.0     # 下潛後等 flare 順序最多幾秒（投球之前就收到的話馬上往下走）
+  default_order: R-Y-B  # 等不到（或看不懂）水下通訊的順序時用這個；之後才收到的會蓋過它。
+                        # 空字串（-p default_order=""）：改成最近的先撞
+  # 找 flare 時走的路線：[[航向, 秒], ...]，航向相對歸零時的船頭（跟起始區的船頭一樣：0 朝導航門）。
+  # 偵測距離只有約 4～6 m（紅 4、黃藍 6；2026-12-03 模擬），從 drum 原地掃常常看不到。
+  # 第一支：先往導航門的方向（180°）走進 flare 帶，再沿帶子（±90°）來回找
+  legs_first: [[180, 12], [90, 15], [90, 15], [-90, 45], [-90, 15]]
+  # 之後的：已經在 flare 帶裡，沿帶子來回找（2026-12-03 模擬沒有範圍限制時，往 +90° 撞了 x = 50 的池壁兩次；
+  # 現在走到 arena_bounds 邊上就停）
+  legs_next: [[90, 15], [90, 15], [-90, 45], [-90, 15]]
+  search_surge: 0.25    # 找的時候走的推力
+  # 推算位置（localizer.py）：看過的 flare 會記在地圖上，之後要找它時先往那裡走，到了再掃（不用盲走 legs）。
+  # 走的範圍限制在泳池座標（arena，原點在資格賽起點那面牆的角落，x 沿長邊 0～50、y 沿短邊 0～25）：
+  arena_origin: [28.1, 22.9]    # 歸零（出發）時船在 arena 的位置，船頭朝 arena +y。預設是固定佈局的藍 drum
+                                # （drum_1）；模擬 START=drop 時 mission.sh 自動換成這次的藍 drum。正式比賽從起始區
+                                # 出發時是 [35.7, 1.2]
+  arena_bounds: [22.5, 48.0, 13.0, 23.0]  # 可以走的範圍 [xmin, xmax, ymin, ymax]：主場地 x 22～50（離 x = 50 的
+                                          # 池壁 2 m）、y 在導航門（y = 12）之後 1 m、離 y = 25 的池壁 2 m。
+                                          # 推算的位置會偏：2026-12-03 模擬撞完兩支後偏到 4 m（速度比例沒校正好），
+                                          # 留 1.2 m 時還是撞了 x = 50 的池壁一次
+  search_timeout: 200   # 找一支最多幾秒（原地掃一圈約 40 秒），超過就跳過這支
+  align_tol: 3.0        # 轉向對準的門檻 [deg]（3 m 外約 16 cm；船寬約 48 cm；飛控的航向常停在差 2～3° 處）
+  surge: 0.2            # 接近時的前進推力
+  near_dist: 2.0        # 估的距離 ≤ 這個 [m] 就停止接近、開始衝
+  ram_surge: 0.3        # 衝的推力
+  ram_s: 8.0            # 衝幾秒：從約 near_dist 外衝過桿子再多走約 0.5 m
+  back_surge: -0.2
+  back_s: 3.0           # 衝完後退幾秒，離開倒下的 flare 再轉向
+  ready_timeout: 60
+
+root:
+  type: Sequence
+  name: 撞柱
+  children:
+    - type: WaitReady
+      name: 等就緒
+      cameras: [front]
+      detections: true
+      timeout: $ready_timeout
+
+    - type: Confirm
+      name: 檢查清單
+      checklist:
+        - 船浮在投球的 drum 正上方、靜止，船頭朝向跟起始區出發時一樣（legs 的航向以它為 0）
+        - 水下通訊在跑（flare 順序的 topic 有資料；沒有的話會改成最近的先撞）
+        - 繩子綁好，kill switch 在手邊
+        - QGC 的 joystick 關閉
+
+    - {type: Zero, name: 歸零}
+    - {type: Arm, name: 解鎖, depth: $depth}
+
+    - type: Sequence
+      name: 下水之後
+      timeout: 600      # 從解鎖後算，整段的上限（整場比賽 15 分鐘，含重試）
+      children:
+        - type: Dive
+          name: 下潛
+          depth: $depth
+          tol: 0.05
+          stable_s: 2.0
+          timeout: 60
+
+        - {type: WaitOrder, name: 等 flare 順序, wait_s: $order_wait_s, default: $default_order}
+
+        - type: ForceSuccess
+          name: 第 1 支（找不到就跳過）
+          child:
+            type: Sequence
+            name: 第 1 支
+            children:
+              - {type: PickFlare, name: 決定第 1 支, slot: 1}
+              - {type: Search, name: 找, labels: '@flare_target', legs: $legs_first, surge: $search_surge,
+                 min_score: $min_score, origin: $arena_origin, bounds: $arena_bounds,
+                 ignore: '@flares_hit', timeout: $search_timeout}
+              - &hit
+                type: Selector
+                name: 撞（跟丟就原地再掃一次）
+                children:
+                  - &ram
+                    type: Sequence
+                    name: 撞
+                    children:
+                      - {type: AlignTo, name: 轉向對準, labels: '@flare_target', min_score: $min_score,
+                         tol: $align_tol, find_timeout: 15.0}
+                      - {type: ApproachFlare, name: 接近, labels: '@flare_target', min_score: $min_score,
+                         surge: $surge, near_dist: $near_dist, timeout: 90}
+                      - {type: Cruise, name: 衝過去, surge: $ram_surge, seconds: $ram_s}
+                      - {type: MarkHit, name: 記成撞過}
+                      - {type: Cruise, name: 後退, surge: $back_surge, seconds: $back_s}
+                  - type: Sequence
+                    name: 再找一次、撞
+                    children:
+                      # 不走 legs：目標在地圖上、推算在遠處就先往那裡走，到了（或本來就近）原地掃
+                      - {type: Search, name: 再找, labels: '@flare_target', legs: [], surge: $search_surge,
+                         min_score: $min_score, origin: $arena_origin, bounds: $arena_bounds,
+                         ignore: '@flares_hit', timeout: 120}
+                      - *ram
+
+        - type: ForceSuccess
+          name: 第 2 支（找不到就跳過）
+          child:
+            type: Sequence
+            name: 第 2 支
+            children:
+              - {type: PickFlare, name: 決定第 2 支, slot: 2}
+              - {type: Search, name: 找, labels: '@flare_target', legs: $legs_next, surge: $search_surge,
+                 min_score: $min_score, origin: $arena_origin, bounds: $arena_bounds,
+                 ignore: '@flares_hit', timeout: $search_timeout}
+              - *hit
+
+        - type: ForceSuccess
+          name: 第 3 支（找不到就跳過）
+          child:
+            type: Sequence
+            name: 第 3 支
+            children:
+              - {type: PickFlare, name: 決定第 3 支, slot: 3}
+              - {type: Search, name: 找, labels: '@flare_target', legs: $legs_next, surge: $search_surge,
+                 min_score: $min_score, origin: $arena_origin, bounds: $arena_bounds,
+                 ignore: '@flares_hit', timeout: $search_timeout}
+              - *hit
+
+        # 補撞：前面跳過的（還沒撞過的全部，最近的先撞）。三支都撞過時 PickFlare 失敗、直接往下
+        - type: ForceSuccess
+          name: 補撞（沒有就跳過）
+          child:
+            type: Sequence
+            name: 補撞
+            children:
+              - {type: PickFlare, name: 決定補撞哪支, slot: 0}
+              - {type: Search, name: 找, labels: '@flare_target', legs: $legs_next, surge: $search_surge,
+                 min_score: $min_score, origin: $arena_origin, bounds: $arena_bounds,
+                 ignore: '@flares_hit', timeout: $search_timeout}
+              - *hit
+
+        - {type: Hold, name: 停, seconds: 2.0}
+        - {type: Finish, name: 上鎖}

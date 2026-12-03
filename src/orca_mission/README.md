@@ -9,6 +9,7 @@
 | `smoke_test` | 動作測試（下潛、轉向、前進、上浮），不需要相機 | [smoke_test.md](trees/smoke_test.md) |
 | `drop_ball` | 投球：前視轉向對準 drum → 接近到底部相機看到 → 停在正上方 → 放球。要從看得到 drum 的地方出發，需要底部相機與放球機構 | [drop_ball.md](trees/drop_ball.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
+| `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 對準 → 接近 → 盲衝 → 後退 | [flare_hit.md](trees/flare_hit.md) |
 
 ## 跑
 
@@ -38,7 +39,8 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 
 ```
 /mavros/state、rel_alt、imu/data ─> VehicleState ─┐
-/detections + 各相機 camera_info ─> Perception ───┴─> Snapshot（每次 tick 一份，唯讀）
+/detections + 各相機 camera_info ─> Perception ───┤
+/comms/flare_order（水下通訊） ───────────────────┴─> Snapshot（每次 tick 一份，唯讀）
                                                          │
         行為樹 10 Hz（任務層：順序、重試、逾時、條件、就緒檢查、歸零、解鎖）
                                                          │ start／status／cancel
@@ -49,13 +51,14 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 |---|---|
 | `orca_mission/node.py` | ROS 節點：訂閱、計時器、收尾（`mission` 指令） |
 | `orca_mission/vehicle.py` | `VehicleState`（mavros → 深度、航向；自己記零點；航向歷史內插）、`Command`、`Shaper` |
+| `orca_mission/localizer.py` | 推算位置（推力 × 時間，沿航向積分）與 flare 地圖（看過的 flare 推算在哪），由 TaskRunner 每一步更新，Snapshot 的 `pose`、`flare_map` |
 | `orca_mission/perception.py` | `/detections` → `Sighting`：方位角、仰角、偏移、框寬、拍攝當下的航向、絕對方位；`last_seen` |
 | `orca_mission/task_runner.py` | `TaskRunner`：`/auv_control` 唯一的主人 |
-| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder），`AlignTo`、`CenterGate`、`ApproachGate`（過門），`ApproachTarget`、`CenterOver`（投球） |
-| `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall` |
+| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder），`AlignTo`、`CenterGate`、`ApproachGate`（過門），`ApproachTarget`、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`（撞柱） |
+| `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall`，撞柱的 `WaitOrder`、`PickFlare`、`MarkHit` |
 | `orca_mission/bt/loader.py` | YAML → py_trees，載入時檢查（節點種類、參數名稱、必填、型別） |
 | `orca_mission/bt/render.py` | YAML → Mermaid 流程圖（`render_tree` 指令） |
-| `config/orca.yaml` | 相機（frame_id、camera_info topic、安裝角度）、指令上限 |
+| `config/orca.yaml` | 相機（frame_id、camera_info topic、安裝角度）、指令上限、水下通訊的 topic（`comms.flare_order_topic`） |
 | `test/` | 單元測試，以及用平面模型跑完整過門流程的測試（不需要 ROS） |
 
 規則：
@@ -65,7 +68,8 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 - 目標航向每秒最多變 `limits.yaw_rate` 度（預設 30°/s）。大角度轉向會自動拆成小步，所以不會出現「相鄰兩筆目標差 180°、飛控不知道往哪邊轉」的情形。
 - 執行器只決定目標深度、目標航向和正規化的 surge／sway，閉迴路交給飛控。歸零、解鎖、切模式、放球只有任務層節點能做。
 - 放球經 `/ball_dropper/set_hold`（實機 `ball_dropper`、模擬 `sim_dropper`），狀態讀 `/ball_dropper/holding`。`WaitReady` 加 `dropper: true` 會等到回報「吸住」才開始。
-- 執行器結束後，保持它最後的目標深度和航向，推力歸 0。
+- 執行器結束後，保持它最後的目標深度和航向，推力歸 0。下一個執行器從這個目標（沒經過限速的）開始，不是從限速中途的航向。
+- 執行時才知道的東西（例如這次要撞哪個顏色）放在 `Context.memory`，YAML 參數寫 `'@名稱'` 引用：任務層節點（`PickFlare`、`MarkHit`）和執行器成功時的 `outputs`（`ScanFor` 挑到的 flare）寫入，節點開始時才取值。
 
 ## 寫一棵樹
 
@@ -94,8 +98,9 @@ cd src/orca_mission && python3 -m pytest test        # 要有 py_trees；或在 
 ## 已知限制
 
 - **遙測只有約 4 Hz**（經 mavproxy）。影像的絕對方位用航向歷史內插；轉向中內插誤差會變大，所以要用絕對方位時，先讓船停止轉向再量。對準（`AlignTo`）用的是「拍攝當下的航向 + 方位角」。
-- **水平方向沒有定位**（沒有 DVL、GPS），前進距離只能用時間估（`Cruise`）。
+- **水平方向沒有定位**（沒有 DVL、GPS），前進距離只能用時間估（`Cruise`）。`localizer.py` 用推力 × 時間推算位置，誤差會隨距離累積，只拿來「大概往那邊走，到了再用相機找」和避開池壁（`Search` 的 `bounds`），不拿來對準。速度比例在 `config/orca.yaml` 的 `odometry`，實機要在水池校正。
 - **內參是空氣中的**：平面視窗在水下會把角度放大約 1.33 倍。閉迴路會收斂，只是等效增益變小。
 - **模擬比實機容易**：畫面乾淨，偵測比實機穩定，只適合驗證流程和正負號。
 - **投球**：`drop_ball` 沒有搜尋，要從前視看得到 drum 的地方出發；`CenterOver` 沒對準就失敗、不放球。電磁鐵和底部相機不在同一點時，用 `aim_x`、`aim_y` 補（裝好後在岸上量）。俯視的 drum：drum 佔畫面太大時偵測不到（70° 鏡頭、投球深度 1.0 m）；底部相機 120°、0.5 m 時分數中位數 0.94（2026-11-26 模擬）。實機的 120° 鏡頭有畸變，要再確認。`CenterOver` 的推力有下限 0.1，小推力會落在 T200 的死區裡推不動。
+- **撞柱**：flare 的偵測距離短（模擬、水下效果開：紅約 4 m、黃藍約 6 m），從 drum 原地掃常常看不到，所以 `Search` 照固定的 `legs`（航向、秒數）走一段再掃。從沒看過的 flare 只能靠 `legs` 盲找，在 `legs` 先走的反方向又在偵測距離外時，常常找到 `search_timeout` 就跳過。橘色 flare 常被認成 `yellow_flare`，用框上下緣的仰角估實際高度（立在 2 m 池底：橘 1.5 m、紅黃藍 0.8 m）排除；`floor`（池深）要跟現場一致。深度全程固定在 `depth`（1.0）：深度是飛控讀數，從船浮在水面時歸零，船中心的實際深度要再加約 0.2 m（模擬 0.21 m），所以船身實際在 1.06～1.34 m，撞球和桿子最上面。2026-12-03 模擬用 1.3 撞在離桿底 0.42 m 處，flare 被推走、球沒掉。因為船身跟 flare 一樣高，`Search` 走的時候前面近處（約 1.5 m、±20°）有別的 flare 或橘色 flare 就停下來掃，不撞它。看過的 flare 記在地圖上（推算位置），之後要找它就先往那裡走；走的範圍限制在 `arena_bounds`（泳池座標，避開池壁、不回到門的另一邊），`arena_origin` 是出發時船在泳池的位置（模擬 `START=drop` 自動帶）。沒有範圍限制時，`legs` 沿 flare 帶往 +x 走撞了 x = 50 的池壁兩次（−5 分，5 次 abort），現在走到 `arena_bounds` 邊上就停。撞完不驗證球有沒有掉。
 - **底部相機**：模擬有，實機還沒接（之後用 USB 接 Jetson，跟 RealSense 一樣）。RPi 轉接沒有這一路；Jetson 上用 driver 發 `/bottom_camera/image_raw`、`camera_info`（frame_id `bottom_camera_optical_frame`）即可。

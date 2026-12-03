@@ -56,6 +56,7 @@ from orca_session.session import log_dir as session_log_dir
 
 from .bt.behaviours import Context
 from .bt.loader import TreeError, build, find_tree, read
+from .localizer import Localizer, OdomConfig
 from .perception import CameraConfig, Perception
 from .snapshot import Snapshot
 from .task_runner import Mode, TaskRunner
@@ -102,10 +103,12 @@ class ServiceCall:
 
 
 def load_config(path):
+    """→ (相機列表, Limits, comms 設定 dict, OdomConfig)。"""
     with open(path, encoding='utf-8') as f:
         cfg = yaml.safe_load(f) or {}
     cams = [CameraConfig(name=name, **c) for name, c in (cfg.get('cameras') or {}).items()]
-    return cams, Limits(**(cfg.get('limits') or {}))
+    comms = {'flare_order_topic': '/comms/flare_order', **(cfg.get('comms') or {})}
+    return cams, Limits(**(cfg.get('limits') or {})), comms, OdomConfig(**(cfg.get('odometry') or {}))
 
 
 def find_config(path):
@@ -121,14 +124,15 @@ def find_config(path):
 
 
 class MissionNode(Node):
-    def __init__(self, spec, cameras, limits, interactive, log_path):
+    def __init__(self, spec, cameras, limits, interactive, log_path, comms=None, odom=None):
         super().__init__('mission')
         self.tree_name = spec.get('name', 'mission')
         self.vehicle = VehicleState()
         self.perception = Perception(cameras)
-        self.runner = TaskRunner(Shaper(limits), log=self.say)
+        self.runner = TaskRunner(Shaper(limits), log=self.say, localizer=Localizer(odom))
         self.detections_t = -math.inf
         self.dropper_holding = None     # /ball_dropper/holding
+        self.flare_order = ''           # 水下通訊收到的 flare 順序（config 的 comms.flare_order_topic）
         self.snap = self.snapshot()
         self.was_armed = False
         self.done = None                # (成功與否, 訊息)，樹結束或中止後才有
@@ -139,6 +143,9 @@ class MissionNode(Node):
         self.zero_client = self.create_client(Trigger, '/auv_adapter/zero')
         self.dropper_client = self.create_client(SetBool, '/ball_dropper/set_hold')
         self.create_subscription(Bool, '/ball_dropper/holding', self.on_dropper, QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        order_topic = (comms or {}).get('flare_order_topic', '/comms/flare_order')
+        self.create_subscription(String, order_topic, self.on_flare_order, QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
         self.create_subscription(Float64, '/mavros/global_position/rel_alt',
@@ -186,6 +193,11 @@ class MissionNode(Node):
     def on_dropper(self, m):
         self.dropper_holding = m.data
 
+    def on_flare_order(self, m):
+        if m.data != self.flare_order:
+            self.say(f'--- 收到 flare 順序：「{m.data}」')
+        self.flare_order = m.data
+
     def on_detections(self, msg):
         self.detections_t = self.now()
         dets = []
@@ -205,7 +217,8 @@ class MissionNode(Node):
             depth=v.depth(now), heading=v.heading(now), adapter_alive=v.adapter_alive(now),
             cameras_ready=frozenset(self.perception.intrinsics), detections_t=self.detections_t,
             frames=self.perception.snapshot(), last_seen=dict(self.perception.last_seen),
-            dropper_holding=self.dropper_holding)
+            dropper_holding=self.dropper_holding, flare_order=self.flare_order,
+            pose=self.runner.loc.pose, flare_map=self.runner.loc.flare_map())
 
     # ---------- 行為樹 10 Hz ----------
 
@@ -272,7 +285,9 @@ class MissionNode(Node):
             'fc_mode': snap.mode, 'armed': snap.armed, 'runner': self.runner.mode.value,
             'depth': snap.depth if math.isfinite(snap.depth) else None,
             'heading': snap.heading if math.isfinite(snap.heading) else None,
-            'ball_holding': snap.dropper_holding,
+            'ball_holding': snap.dropper_holding, 'flare_order': snap.flare_order,
+            'pose': [round(v, 2) for v in snap.pose],
+            'flare_map': {k: [round(v[0], 2), round(v[1], 2), v[2]] for k, v in snap.flare_map.items()},
             'cmd': {'surge': c.surge, 'sway': c.sway, 'target_depth': c.target_depth, 'target_yaw': c.target_yaw},
             'seen': {lbl: {'camera': s.camera, 'age': round(snap.now - s.t, 2), 'abs_bearing': s.abs_bearing
                            if math.isfinite(s.abs_bearing) else None} for lbl, s in snap.last_seen.items()},
@@ -354,7 +369,7 @@ def main(argv=None):
     try:
         path = find_tree(args.tree)
         spec = read(path, parse_overrides(args.param))
-        cameras, limits = load_config(find_config(args.config))
+        cameras, limits, comms, odom = load_config(find_config(args.config))
     except (TreeError, OSError) as e:
         print(f'載入失敗：{e}', file=sys.stderr)
         return 2
@@ -370,7 +385,7 @@ def main(argv=None):
     os.makedirs(folder, exist_ok=True)
     run_name = args.run_name or time.strftime(f'{spec.get("name", "mission")}_%Y%m%d_%H%M%S')
     log_path = os.path.join(folder, f'{run_name}.csv')
-    node = MissionNode(spec, cameras, limits, not args.no_checklist, log_path)
+    node = MissionNode(spec, cameras, limits, not args.no_checklist, log_path, comms, odom)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     print(f'行為樹 {path}\n{py_trees.display.unicode_tree(node.tree.root)}\n記錄到 {log_path}', flush=True)

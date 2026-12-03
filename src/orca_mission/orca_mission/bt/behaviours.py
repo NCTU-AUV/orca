@@ -3,10 +3,16 @@
 兩種：
 - TaskAction：包一個執行器（tasks/），透過 TaskRunner 的 start／status／cancel 操作。
   被中斷（逾時、上層改走別條路）時 py_trees 會呼叫 terminate(INVALID)，這裡就取消執行器。
-- 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall。歸零、解鎖、切模式、放球只有這些能做。
+- 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall，撞柱的 WaitOrder、PickFlare、MarkHit。
+  歸零、解鎖、切模式、放球只有這些能做。
 
 節點透過 Context 拿資料、下指令；Context 由 node.py 提供（測試時用假的）。
+
+執行時才決定的參數：YAML 裡寫 `labels: '@flare_target'`，節點開始時才從 Context.memory 取值。
+memory 由任務層節點（PickFlare、MarkHit）和執行器成功時的 outputs（例如 ScanFor 挑到的 flare）寫入。
+撞柱用到的鍵：flare_target（這一支要撞的 label 列表）、flares_hit（撞過的 label 列表）。
 """
+import re
 import threading
 import time
 
@@ -27,6 +33,7 @@ class Context:
     dropper     (hold: bool) → 物件，介面同 zero；呼叫 /ball_dropper/set_hold
     interactive 是否要人確認檢查清單（模擬時 false）
     log         (str) → None
+    memory      {名稱: 值}：節點之間傳遞執行時才知道的東西，參數寫 '@名稱' 引用（見檔頭）
     """
 
     def __init__(self, runner=None, snapshot=None, zero=None, zero_here=None, dropper=None,
@@ -34,6 +41,19 @@ class Context:
         self.runner, self.snapshot, self.zero, self.zero_here = runner, snapshot, zero, zero_here
         self.dropper = dropper
         self.interactive, self.log = interactive, log
+        self.memory = {}
+
+
+def resolve(params, memory):
+    """參數裡的 '@名稱' 換成 memory 的值；memory 沒有這個名稱時丟 RuntimeError。"""
+    out = {}
+    for k, v in params.items():
+        if isinstance(v, str) and v.startswith('@'):
+            if v[1:] not in memory:
+                raise RuntimeError(f'參數 {k}={v}：還沒有 {v[1:]}（前面的節點沒有決定它）')
+            v = memory[v[1:]]
+        out[k] = v
+    return out
 
 
 class Leaf(py_trees.behaviour.Behaviour):
@@ -61,10 +81,11 @@ class TaskAction(Leaf):
 
     def initialise(self):
         self.error = None
+        self.task = None
         try:
-            task = self.task_cls(**self.params)
-            self.handle = self.ctx.runner.start(task, self.ctx.snapshot())
-        except RuntimeError as e:       # 例如還沒解鎖就要開始動作
+            self.task = self.task_cls(**resolve(self.params, self.ctx.memory))
+            self.handle = self.ctx.runner.start(self.task, self.ctx.snapshot())
+        except RuntimeError as e:       # 例如還沒解鎖就要開始動作、@參數還沒有值
             self.error = str(e)
 
     def update(self):
@@ -74,7 +95,10 @@ class TaskAction(Leaf):
         self.feedback_message = text
         if status == TaskStatus.RUNNING:
             return BtStatus.RUNNING
-        return BtStatus.SUCCESS if status == TaskStatus.SUCCEEDED else BtStatus.FAILURE
+        if status == TaskStatus.SUCCEEDED:
+            self.ctx.memory.update(self.task.outputs)
+            return BtStatus.SUCCESS
+        return BtStatus.FAILURE
 
     def terminate(self, new_status):
         if new_status == BtStatus.INVALID and self.handle is not None:
@@ -256,6 +280,110 @@ class DropBall(Leaf):
         return BtStatus.SUCCESS
 
 
+# ---------- 撞柱（Communication & Localization）----------
+
+FLARES = {'R': 'red_flare', 'Y': 'yellow_flare', 'B': 'blue_flare'}
+
+
+def parse_order(text):
+    """水下通訊收到的順序 → label 列表。接受 R-B-Y、RBY、red blue yellow（大小寫不拘）；
+    不是紅黃藍各一次的排列就回傳 None。"""
+    words = [w for w in re.split(r'[^A-Za-z]+', text or '') if w]
+    if len(words) == 1 and len(words[0]) == 3:
+        words = list(words[0])
+    letters = [w[0].upper() for w in words]
+    if sorted(letters) != sorted(FLARES):
+        return None
+    return [FLARES[c] for c in letters]
+
+
+class WaitOrder(Leaf):
+    """等水下通訊的 flare 順序（Snapshot.flare_order），最多 wait_s 秒。
+
+    一定成功。收到就照它；沒收到（或格式不對）就用預設的順序 default（例如 R-Y-B）；
+    default 是空字串（或看不懂）時，之後的 PickFlare 改成「最近的先撞」。
+    用的順序記在 memory['flare_order']（label 列表）。之後才收到的會蓋過預設的（PickFlare 每次都先看收到的）。
+    """
+    PARAMS = {'wait_s': 3.0, 'default': ''}
+
+    def initialise(self):
+        self.t0 = self.ctx.snapshot().now
+
+    def update(self):
+        snap = self.ctx.snapshot()
+        order = parse_order(snap.flare_order)
+        if order:
+            self.ctx.memory['flare_order'] = order
+            self.ctx.log(f'--- flare 順序 {snap.flare_order}')
+            return BtStatus.SUCCESS
+        if snap.now - self.t0 >= self.params['wait_s']:
+            why = f'收到的「{snap.flare_order}」看不懂' if snap.flare_order else '沒收到'
+            default = parse_order(self.params['default'])
+            if default:
+                self.ctx.memory['flare_order'] = default
+                self.ctx.log(f'--- flare 順序{why}，用預設的 {self.params["default"]}')
+            else:
+                self.ctx.log(f'--- flare 順序{why}，沒有預設的，改成最近的先撞')
+            self.feedback_message = f'順序{why}'
+            return BtStatus.SUCCESS
+        self.feedback_message = '等 flare 順序'
+        return BtStatus.RUNNING
+
+
+class PickFlare(Leaf):
+    """決定這一支要撞哪個顏色，寫進 memory['flare_target']（label 列表，給 ScanFor 等節點用 @flare_target）。
+
+    slot：第幾支（1～3，0 = 補撞），只用來顯示；怎麼選看撞過哪些：
+    - 有順序、撞過的剛好是順序的開頭（例如 R-B-Y 撞過 [紅]）、而且順序的下一支沒有放棄過：
+      就是順序的下一支（藍），60 分的 bonus 還拿得到。
+    - 否則（順序已經亂了、下一支剛放棄過、或沒有順序）：還沒撞過的全部顏色，由 ScanFor 掃一圈挑最近的。
+    「放棄過」：上一次選的那一支（memory['flare_target'] 只有一個）結果沒撞到（例如找不到、對準時跟丟），
+    記在 memory['flares_skipped']，不馬上再找它（最近的先撞時它還是候選）。
+    2026-12-03 模擬：第 1 支紅色對準時跟丟、跳過；第 2 支最近的剛好是紅色、撞掉了；舊的規則看「第幾支」，
+    第 3 支要求撞過兩支，就以為順序亂了，差點丟掉 bonus。
+    全部撞過了：失敗。
+    """
+    PARAMS = {'slot': 0}
+
+    def update(self):
+        snap = self.ctx.snapshot()
+        hit = self.ctx.memory.setdefault('flares_hit', [])
+        skipped = self.ctx.memory.setdefault('flares_skipped', [])
+        prev = self.ctx.memory.get('flare_target') or []
+        if len(prev) == 1 and prev[0] not in hit and prev[0] not in skipped:
+            skipped.append(prev[0])
+        order = parse_order(snap.flare_order) or self.ctx.memory.get('flare_order')
+        if order:
+            self.ctx.memory['flare_order'] = order
+        n = len(hit)
+        if order and n < len(order) and hit == order[:n] and order[n] not in skipped:
+            target = [order[n]]
+        else:
+            target = [lbl for lbl in (order or FLARES.values()) if lbl not in hit]
+            if not target:
+                return self.fail('三支都撞過了')
+        self.ctx.memory['flare_target'] = target
+        how = '照順序' if len(target) == 1 else '最近的'
+        self.feedback_message = f'{how}：{"/".join(target)}'
+        self.ctx.log(f'--- {self.name}：{self.feedback_message}')
+        return BtStatus.SUCCESS
+
+
+class MarkHit(Leaf):
+    """把 memory['flare_target']（ScanFor 挑定之後只剩一個）記成撞過了。不驗證球有沒有掉。"""
+
+    def update(self):
+        target = self.ctx.memory.get('flare_target') or []
+        if len(target) != 1:
+            return self.fail(f'flare_target 應該只有一個，現在是 {target}')
+        hit = self.ctx.memory.setdefault('flares_hit', [])
+        if target[0] not in hit:
+            hit.append(target[0])
+        self.feedback_message = f'撞過：{"、".join(hit)}'
+        self.ctx.log(f'--- {self.feedback_message}')
+        return BtStatus.SUCCESS
+
+
 class Timeout(py_trees.decorators.Decorator):
     """跟 py_trees.decorators.Timeout 一樣，但時間取自 Snapshot.now（離線測試可以快轉）。"""
 
@@ -281,4 +409,5 @@ class Timeout(py_trees.decorators.Decorator):
         return self.decorated.status
 
 
-BEHAVIOURS = {cls.__name__: cls for cls in (WaitReady, Confirm, Zero, Arm, Finish, Seen, DropBall)}
+BEHAVIOURS = {cls.__name__: cls for cls in (WaitReady, Confirm, Zero, Arm, Finish, Seen, DropBall,
+                                            WaitOrder, PickFlare, MarkHit)}
