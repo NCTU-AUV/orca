@@ -39,6 +39,17 @@
   - 觸發距離：未記錄
   - 會觸發的磁極和元件面：未記錄
   - 隔著艙殼：未記錄
+- **Orin（orin1）接飛控的上鎖測試**（2026-12-03 22:37～22:43，訊號已經是 3.3V，見[電壓限制](#電壓限制)；飛控 AET-H743，MANUAL，推進器沒接）：全部通過。約 6 分鐘裡沒有出現誤 kill。
+
+  | 測試 | 結果 |
+  |---|---|
+  | 磁鐵拿開再放回（飛控上鎖中） | `KILL`、`解除 kill` 各一行，沒有來回切換 |
+  | 飛控解鎖中，拿開磁鐵 | 偵測到 kill 後約 47 ms，飛控回報 `Disarming motors` |
+  | kill 中手動解鎖（`/mavros/cmd/arming`） | 約 0.5 秒後被鎖回去。kill_switch 要等 `/mavros/state` 回報解鎖才知道，所以比上一項慢 |
+  | 磁鐵放回去 | kill 解除，飛控維持上鎖，不會自己解鎖 |
+
+  - 解鎖時 ArduSub 會回報 `Compass performance degraded`，但不影響解鎖和上鎖。
+  - 查狀態的小陷阱：`ros2 topic echo --once /mavros/state` 可能印出剛連上時收到的舊訊息（讀到 `armed: true`，但其實早就上鎖了）。要看現在的狀態，改用不加 `--once`、連續看幾秒。
 
 **斷線時的讀值**（5V 供電）：
 
@@ -55,6 +66,8 @@
 
 J401 的 GPIO 是 3.3V 邏輯，官方文件沒有寫可以承受 5V，所以一律當作不能接 5V。Pin 2 和 Pin 4 是 5V 電源輸出，只能拿來供電，不代表 GPIO 能承受 5V。
 
+**已解決**（2026-12-03）：進 Pin 29 的訊號已經降到 3.3V，用的是之前在 orin2 上驗證過的分壓做法。orin1 接飛控的測試就是用這個接法。斷線時會不會失效是另一個問題，見[待辦](#待辦)。
+
 - [reComputer Jetson GPIO](https://wiki.seeedstudio.com/reComputer_Jetson_GPIO)：「The voltage level per GPIO pin is 3.3V」
 - [J401 Carrier Board Interfaces Usage](https://wiki.seeedstudio.com/J401_carrierboard_Hardware_Interfaces_Usage/)
 
@@ -68,7 +81,9 @@ J401 的 GPIO 是 3.3V 邏輯，官方文件沒有寫可以承受 5V，所以一
 
 ## 待辦
 
-- [ ] **降壓方式要重新選**：原本打算在 Pin 29 和 GND 之間加分壓電阻，是照「有磁鐵 = kill」設計的；在新極性下 S 或 VCC 鬆脫時讀 0，等於繼續運行，不安全。BSS138 level shifter 反而變成比較好的選擇：兩側都有上拉電阻，任何一條線鬆脫都讀 1，也就是 kill。接上前要實測斷線表格。
+- [x] **訊號降到 3.3V**：2026-12-03 已解決，見[電壓限制](#電壓限制)。
+- [ ] **斷線時要讀成 kill**：分壓電阻原本是照「有磁鐵 = kill」設計的。在新極性下，S 或 VCC 鬆脫會讀 0，被當成正常運行，kill 就失效了。現在的接法還沒重測斷線表格。如果真的會失效，可以改用 BSS138 level shifter：它兩側都有上拉電阻，任何一條線鬆脫都讀 1，也就是 kill。
+- [x] **接飛控的上鎖**：2026-12-03 在 orin1 測過，見[測試結果](#測試結果)。
 - [ ] **確認可以接受的限制**：軟體 kill 要靠 Jetson、ROS 和 mavros 都正常運作，Jetson 當機時就失效。
 - [ ] **確認 SAUVC 規則**：是否要求 kill switch 直接切斷推進器電源。如果是，軟體 kill 只能當輔助。
 
