@@ -2,13 +2,14 @@
 
 <!-- 由 render_tree 從 gate_pass_yaw.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖 → 下潛 → 原地轉 yaw 對準門（門中心方位 ≤ ±align_tol 度）→ 鎖住當下的航向 → 原地用 sway 平移，讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 上鎖。
+歸零（浮在水面）→ 解鎖 → 下潛 → 原地轉 yaw 對準門（門中心方位 ≤ ±align_tol 度）→ 鎖住當下的航向 → 原地用 sway 平移，讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
 | `depth` | `0.3` |
 | `surge` | `0.2` |
 | `pass_s` | `7` |
+| `return_s` | `12` |
 | `labels` | `gate/qualification_gate` |
 | `min_score` | `0.5` |
 | `align_tol` | `3` |
@@ -28,7 +29,7 @@ flowchart TD
   n0 -->|3| n4
   n5["<b>解鎖（Arm）</b><br/>depth = 0.3"]:::mission
   n0 -->|4| n5
-  n6{{"⏱ 180 s"}}:::dec
+  n6{{"⏱ 240 s"}}:::dec
   n0 -->|5| n6
   n7["→ 下水之後"]:::seq
   n6 --> n7
@@ -46,8 +47,14 @@ flowchart TD
   n7 -->|5| n13
   n14(["<b>停（Hold）</b>"]):::task
   n7 -->|6| n14
-  n15["<b>上鎖（Finish）</b>"]:::mission
+  n15{{"⏱ 20 s"}}:::dec
   n7 -->|7| n15
+  n16(["<b>U-turn（TurnTo）</b><br/>yaw = 180<br/>relative = True"]):::task
+  n15 --> n16
+  n17(["<b>回程過門（Cruise）</b><br/>seconds = 12"]):::task
+  n7 -->|8| n17
+  n18["<b>上浮（上鎖）（Finish）</b>"]:::mission
+  n7 -->|9| n18
   classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
   classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
   classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a

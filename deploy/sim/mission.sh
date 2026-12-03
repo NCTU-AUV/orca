@@ -10,13 +10,15 @@
 #   WORLD=orca_pool.sdf ./mission.sh smoke_test       # 動作測試（空池，不需要門）
 #   GUI=0 ./mission.sh                                # 不開 Gazebo 視窗
 #   RECORD=0 ./mission.sh                             # 不錄 rosbag
+#   RECORD_TAIL=15 ./mission.sh                       # 樹結束、浮上水面後 rosbag 多錄幾秒（預設 8）
 #   UNDERWATER=0 ./mission.sh                         # 關掉水下效果（乾淨明亮的畫面）；UNDERWATER_STRENGTH=0.5 調強度
 #
 # - 每次執行都會重開 simulator，船從水面、原點開始；其他服務沿用已經在跑的。
 # - 第一次會下載模型權重、build image，要等比較久。
 # - 不列檢查清單（--no-checklist）。任何時候 Ctrl-C：上鎖，船浮上來。
 # - 紀錄：logs/mission/<樹>_<時間>.csv，rosbag（MCAP，影像只有畫好框的 JPEG）在同名的 logs/bag/<樹>_<時間>/，
-#   從樹開始錄到樹結束、船浮上水面（mission 上鎖後最多等 30 秒，Ctrl-C 也一樣），收尾（不到 1 秒）後用 Foxglove 直接開 .mcap。
+#   從樹開始錄到樹結束、船浮上水面（mission 上鎖後最多等 30 秒，Ctrl-C 也一樣），再多錄 RECORD_TAIL 秒，
+#   收尾（不到 1 秒）後用 Foxglove 直接開 .mcap。
 #   裁判（sim_referee）的事件與分數在 logs/referee/<樹>_<時間>.jsonl，樹跑完會印出來。
 # - 全部關掉：docker compose --profile vision down
 # - 跟實機的 deploy/laptop 都綁 UDP 14551，不能同時跑。
@@ -49,12 +51,13 @@ docker compose build simulator fc_adapter
 docker compose --profile mission build mission
 if [[ $VISION == 1 ]]; then
   # sim_cameras 的水下效果跟 UNDERWATER 走，設定變了 compose 會自己重建它
-  docker compose --profile vision up -d fc_adapter sim_dropper sim_cameras object_detector
+  docker compose --profile vision up -d fc_adapter sim_cameras object_detector
 else
-  docker compose up -d fc_adapter sim_dropper
+  docker compose up -d fc_adapter
 fi
-# 裁判跟 simulator 一起重開：每次從 0 分開始，紀錄檔跟這次的 CSV、rosbag 同名
-RUN_NAME=$RUN docker compose up -d --force-recreate simulator sim_referee
+# 裁判跟 simulator 一起重開：每次從 0 分開始，紀錄檔跟這次的 CSV、rosbag 同名。
+# sim_dropper 也重開：球放掉就吸不回去，它記的「吸著／放開」要跟新的模擬一致
+RUN_NAME=$RUN docker compose up -d --force-recreate simulator sim_referee sim_dropper
 
 in_adapter() { docker compose exec -T fc_adapter /entrypoint.sh "$@" 2>/dev/null; }
 
@@ -91,6 +94,9 @@ fi
 
 if [[ $RECORD == 1 ]]; then
   stop_recorder() {
+    # mission 判定浮上水面（深度 ≤ 0.05 m 持續 1 秒）就結束，船還在水面晃；多錄 RECORD_TAIL 秒，錄到船停穩
+    echo "上浮後多錄 ${RECORD_TAIL:-8} 秒 rosbag"
+    sleep "${RECORD_TAIL:-8}"
     docker compose --profile record stop recorder > /dev/null 2>&1 || true     # SIGINT：把 .mcap 收尾（< 1 秒）
     echo "rosbag 在 $PWD/logs/bag/$RUN/（用 Foxglove 開裡面的 .mcap）"
   }
