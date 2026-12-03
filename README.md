@@ -50,6 +50,7 @@ cd deploy/sim
 ./mission.sh gate_pass -p depth=0.5 -p pass_s=6   # -p 覆寫樹的參數
 WORLD=sauvc_final.sdf ./mission.sh       # 決賽主場地
 WORLD=sauvc_final.sdf ./mission.sh drop_ball   # 投球：要從看得到 drum 的地方出發（見 src/orca_mission/README.md）
+START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit   # 撞柱：從投完球的位置（藍 drum 正上方）出發
 GUI=0 ./mission.sh                       # 不開 Gazebo 視窗
 ./run.sh                                 # 只起模擬（空池），手動操控用；前景執行，Ctrl-C 結束
 WORLD=sauvc_qual.sdf ./run.sh            # 只起模擬，有門、相機與偵測

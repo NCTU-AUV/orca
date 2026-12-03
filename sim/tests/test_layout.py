@@ -110,6 +110,26 @@ def test_template_layout_is_the_documented_fixed_layout():
     assert [d['kind'] for d in fixed['drums']] == ['drum_blue', 'drum_red', 'drum_red_pinger', 'drum_red']
 
 
+def test_start_at_drop():
+    """tools/sim/start_at.py：從藍 drum 正上方出發、拿掉球、裁判當作導航已完成；隨機佈局的藍 drum 換位置也跟著換。"""
+    import start_at as S
+    for text in (template_text(), L.apply(template_text(), L.sample(7, L.extract(template_text())), 7, TEMPLATE)):
+        out, start = S.to_drop(text)
+        root = ET.fromstring(out.encode())                  # 合法的 XML（註解裡沒有 --）
+        world = root.find('world')
+        blue = next(d for d in L.extract(text)['drums'] if d['kind'] == 'drum_blue')
+        assert (start['x'], start['y']) == (blue['x'], blue['y'])
+        pose = [float(v) for v in world.find("frame[@name='arena']/pose").text.split()]
+        # 船（世界原點）在 arena 的 (x, y)：arena 原點在世界的 (-y, x)、轉 -90°
+        assert pose[:2] == [-blue['y'], blue['x']] and abs(pose[5] + math.pi / 2) < 1e-9
+        uris = [e.findtext('uri') for e in world.iter('include')]
+        assert 'model://dropper_ball' not in uris and 'model://orca_cam' in uris
+        assert 'detachable-joint' not in out and '<enable>dropper_ball</enable>' not in out
+        ref = next(e for e in world if e.tag.endswith('referee'))
+        assert ref.get('after_navigation') == 'true' and ref.get('mode') == 'final'
+        assert L.extract(out)['flares'] == L.extract(text)['flares']     # 道具沒動
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for t in tests:

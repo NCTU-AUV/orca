@@ -2,9 +2,10 @@
 from .base import Status, Task, params_of
 from .basic import Cruise, Dive, Hold, TurnTo
 from .drum import ApproachTarget, CenterOver
+from .flare import ApproachFlare, GoToPoint, ScanFor, Search
 from .gate import AlignTo, ApproachGate, CenterGate
 
 TASKS = {cls.__name__: cls for cls in (Hold, Dive, TurnTo, Cruise, AlignTo, CenterGate, ApproachGate,
-                                       ApproachTarget, CenterOver)}
+                                       ApproachTarget, CenterOver, ScanFor, Search, ApproachFlare, GoToPoint)}
 
 __all__ = ['TASKS', 'Status', 'Task', 'params_of']

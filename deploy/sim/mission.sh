@@ -7,6 +7,7 @@
 #   ./mission.sh gate_pass_yaw                        # 過門，下潛後先轉向對準門再鎖航向
 #   WORLD=sauvc_final.sdf ./mission.sh <樹>           # 決賽主場地（導航門、flare、drum、Surfacing Square）
 #   SEED=7 WORLD=sauvc_final.sdf ./mission.sh <樹>    # 決賽主場地的隨機佈局（SEED=random 隨機挑；同一個 SEED 佈局一樣）
+#   START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit   # 從投完球的位置（藍 drum 正上方）出發，可以跟 SEED 一起用
 #   WORLD=orca_pool.sdf ./mission.sh smoke_test       # 動作測試（空池，不需要門）
 #   GUI=0 ./mission.sh                                # 不開 Gazebo 視窗
 #   RECORD=0 ./mission.sh                             # 不錄 rosbag
@@ -30,6 +31,7 @@ TREE=gate_pass
 if [[ $# -gt 0 && $1 != -* ]]; then TREE=$1; shift; fi
 source ./seed.sh
 WORLD=$(random_layout "${WORLD:-sauvc_qual.sdf}")
+WORLD=$(start_point "$WORLD")
 export WORLD GUI=${GUI:-1}
 RECORD=${RECORD:-1}
 RUN=$(basename "$TREE" .yaml)_$(date +%Y%m%d_%H%M%S)    # CSV、rosbag、裁判紀錄的名稱
@@ -118,5 +120,13 @@ referee_summary() {
 }
 trap 'referee_summary; if [[ $RECORD == 1 ]]; then stop_recorder; fi' EXIT
 
+# START 換了出發位置：樹有 arena_origin 變數（推算位置用的出發點）就自動帶上這次的位置
+EXTRA=()
+START_JSON=../../sim/worlds/${WORLD%.sdf}.start.json
+if [[ -n ${START:-} && -f $START_JSON ]] && grep -q '^  arena_origin:' "../../src/orca_mission/trees/$TREE.yaml" 2>/dev/null; then
+  EXTRA=(-p "arena_origin=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("[%g, %g]" % (d["x"], d["y"]))' "$START_JSON")")
+  echo "出發位置 ${START}：${EXTRA[1]}"
+fi
+
 # 相機、偵測的就緒由行為樹的 WaitReady 再確認一次
-docker compose --profile mission run --rm mission mission "$TREE" --no-checklist --run-name "$RUN" "$@"
+docker compose --profile mission run --rm mission mission "$TREE" --no-checklist --run-name "$RUN" "${EXTRA[@]}" "$@"

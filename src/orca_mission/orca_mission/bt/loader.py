@@ -14,12 +14,15 @@
 每個節點是一個 mapping，type 必填：
 - 組合：Sequence、Selector（memory 預設 true）、Parallel（policy: all | one）→ children
 - 裝飾：Timeout（seconds）、Retry（times）、Inverter、ForceSuccess → child
-- 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall（bt/behaviours.py）
-- 執行器：Hold、Dive、TurnTo、Cruise、AlignTo、CenterGate、ApproachGate、ApproachTarget、CenterOver（tasks/）
+- 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall、WaitOrder、PickFlare、MarkHit（bt/behaviours.py）
+- 執行器：Hold、Dive、TurnTo、Cruise、AlignTo、CenterGate、ApproachGate、ApproachTarget、CenterOver、
+  ScanFor、Search、ApproachFlare（tasks/）
 任何節點都可以加：
 - name：顯示的名字（預設是 type）
 - timeout: 秒 → 外面包一層 Timeout；retry: 次數 → 再外面包一層 Retry（每次嘗試各自計時）
 其餘的 key 是該節點的參數；寫錯名字、缺必填參數，載入時就報錯（附上在樹裡的位置）。
+參數值寫 '@名稱'：執行時才決定，節點開始時從 Context.memory 取（例如 labels: '@flare_target'，見 bt/behaviours.py）。
+YAML 的 anchor（&名字、*名字）可以重複用同一段子樹（trees/flare_hit.yaml）。
 """
 import copy
 import dataclasses
