@@ -33,6 +33,7 @@ cd ~/workspace/orca/deploy/jetson
 | `setup.sh` | 裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks` |
 | `sync.sh` | 筆電 → Jetson，`rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine` 不動 |
 | `up.sh`、`mission.sh`、`stop.sh`、`down.sh` | 開工、任務、中止、收工 |
+| `teleop.sh` | 鍵盤遙控：開遙控就開始錄影、關掉就停止錄影並收尾場次，視窗經 `ssh -X` 轉回筆電，見下面「遙控」 |
 | `autostart.sh` | systemd 使用者服務 `orca.service`，開機起服務（要 linger，`setup.sh` 前就開了） |
 | `view.sh`、`pull.sh` | 筆電上跑：Foxglove 轉埠、拉場次紀錄 |
 | `mark.sh`、`slice.sh`、`pool_test.sh` | 連到 `deploy/laptop` 的同名腳本，跟跑法無關 |
@@ -54,6 +55,18 @@ cd ~/workspace/orca/deploy/jetson
 - ssh 斷線（拔網路線）不影響任務。重新連上後 `docker logs -f orca-mission` 接著看。
 - 任務結束後容器留著，下一次 `./mission.sh` 才刪，`./down.sh` 會把它的輸出存進場次的 `containers.log`。
 - `./stop.sh` 送 SIGTERM，mission 收尾（MANUAL、全 0、上鎖），結束的標記寫「SIGTERM」。
+
+## 遙控
+
+筆電上 `ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh`：
+
+- 開始：跟 `mission.sh` 一樣先跑 `./up.sh`，錄影確定開始了才開遙控視窗；`up.sh` 失敗就不開（它剛開的場次也收掉）。開機自動起的服務（`autostart.sh`）不含 recorder，直接遙控的話什麼都不會錄，所以要從這個腳本開。
+- 結束：關掉遙控（關視窗、Ctrl+Q、Ctrl-C、ssh 斷線）後，停止錄影並把場次收尾（`deploy/common.sh` 的 `session_end`，`down.sh` 也用它），其他容器不關。所以一次遙控就是一個場次；遙控前場次已經在錄的話，那個場次也在這時結束。行為樹在跑時不收尾。
+- `keyboard.py` 跑在 Jetson 的 `gui_tools` 容器裡（ROS 不出 Jetson），視窗經 ssh 的 X11 轉發顯示在筆電上：容器用 host 網路，跟 Jetson 同一個 hostname，ssh 給的 `DISPLAY` 和 `~/.Xauthority` 直接能用。
+- 畫面每次更新都要傳整張圖（640×430），預設只更新 5 次／秒（`--draw-hz`），`/auv_control` 照樣 20 Hz。畫面右上的 REC 是綠色才表示 recorder 在錄。
+- ssh 斷線遙控就結束；沒來得及送上鎖的話，adapter 0.5 秒收不到指令改送中位、5 秒後上鎖。
+- 收工（關掉所有容器）還是用 `./down.sh`；場次已經被 `teleop.sh` 收尾的話，它只關容器。
+- Jetson 要有 `xauth`，`sshd` 要開 `X11Forwarding`（Ubuntu 預設開）。
 
 出事時讓船上鎖、浮上來的三層保護見 [architecture.md 的「分層」](architecture.md#分層)。
 

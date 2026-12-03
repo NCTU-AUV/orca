@@ -11,7 +11,11 @@
   - / = 調整 GAIN、Ctrl+Q 或關閉視窗 結束
 
 紀錄：指令（/auv_control）、模式切換、解鎖、歸零、定深、GAIN 的變化（/rosout）都由 recorder 錄進 rosbag，
-這個程式自己不寫檔。開始（連上 mavros 與 adapter）和結束也各插一筆標記。
+這個程式自己不寫檔。實機用 deploy/<laptop|jetson>/teleop.sh 啟動：先跑 up.sh（開場次、開始錄影）才開這個視窗，
+視窗關掉後停止錄影、場次收尾。
+畫面右上的 REC 顯示 recorder 有沒有在跑（看 ROS 裡有沒有 rosbag2_recorder 節點），沒在錄時是紅色的 NOT REC。
+開始（連上 mavros 與 adapter）和結束各插一筆標記，開頭是 --run-name（預設 teleop_<時間>），
+./slice.sh --match <名稱> 就能從場次的 rosbag 切出這次遙控。
 
 安全：
 - /auv_control 由主迴圈直接發（20 Hz），不用 ROS timer。畫面卡住發送就停，
@@ -20,8 +24,12 @@
 - 結束時（關視窗、Ctrl+Q、Ctrl-C、SIGTERM、SIGHUP、Ctrl-Z）送 MANUAL、全 0、DISARM，確認上鎖。
 - mavros 沒連上或 adapter 沒在跑時不發任何指令；開始發送時的模式沿用飛控目前的模式。
 
-用法（容器內；主機先跑 xhost +SI:localuser:root）：
-  docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py [--gain 0.3] [--max-depth 0.25]
+用法：
+  deploy/laptop/teleop.sh [--gain 0.3] [--max-depth 0.25]          # 實機（RPi 轉接）
+  ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh            # 實機（Jetson），視窗轉回筆電
+  docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py   # 模擬（主機先跑 xhost +SI:localuser:root）
+- --draw-hz：畫面更新頻率（預設 20），只影響畫面，/auv_control 照樣 20 Hz。視窗經 ssh 轉發時調低，
+  每次更新都要傳整張畫面。
 """
 import argparse
 import math
@@ -42,12 +50,14 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import Float64
 from std_srvs.srv import Trigger
 from orca_msgs.msg import AuvControl
-from orca_session.session import Marker
+from orca_session.session import Marker, git_version
 
 RATE_HZ = 20
 GAIN_STEP, GAIN_MIN, GAIN_MAX = 0.1, 0.1, 1.0
 TARGET_RATE = 0.05      # 定深時按住 R/F，目標深度每秒移動幾公尺
 ADAPTER_TIMEOUT = 0.5   # 這麼久沒看到 adapter 送的 MANUAL_CONTROL 就當它沒在跑
+RECORDER_NODE = 'rosbag2_recorder'     # ros2 bag record 的節點名稱
+RECORDER_CHECK = 1.0    # 每幾秒查一次 recorder 在不在
 FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'
 
 M = AuvControl
@@ -71,8 +81,11 @@ def wrap(deg):
 class Teleop(Node):
     """ROS 那一側：訂閱飛控狀態、發 /auv_control、呼叫歸零。發送的時機由主迴圈決定。"""
 
-    def __init__(self):
+    def __init__(self, run_name):
         super().__init__('keyboard_teleop')
+        self.run_name = run_name
+        self.rec = False        # recorder 在不在（RECORDER_CHECK 秒查一次）
+        self.rec_t = None
         self.state = None
         self.fc_depth = None    # 飛控座標，往下為正
         self.yaw_enu = None     # rad，ROS 慣例：逆時針為正
@@ -110,6 +123,14 @@ class Teleop(Node):
 
     def armed(self):
         return self.state is not None and self.state.armed
+
+    def recording(self):
+        """recorder（ros2 bag record）有沒有在跑。查節點清單要一點時間，隔 RECORDER_CHECK 秒才查一次。"""
+        now = time.monotonic()
+        if self.rec_t is None or now - self.rec_t >= RECORDER_CHECK:
+            self.rec_t = now
+            self.rec = RECORDER_NODE in self.get_node_names()
+        return self.rec
 
     def adapter_alive(self):
         return self.adapter_t is not None and time.monotonic() - self.adapter_t < ADAPTER_TIMEOUT
@@ -194,6 +215,10 @@ class Screen:
         s.blit(img, (x, y))
         x = self.text('   ADAPTER: ', x + img.get_width(), y)
         self.text('OK' if t.adapter_alive() else 'NO DATA', x, y, GREEN if t.adapter_alive() else RED)
+        rec = t.recording()
+        img = self.font.render(' REC ' if rec else ' NOT REC ', True, FG)
+        pygame.draw.rect(s, GREEN if rec else RED, (628 - img.get_width(), y + 22, img.get_width(), img.get_height() + 4))
+        s.blit(img, (628 - img.get_width(), y + 24))
         y += 24
         self.text('ZERO: ' + ('set' if t.surface is not None else 'not set (press Z while disarmed)'),
                   16, y, FG if t.surface is not None else YELLOW)
@@ -351,7 +376,8 @@ def step(t, ui, max_depth):
         # 沿用飛控目前的模式，啟動 teleop 本身不切模式
         ui.mode = FC_MODE.get(t.state.mode, M.MODE_MANUAL)
         ui.started = True
-        t.marker(f'開始，模式 {MODE_FC[ui.mode]}，GAIN {ui.gain:.2f}')
+        t.marker(f'{t.run_name} 開始（{git_version()}），模式 {MODE_FC[ui.mode]}，GAIN {ui.gain:.2f}'
+                 + ('' if t.recording() else '，recorder 沒在跑'))
         t.message = f'connected, mode {MODE_FC[ui.mode]}'
 
     surge, sway, heave, yaw = ui.efforts
@@ -384,6 +410,11 @@ def main():
     ap.add_argument('--gain', type=float, default=0.3, help='initial thrust gain (0.1 ~ 1.0)')
     ap.add_argument('--max-depth', type=float, default=0.25,
                     help='upper limit of depth-hold target [m] (test pool is 0.25 m)')
+    ap.add_argument('--run-name', default=time.strftime('teleop_%Y%m%d_%H%M%S'),
+                    help='name at the start of the start/end markers (./slice.sh --match <name>)')
+    ap.add_argument('--draw-hz', type=float, default=RATE_HZ,
+                    help=f'screen refresh rate (default {RATE_HZ}); lower it when the window is forwarded over ssh. '
+                         f'/auv_control is always {RATE_HZ} Hz')
     args = ap.parse_args()
     gain = round(min(max(args.gain, GAIN_MIN), GAIN_MAX), 2)
 
@@ -393,7 +424,7 @@ def main():
         signal.signal(sig, on_signal)
     # 不讓 rclpy 處理 Ctrl-C：它預設會先關掉 ROS，結束時的 DISARM 就送不出去
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-    t = Teleop()
+    t = Teleop(args.run_name)
     executor = SingleThreadedExecutor()
     executor.add_node(t)
     threading.Thread(target=executor.spin, daemon=True).start()
@@ -411,8 +442,13 @@ def main():
     ui = UI(gain)
     clock = pygame.time.Clock()
     try:
+        # 每 draw_every 格畫一次；按鍵、指令每格都處理
+        draw_every = max(1, round(RATE_HZ / max(args.draw_hz, 0.1)))
+        n = 0
         while step(t, ui, args.max_depth):
-            screen.draw(t, ui)
+            if n % draw_every == 0:
+                screen.draw(t, ui)
+            n += 1
             clock.tick(RATE_HZ)
     except KeyboardInterrupt:
         print('\n中斷')
@@ -420,7 +456,7 @@ def main():
         pygame.display.quit()
         if ui.started:
             finish(t)
-            t.marker(f'結束，共 {t.marks} 個 M 標記')
+            t.marker(f'{t.run_name} 結束，共 {t.marks} 個 M 標記')
             time.sleep(0.3)     # 讓結束的標記送出去
         executor.shutdown()
         rclpy.shutdown()

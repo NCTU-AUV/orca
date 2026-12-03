@@ -1,7 +1,8 @@
 # deploy/<跑法>/ 的腳本共用的函式，用 source 載入（目前目錄要是 deploy/<跑法>/）：
 #   source ../common.sh
 #
-# 場次（session）= 一次下水的全部紀錄，從 ./up.sh 開始到 ./down.sh 結束。deploy/laptop、deploy/jetson 用
+# 場次（session）= 一次下水的全部紀錄，從 ./up.sh 開始到 ./down.sh 結束（或 ./teleop.sh 關掉遙控時結束）。
+# deploy/laptop、deploy/jetson 用
 #（模擬還是一次任務錄一個 bag，見 docs/sim/README.md），寫成跟跑法無關，之後模擬也能直接用。
 # 用到這些函式的 compose 要有 fc_adapter、recorder、marker_log 服務，並把 ./logs/session 掛在 /sessions。
 #
@@ -12,13 +13,13 @@
 #     info/fc_params_start.parm      開始時的飛控參數；fc_params_end.parm 是結束時的
 #     info/fc_logs_start.txt         開始時飛控 SD 卡上的 .BIN（每行「編號 大小」）；fc_logs_end.txt 是拉檔時的
 #     info/fc_time.csv               飛控開機時間 → ROS 時間的對照（orca_session fc_time，從 bag 算）
-#     info/closed.txt                怎麼收尾的（down.sh，或下一次 up.sh 補救）
+#     info/closed.txt                怎麼收尾的（down.sh、teleop.sh，或下一次 up.sh 補救）
 #     bag_<時間>/                    全程 rosbag：recorder 每次啟動一個資料夾，每 5 分鐘切一個 .mcap
 #     markers.csv                    標記（時間、來源、內容），同樣的標記也錄在 bag 的 /session/marker
 #     mission/、pool_tests/          行為樹、水池測試腳本的 CSV
 #     fc_logs/<編號>.BIN             這個場次的飛控 DataFlash（deploy/laptop 的 down.sh 經 RPi 拉回來的；Jetson 還沒做）
 #     fc_logs/<編號>/<類型>.csv      .BIN 轉成的 CSV，加上 ros_time（./fc_logs.sh csv）
-#     containers.log                 各容器的終端輸出（down.sh 存的）
+#     containers.log                 場次期間各容器的終端輸出（session_end 存的）
 #     slices/                        ./slice.sh 切出來的片段
 
 SESSION_ROOT=logs/session
@@ -28,6 +29,13 @@ SESSION_ROOT=logs/session
 # service_running <服務>：這個 compose 服務有沒有在跑
 service_running() {
   docker compose ps --status running --services 2> /dev/null | grep -qx "$1"
+}
+
+# mission_running：有沒有行為樹在跑。mission 是 docker compose run 起的（deploy/jetson 是背景的 orca-mission），
+# 用 compose 的 label 找，兩種都找得到
+mission_running() {
+  [[ -n $(docker ps -q --filter label=com.docker.compose.project=orca \
+            --filter label=com.docker.compose.service=mission) ]]
 }
 
 # in_adapter <指令...>：在 fc_adapter 容器裡執行（/entrypoint.sh 會載入 ROS 環境）
@@ -222,6 +230,52 @@ session_after_ready() {
       session_close "$PREV" '補拍結束時的飛控參數快照（info/fc_params_end.parm）'
     fi
   fi
+}
+
+# session_end <來源> <收尾方式>：結束目前場次，其他容器不動（相機、偵測、飛控照樣在跑，下一次 ./up.sh 很快）。
+# down.sh 收工、teleop.sh 關掉遙控時用。依序：
+#   1. 插「場次結束」標記，停 recorder（SIGINT），確認每個 bag 都有正常收尾
+#   2. 場次期間各容器的終端輸出存成 <場次>/containers.log（含最後一次背景任務 orca-mission，如果有）
+#   3. 結束時的飛控參數快照 info/fc_params_end.parm（飛控要連著）
+#   4. 記下收尾方式（info/closed.txt），刪掉 logs/session/current
+# 把 SESSION 設成結束的場次。沒有場次時回傳 1
+session_end() {
+  local src=$1 how=$2 dir since
+  SESSION=$(session_current)
+  [[ -n $SESSION ]] || return 1
+  dir=$SESSION_ROOT/$SESSION
+  echo "場次 $SESSION 收尾（$PWD/$dir/）"
+
+  echo '- 停止錄影'
+  if service_running recorder && service_running marker_log; then
+    session_mark "$src" "場次 $SESSION 結束" > /dev/null || echo '  「場次結束」的標記沒發出去' >&2
+  fi
+  docker compose stop recorder
+  if session_check_bags "$SESSION"; then
+    echo '  每個 bag 都有正常收尾'
+  fi
+
+  echo '- 存各容器的終端輸出'
+  # 只存這個場次開始之後的：fc_adapter 這類常駐的容器會跨好幾個場次
+  since=$(sed -n 's/^start=//p' "$dir/info/start.txt" 2> /dev/null)
+  since=$(date -d "$since" --iso-8601=seconds 2> /dev/null || true)
+  {
+    docker compose --profile '*' logs --no-color --timestamps ${since:+--since "$since"} 2>&1 || true
+    if docker inspect orca-mission > /dev/null 2>&1; then
+      echo '===== orca-mission（最後一次背景任務）'
+      docker logs --timestamps ${since:+--since "$since"} orca-mission 2>&1 || true
+    fi
+  } > "$dir/containers.log"
+  echo "  → $dir/containers.log"
+
+  echo '- 結束時的飛控參數快照'
+  if service_running fc_adapter && fcu_connected; then
+    session_fc_params "$SESSION" fc_params_end.parm || echo '  沒拍到' >&2
+  else
+    echo '  跳過：fc_adapter 沒在跑或飛控沒連上' >&2
+  fi
+
+  session_close "$SESSION" "$how"
 }
 
 # ---------- 飛控的 DataFlash（.BIN）----------

@@ -69,7 +69,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 
 ## 紀錄
 
-一次下水的全部紀錄放在一個場次（session）資料夾：`./up.sh` 開始，`./down.sh` 結束。中間不管跑行為樹、水池測試、鍵盤操控，還是只在岸上調東西，rosbag 都在錄。
+一次下水的全部紀錄放在一個場次（session）資料夾：`./up.sh` 開始，`./down.sh` 結束。中間不管跑行為樹、水池測試，還是只在岸上調東西，rosbag 都在錄。例外是鍵盤遙控：`./teleop.sh` 開遙控時開始（或沿用）場次，關掉遙控就停止錄影、場次收尾（容器不關），所以一次遙控一個場次。
 
 路徑都在 `deploy/laptop/logs/session/` 底下，`current` 是目前場次的名稱（場次名稱是開始時間）：
 
@@ -119,7 +119,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - 標記發到 `/session/marker`（`std_msgs/String`，內容是「來源: 文字」），會錄進 bag，同時由 `marker_log` 寫進 `markers.csv`。
 - 來源：
   - `./mark.sh <文字>`。
-  - 鍵盤操控按 M，內容是編號 `#1`、`#2`…；開始、結束也各一筆。
+  - 鍵盤操控按 M，內容是編號 `#1`、`#2`…；開始、結束也各一筆，開頭是 `teleop_<時間>`。
   - 行為樹和水池測試：開始一筆，帶程式版本（commit 前 7 碼，有未提交的修改加 `+dirty`）；結束一筆，帶結果。
   - `./up.sh` 的場次開始、`./down.sh` 的場次結束。
 - 容器裡沒有 `.git`，程式版本是主機上的腳本算好傳進去的。所以水池測試要用 `./pool_test.sh` 跑，直接 `docker compose exec` 跑的話，標記裡的版本是「未知」。
