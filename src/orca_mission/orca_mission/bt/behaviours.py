@@ -34,15 +34,17 @@ class Context:
     dropper     (hold: bool) → 物件，介面同 zero；呼叫 /ball_dropper/set_hold
     interactive 是否要人確認檢查清單（模擬時 false）
     start_delay 不要人確認時，檢查清單改成倒數幾秒（Jetson：拔掉網路線、放船下水的時間）；0 是不等
+    kill_switch 有 kill switch（Jetson）：WaitReady 要等到磁鐵在，Arm 在 kill 中不解鎖
     log         (str) → None
     memory      {名稱: 值}：節點之間傳遞執行時才知道的東西，參數寫 '@名稱' 引用（見檔頭）
     """
 
     def __init__(self, runner=None, snapshot=None, zero=None, zero_here=None, dropper=None,
-                 interactive=False, start_delay=0.0, log=print):
+                 interactive=False, start_delay=0.0, kill_switch=False, log=print):
         self.runner, self.snapshot, self.zero, self.zero_here = runner, snapshot, zero, zero_here
         self.dropper = dropper
         self.interactive, self.start_delay, self.log = interactive, start_delay, log
+        self.kill_switch = kill_switch
         self.memory = {}
 
 
@@ -121,6 +123,11 @@ class WaitReady(Leaf):
             out.append('adapter 沒在送 MANUAL_CONTROL')
         if p['disarmed'] and snap.armed:
             out.append('飛控是解鎖狀態，先上鎖')
+        if self.ctx.kill_switch:
+            if snap.killed is None:
+                out.append('收不到 /kill_switch（kill_switch 有在跑嗎？）')
+            elif snap.killed:
+                out.append('kill switch：磁鐵沒放上')
         for cam in p['cameras']:
             if cam not in snap.cameras_ready:
                 out.append(f'相機 {cam} 沒有 camera_info')
@@ -221,6 +228,8 @@ class Arm(Leaf):
     def update(self):
         snap, p = self.ctx.snapshot(), self.params
         if self.armed_sent is None:
+            if self.ctx.kill_switch and snap.killed is not False:
+                return self.fail('kill switch：磁鐵沒放上（或收不到 /kill_switch），不解鎖')
             if snap.mode == 'ALT_HOLD':
                 self.ctx.runner.arm()
                 self.armed_sent = snap.now

@@ -10,13 +10,17 @@
 一個節點、一條執行緒（SingleThreadedExecutor），資料流：
 
   /mavros/state、rel_alt、imu/data ─> VehicleState ─┐
-  /detections ＋ 各相機 camera_info ─> Perception ──┴─> Snapshot（每次 tick 一份，唯讀）
+  /detections ＋ 各相機 camera_info ─> Perception ──┤
+  /kill_switch ─────────────────────────────────────┴─> Snapshot（每次 tick 一份，唯讀）
                                                           │
            行為樹 10 Hz（任務層：順序、重試、逾時、就緒檢查、歸零、解鎖）
                                                           │ start／status／cancel
            TaskRunner 20 Hz（執行器、限幅、限制轉速）──> /auv_control（唯一發布者）
 
 - 控制只經 /auv_control；mavros 的 topic 只讀。adapter（orca_bridge）不改。
+- kill switch（環境變數 ORCA_KILL_SWITCH=1，deploy/jetson 有設）：開始前要收到 /kill_switch 而且磁鐵在
+  （WaitReady），kill 中不解鎖（Arm）。流程中 kill 由 orca_safety 的 kill_switch 直接讓飛控上鎖，
+  這裡跟一般的「流程中被上鎖」一樣收尾。
 - 收尾一定要做：樹結束（成功或失敗）、飛控在流程中上鎖、程式出錯、Ctrl-C、Ctrl-Z、SIGTERM
   → MANUAL、全 0、DISARM，等飛控上鎖。adapter 的看門狗在 0.5 秒沒收到指令時只會送中位，
   不切模式、不上鎖，船會停在水裡維持深度。
@@ -69,6 +73,7 @@ TICK_HZ = 10
 SURFACE_DEPTH = 0.05    # 收尾等上浮：深度（相對歸零時的水面）≤ 這個值、
 SURFACE_HOLD_S = 1.0    # 持續這麼久算浮上來了
 SURFACE_TIMEOUT = 30.0  # 最多等幾秒
+KILL_SWITCH_STALE_S = 1.0   # /kill_switch 是 10 Hz，超過這麼久沒收到當成不知道
 MODES = {'MANUAL': AuvControl.MODE_MANUAL, 'DEPTH_HOLD': AuvControl.MODE_DEPTH_HOLD}
 ARMS = {'': AuvControl.ARM_NO_CHANGE, 'ARM': AuvControl.ARM, 'DISARM': AuvControl.DISARM}
 
@@ -126,13 +131,15 @@ def find_config(path):
 
 
 class MissionNode(Node):
-    def __init__(self, spec, cameras, limits, interactive, log_path, comms=None, odom=None, start_delay=0.0):
+    def __init__(self, spec, cameras, limits, interactive, log_path, comms=None, odom=None,
+                 start_delay=0.0, kill_switch=False):
         super().__init__('mission')
         self.tree_name = spec.get('name', 'mission')
         self.vehicle = VehicleState()
         self.perception = Perception(cameras)
         self.runner = TaskRunner(Shaper(limits), log=self.say, localizer=Localizer(odom))
         self.detections_t = -math.inf
+        self.kill = (None, -math.inf)    # (/kill_switch 的值, 收到的時間)
         self.dropper_holding = None     # /ball_dropper/holding
         self.flare_order = ''           # 水下通訊收到的 flare 順序（config 的 comms.flare_order_topic）
         self.snap = self.snapshot()
@@ -157,6 +164,7 @@ class MissionNode(Node):
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: self.vehicle.on_adapter(self.now()), 10)
         self.create_subscription(Detection2DArray, '/detections', self.on_detections, 10)
+        self.create_subscription(Bool, '/kill_switch', lambda m: setattr(self, 'kill', (m.data, self.now())), 10)
         for cam in cameras:
             self.create_subscription(
                 CameraInfo, cam.info_topic,
@@ -168,7 +176,8 @@ class MissionNode(Node):
                       zero_here=self.vehicle.zero_here,
                       dropper=lambda hold: ServiceCall(self.dropper_client, SetBool.Request(data=hold),
                                                        '放球機構（實機 ball_dropper、模擬 sim_dropper）'),
-                      interactive=interactive, start_delay=start_delay, log=self.say)
+                      interactive=interactive, start_delay=start_delay, kill_switch=kill_switch,
+                      log=self.say)
         self.tree = py_trees_ros.trees.BehaviourTree(build(spec, ctx))
         self.tree.setup(node=self, timeout=5.0)
 
@@ -217,6 +226,7 @@ class MissionNode(Node):
         return Snapshot(
             now=now, connected=v.connected, armed=v.armed, mode=v.mode, zeroed=v.zeroed,
             depth=v.depth(now), heading=v.heading(now), adapter_alive=v.adapter_alive(now),
+            killed=self.kill[0] if now - self.kill[1] < KILL_SWITCH_STALE_S else None,
             cameras_ready=frozenset(self.perception.intrinsics), detections_t=self.detections_t,
             frames=self.perception.snapshot(), last_seen=dict(self.perception.last_seen),
             dropper_holding=self.dropper_holding, flare_order=self.flare_order,
@@ -232,7 +242,8 @@ class MissionNode(Node):
             if self.snap.armed:
                 self.was_armed = True
             elif self.was_armed:
-                return self.end(False, '飛控在流程中上鎖了（failsafe？）')
+                return self.end(False, 'kill switch 觸發（磁鐵移開），飛控被上鎖' if self.snap.killed
+                                else '飛控在流程中上鎖了（failsafe？）')
         self.tree.tick()
         status = self.tree.root.status
         if status in (py_trees.common.Status.SUCCESS, py_trees.common.Status.FAILURE):
@@ -410,7 +421,8 @@ def main(argv=None):
     run_name = args.run_name or time.strftime(f'{spec.get("name", "mission")}_%Y%m%d_%H%M%S')
     log_path = os.path.join(folder, f'{run_name}.csv')
     interactive = not (args.no_checklist or args.start_delay > 0)
-    node = MissionNode(spec, cameras, limits, interactive, log_path, comms, odom, args.start_delay)
+    kill_switch = os.environ.get('ORCA_KILL_SWITCH', '') == '1'
+    node = MissionNode(spec, cameras, limits, interactive, log_path, comms, odom, args.start_delay, kill_switch)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     print(f'行為樹 {path}\n{py_trees.display.unicode_tree(node.tree.root)}\n記錄到 {log_path}', flush=True)

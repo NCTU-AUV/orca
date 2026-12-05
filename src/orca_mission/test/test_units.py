@@ -206,3 +206,30 @@ def test_confirm_countdown():
     root = build(read(bad({'type': 'Confirm', 'checklist': ['a']})), Context(snapshot=snap, log=said.append))
     root.tick_once()
     assert root.status == BtStatus.SUCCESS
+
+
+def test_kill_switch_wait_ready_and_arm():
+    """有 kill switch 時：WaitReady 等到磁鐵在才成功，Arm 在 kill 中不解鎖；沒有 kill switch 時都不看。"""
+    killed = [None]
+    snap = lambda: Snapshot(now=0.0, connected=True, adapter_alive=True, mode='ALT_HOLD',   # noqa: E731
+                            depth=0.0, heading=0.0, killed=killed[0])
+    r = TaskRunner(log=lambda s: None)
+    ctx = Context(runner=r, snapshot=snap, kill_switch=True, log=lambda s: None)
+    root = build(read(bad({'type': 'WaitReady'})), ctx)
+    for value, status, text in ((None, BtStatus.RUNNING, '收不到 /kill_switch'),
+                                (True, BtStatus.RUNNING, '磁鐵沒放上'),
+                                (False, BtStatus.SUCCESS, '就緒')):
+        killed[0] = value
+        root.tick_once()
+        assert root.status == status and text in root.feedback_message
+
+    killed[0] = True
+    root = build(read(bad({'type': 'Arm'})), ctx)
+    root.tick_once()
+    assert root.status == BtStatus.FAILURE and r.arm_event == ''      # 沒送 ARM
+
+    killed[0] = None
+    r = TaskRunner(log=lambda s: None)
+    root = build(read(bad({'type': 'Arm'})), Context(runner=r, snapshot=snap, log=lambda s: None))
+    root.tick_once()
+    assert root.status == BtStatus.RUNNING and r.arm_event == 'ARM'
