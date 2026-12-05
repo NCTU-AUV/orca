@@ -26,6 +26,14 @@ RUN source /opt/ros/humble/setup.bash && ros2 run mavros install_geographiclib_d
 RUN apt-get update && apt-get install -y --no-install-recommends python3-libgpiod \
  && rm -rf /var/lib/apt/lists/*
 
+# pymavlink：拉飛控的 .BIN（tools/fc_logs/fc_logs.py，MAVFTP；Jetson 在 fc_adapter 裡開飛控 USB 的 if02）、
+# 把 .BIN 轉成 CSV（tools/fc_logs/bin_time.py）。版本同 orca-sim。PyPI 有 x86_64、aarch64 的 wheel。
+# --no-deps：執行時不需要 lxml（產生 dialect 才用）、fastcrc（沒有就用純 Python 的 CRC）；序列埠要 pyserial。
+# 獨立一層、放在上面的 apt 之後：加這層不會讓大的 apt 層重跑
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip python3-serial \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip3 install --no-cache-dir --no-deps pymavlink==2.4.50
+
 # --symlink-install：Python 檔以符號連結裝進 install/，compose 把 repo 的 src/ 掛到
 # /opt/orca_ws/src 之後，改 .py 重開容器就生效。改了 msg、package.xml、setup.py 才要重 build
 COPY src /opt/orca_ws/src

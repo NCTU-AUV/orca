@@ -11,7 +11,8 @@
 #   這台還沒有對應的 TensorRT 引擎就先轉（幾分鐘），轉完用 docs/sim/reference 的影像跟筆電上 PyTorch 版的
 #   結果比對（ml/rfdetr/check_export.py），對不上就停下來，不會用一個錯的引擎下水。
 # - 第一次 build 要下載 NVIDIA 的 l4t-tensorrt（約 1.5 GB）和 ROS 套件，Jetson 要能上網。
-# - 飛控的 .BIN 還不會自動拉（deploy/laptop 是經 RPi 拉的），之後做。
+# - 新場次記下飛控 SD 卡上已有的 .BIN（info/fc_logs_start.txt），收尾時（down.sh、teleop.sh）只拉這個場次新增的。
+#   經飛控 USB 的第二個序列埠（if02），在 fc_adapter 容器裡跑（../common.sh 的 fc_logs）。
 set -euo pipefail
 cd "$(dirname "$0")"
 source ../../docker/build-hash.sh
@@ -86,6 +87,12 @@ wait_for '開始錄影' 30 '看 docker compose logs recorder' session_recording 
 
 session_after_ready
 if (( NEW )); then
+  if session_fc_logs_start "$SESSION"; then
+    echo "飛控 SD 卡上已有 $(wc -l < "$SESSION_ROOT/$SESSION/info/fc_logs_start.txt") 個 .BIN，收尾時只拉這個場次新增的"
+  else
+    echo '列不出飛控 SD 卡上的 .BIN，收尾時不會自動拉。飛控 USB 的 if02 在嗎（ls /dev/serial/by-id/）？' \
+      '有別的程式開著它嗎？' >&2
+  fi
   session_mark up.sh "場次 $SESSION 開始（$(session_git_version)）" > /dev/null \
     || echo '「場次開始」的標記沒發出去，看 docker compose logs marker_log' >&2
 fi

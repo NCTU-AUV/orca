@@ -5,6 +5,7 @@
 #   ./pool_test.sh water_depth 0.1 0.2    # 後面的參數直接傳給腳本
 #   ./pool_test.sh water_heading 45 0
 #   ./pool_test.sh water_mission
+#   ./pool_test.sh water_sysid surge --amps 0.15   # 校正模擬參數的固定動作，段落與參數見腳本檔頭
 #
 # - 要先 ./up.sh（有場次、fc_adapter 在跑）。CSV 寫到 logs/session/<場次>/pool_tests/。
 # - 開始、結束都會插標記，開始的標記帶程式版本（commit，有未提交的修改加 +dirty）。

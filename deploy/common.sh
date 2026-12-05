@@ -1,7 +1,8 @@
 # deploy/<跑法>/ 的腳本共用的函式，用 source 載入（目前目錄要是 deploy/<跑法>/）：
 #   source ../common.sh
 #
-# 場次（session）= 一次下水的全部紀錄，從 ./up.sh 開始到 ./down.sh 結束。deploy/laptop、deploy/jetson 用
+# 場次（session）= 一次下水的全部紀錄，從 ./up.sh 開始到 ./down.sh 結束（或 ./teleop.sh 關掉遙控時結束）。
+# deploy/laptop、deploy/jetson 用
 #（模擬還是一次任務錄一個 bag，見 docs/sim/README.md），寫成跟跑法無關，之後模擬也能直接用。
 # 用到這些函式的 compose 要有 fc_adapter、recorder、marker_log 服務，並把 ./logs/session 掛在 /sessions。
 #
@@ -12,13 +13,14 @@
 #     info/fc_params_start.parm      開始時的飛控參數；fc_params_end.parm 是結束時的
 #     info/fc_logs_start.txt         開始時飛控 SD 卡上的 .BIN（每行「編號 大小」）；fc_logs_end.txt 是拉檔時的
 #     info/fc_time.csv               飛控開機時間 → ROS 時間的對照（orca_session fc_time，從 bag 算）
-#     info/closed.txt                怎麼收尾的（down.sh，或下一次 up.sh 補救）
+#     info/closed.txt                怎麼收尾的（down.sh、teleop.sh，或下一次 up.sh 補救）
 #     bag_<時間>/                    全程 rosbag：recorder 每次啟動一個資料夾，每 5 分鐘切一個 .mcap
 #     markers.csv                    標記（時間、來源、內容），同樣的標記也錄在 bag 的 /session/marker
 #     mission/、pool_tests/          行為樹、水池測試腳本的 CSV
-#     fc_logs/<編號>.BIN             這個場次的飛控 DataFlash（deploy/laptop 的 down.sh 經 RPi 拉回來的；Jetson 還沒做）
-#     fc_logs/<編號>/<類型>.csv      .BIN 轉成的 CSV，加上 ros_time（./fc_logs.sh csv）
-#     containers.log                 各容器的終端輸出（down.sh 存的）
+#     fc_logs/<編號>.BIN             這個場次的飛控 DataFlash（down.sh、Jetson 的 teleop.sh 收尾時拉的）
+#     fc_logs/<編號>/<類型>.csv      .BIN 轉成的 CSV，加上 ros_time（收尾時自動轉，或 ./fc_logs.sh csv）
+#     fc_logs/<編號>/thrusters.csv   每顆推進器的推力、電流、轉速（PWM 查 T200 性能表估的；./fc_logs.sh est）
+#     containers.log                 場次期間各容器的終端輸出（session_end 存的）
 #     slices/                        ./slice.sh 切出來的片段
 
 SESSION_ROOT=logs/session
@@ -28,6 +30,13 @@ SESSION_ROOT=logs/session
 # service_running <服務>：這個 compose 服務有沒有在跑
 service_running() {
   docker compose ps --status running --services 2> /dev/null | grep -qx "$1"
+}
+
+# mission_running：有沒有行為樹在跑。mission 是 docker compose run 起的（deploy/jetson 是背景的 orca-mission），
+# 用 compose 的 label 找，兩種都找得到
+mission_running() {
+  [[ -n $(docker ps -q --filter label=com.docker.compose.project=orca \
+            --filter label=com.docker.compose.service=mission) ]]
 }
 
 # in_adapter <指令...>：在 fc_adapter 容器裡執行（/entrypoint.sh 會載入 ROS 環境）
@@ -224,29 +233,103 @@ session_after_ready() {
   fi
 }
 
-# ---------- 飛控的 DataFlash（.BIN）----------
-# .BIN 在飛控的 SD 卡上。由 RPi 下載（deploy/rpi-relay/fc_logs.py，經 mavproxy 的 14551 用 MAVFTP），
-# 再複製回 <場次>/fc_logs/。做法與實測數字見 docs/laptop-rpi-relay.md 的「紀錄」。
+# session_end <來源> <收尾方式>：結束目前場次，其他容器不動（相機、偵測、飛控照樣在跑，下一次 ./up.sh 很快）。
+# down.sh 收工、teleop.sh 關掉遙控時用。依序：
+#   1. 插「場次結束」標記，停 recorder（SIGINT），確認每個 bag 都有正常收尾
+#   2. 場次期間各容器的終端輸出存成 <場次>/containers.log（含最後一次背景任務 orca-mission，如果有）
+#   3. 結束時的飛控參數快照 info/fc_params_end.parm（飛控要連著）
+#   4. 記下收尾方式（info/closed.txt），刪掉 logs/session/current
+# 把 SESSION 設成結束的場次。沒有場次時回傳 1
+session_end() {
+  local src=$1 how=$2 dir since
+  SESSION=$(session_current)
+  [[ -n $SESSION ]] || return 1
+  dir=$SESSION_ROOT/$SESSION
+  echo "場次 $SESSION 收尾（$PWD/$dir/）"
 
+  echo '- 停止錄影'
+  if service_running recorder && service_running marker_log; then
+    session_mark "$src" "場次 $SESSION 結束" > /dev/null || echo '  「場次結束」的標記沒發出去' >&2
+  fi
+  docker compose stop recorder
+  if session_check_bags "$SESSION"; then
+    echo '  每個 bag 都有正常收尾'
+  fi
+
+  echo '- 存各容器的終端輸出'
+  # 只存這個場次開始之後的：fc_adapter 這類常駐的容器會跨好幾個場次
+  since=$(sed -n 's/^start=//p' "$dir/info/start.txt" 2> /dev/null)
+  since=$(date -d "$since" --iso-8601=seconds 2> /dev/null || true)
+  {
+    docker compose --profile '*' logs --no-color --timestamps ${since:+--since "$since"} 2>&1 || true
+    if docker inspect orca-mission > /dev/null 2>&1; then
+      echo '===== orca-mission（最後一次背景任務）'
+      docker logs --timestamps ${since:+--since "$since"} orca-mission 2>&1 || true
+    fi
+  } > "$dir/containers.log"
+  echo "  → $dir/containers.log"
+
+  echo '- 結束時的飛控參數快照'
+  if service_running fc_adapter && fcu_connected; then
+    session_fc_params "$SESSION" fc_params_end.parm || echo '  沒拍到' >&2
+  else
+    echo '  跳過：fc_adapter 沒在跑或飛控沒連上' >&2
+  fi
+
+  session_close "$SESSION" "$how"
+}
+
+# ---------- 飛控的 DataFlash（.BIN）----------
+# .BIN 在飛控的 SD 卡上，用 tools/fc_logs/fc_logs.py（MAVFTP）列出、下載。依跑法有兩種走法（FC_LOGS_VIA）：
+#   rpi    deploy/laptop：在 RPi 上跑（經 mavproxy 的 14551），下載到 RPi 的暫存資料夾，再 scp 回 <場次>/fc_logs/
+#   local  deploy/jetson：在 fc_adapter 容器裡跑，直接開飛控 USB 的第二個序列埠（if02；mavros 佔著 if00），
+#          直接寫進 <場次>/fc_logs/
+# 做法與實測數字見 docs/laptop-rpi-relay.md 的「紀錄」、docs/jetson.md 的「紀錄」。
+
+case ${PWD##*/} in
+  jetson) FC_LOGS_VIA=local ;;
+  *) FC_LOGS_VIA=rpi ;;
+esac
 RPI_HOST=${RPI_HOST:-rpi}
 RPI_FC_LOGS='~/mavproxy-venv/bin/python ~/workspace/fc-logs/fc_logs.py'
-FC_LOG_RATE=400     # KiB/s，2026-11-19 實測約 420，估時間用
+FC_LOG_RATE=400     # KiB/s，2026-11-19 經 RPi 實測約 420，估時間用
 
 # rpi_ssh <指令>：在 RPi 上執行。-n：不讀標準輸入（不然在 while read 迴圈裡會吃掉迴圈的輸入）
 rpi_ssh() { ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$RPI_HOST" "$@"; }
 
-# rpi_fc_logs <參數...>：在 RPi 上跑 fc_logs.py（list、get）
-rpi_fc_logs() { rpi_ssh "$RPI_FC_LOGS $*"; }
+# fc_logs_device：Jetson 上拉 .BIN 用的序列埠。mavros_serial.yaml 的 fcu_url（…-if00）換成 …-if02，
+# 飛控換了（序號不同）只要改那一個地方
+fc_logs_device() {
+  local dev
+  dev=$(sed -n 's|^ *fcu_url: *"serial://\([^:"]*\).*|\1|p' ../../src/orca_bridge/config/mavros_serial.yaml)
+  [[ $dev == *-if00 ]] || { echo "mavros_serial.yaml 的 fcu_url 不是 …-if00（${dev:-讀不到}），不知道 if02 在哪" >&2; return 1; }
+  echo "${dev%-if00}-if02"
+}
+
+# fc_logs <參數...>：跑 fc_logs.py（list、get）。stdout 是結果，訊息、錯誤在 stderr
+fc_logs() {
+  if [[ $FC_LOGS_VIA == local ]]; then
+    local dev
+    dev=$(fc_logs_device) || return 1
+    if ! service_running fc_adapter; then
+      echo 'fc_adapter 沒在跑（拉 .BIN 要在它的容器裡開飛控的序列埠），先 ./up.sh' >&2
+      return 1
+    fi
+    docker compose exec -T fc_adapter python3 /orca/tools/fc_logs/fc_logs.py --device "$dev" "$@" < /dev/null
+  else
+    rpi_ssh "$RPI_FC_LOGS $*"
+  fi
+}
 
 # session_fc_logs_start <場次>：記下開始時飛控 SD 卡上有哪些 .BIN（info/fc_logs_start.txt）
 session_fc_logs_start() {
   local list
-  list=$(rpi_fc_logs list) || return 1
+  list=$(fc_logs list) || return 1
   printf '%s\n' "$list" > "$SESSION_ROOT/$1/info/fc_logs_start.txt"
 }
 
 # session_fc_logs_new <場次>：印出屬於這個場次的 .BIN（每行「編號 大小」），同時存成 info/fc_logs_end.txt。
-# 屬於這個場次 = 開始時沒有的，或開始時就有但變大了：LOG_FILE_DSRMROT 是 0，飛控沒重開機的話，
+# 屬於這個場次 = 開始時沒有的，或開始時就有但變大了：LOG_FILE_DSRMROT 是 0 的話，飛控沒重開機時
 # 再次解鎖會接著寫同一個檔（上鎖後檔案不關）
 session_fc_logs_new() {
   local info=$SESSION_ROOT/$1/info now
@@ -255,14 +338,15 @@ session_fc_logs_new() {
       "用 ./fc_logs.sh list 看編號，再 ./fc_logs.sh fetch $1 <編號>..." >&2
     return 1
   fi
-  now=$(rpi_fc_logs list) || return 1
+  now=$(fc_logs list) || return 1
   printf '%s\n' "$now" > "$info/fc_logs_end.txt"
   awk 'NR == FNR { size[$1] = $2; next } !($1 in size) || $2 > size[$1]' \
     "$info/fc_logs_start.txt" "$info/fc_logs_end.txt"
 }
 
 # session_fc_logs_fetch <場次> [編號...]：把 .BIN 拉到 <場次>/fc_logs/。沒給編號就拉 session_fc_logs_new 的。
-# 先在 RPi 上下載到 ~/workspace/fc-logs/tmp/<場次>/，複製回來、大小對得上再刪掉 RPi 上的
+# 飛控要上鎖。rpi：先在 RPi 上下載到 ~/workspace/fc-logs/tmp/<場次>/，複製回來、大小對得上再刪掉 RPi 上的。
+# local：fc_logs.py 直接寫進 <場次>/fc_logs/（先寫 .part，完整了才改名）
 session_fc_logs_fetch() {
   local session=$1 dir=$SESSION_ROOT/$1/fc_logs tmp=workspace/fc-logs/tmp/$1 list nums=() total=0
   local num size secs f bad=0
@@ -283,23 +367,67 @@ session_fc_logs_fetch() {
     echo "  ${#nums[@]} 個檔（${nums[*]}），共 $((total / 1048576)) MiB，估計 $((total / 1024 / FC_LOG_RATE / 60 + 1)) 分鐘內"
   fi
   mkdir -p "$dir"
-  # RPi 每下載完一個檔印一行，這邊接著複製回來
-  while read -r num size secs; do
-    f=$(printf '%08d.BIN' "$num")
-    if scp -q "$RPI_HOST:$tmp/$f" "$dir/$f" < /dev/null && [[ $(stat -c %s "$dir/$f") == "$size" ]]; then
-      rpi_ssh "rm -f $tmp/$f"
-      echo "  $f  $((size / 1024)) KiB，下載 $secs 秒 → $dir/$f"
-    else
-      echo "  $f 複製回筆電失敗，RPi 上還留著 $tmp/$f" >&2
-      bad=$((bad + 1))
-    fi
-  done < <(rpi_fc_logs get "$tmp" "${nums[@]}")
-  rpi_ssh "rmdir $tmp 2> /dev/null" || true
+  if [[ $FC_LOGS_VIA == local ]]; then
+    # 每下載完一個檔印一行
+    while read -r num size secs; do
+      f=$(printf '%08d.BIN' "$num")
+      if [[ -f $dir/$f && $(stat -c %s "$dir/$f") == "$size" ]]; then
+        echo "  $f  $((size / 1024)) KiB，下載 $secs 秒 → $dir/$f"
+      else
+        echo "  $f 下載完但大小對不上" >&2
+        bad=$((bad + 1))
+      fi
+    done < <(fc_logs get "/sessions/$session/fc_logs" "${nums[@]}")
+  else
+    # RPi 每下載完一個檔印一行，這邊接著複製回來
+    while read -r num size secs; do
+      f=$(printf '%08d.BIN' "$num")
+      if scp -q "$RPI_HOST:$tmp/$f" "$dir/$f" < /dev/null && [[ $(stat -c %s "$dir/$f") == "$size" ]]; then
+        rpi_ssh "rm -f $tmp/$f"
+        echo "  $f  $((size / 1024)) KiB，下載 $secs 秒 → $dir/$f"
+      else
+        echo "  $f 複製回筆電失敗，RPi 上還留著 $tmp/$f" >&2
+        bad=$((bad + 1))
+      fi
+    done < <(fc_logs get "$tmp" "${nums[@]}")
+    rpi_ssh "rmdir $tmp 2> /dev/null" || true
+  fi
   for num in "${nums[@]}"; do
     f=$(printf '%08d.BIN' "$num")
     [[ -f $dir/$f ]] || { echo "  $f 沒拉到" >&2; bad=$((bad + 1)); }
   done
   return "$bad"
+}
+
+# fc_logs_tool <tools/fc_logs/ 底下的程式> <參數...>：在 orca-base 映像裡跑（要 pymavlink），
+# 場次資料夾掛在 /sessions，以主機的使用者寫檔。bin_time.py（.BIN → CSV）、thruster_est.py（每顆推進器的估計）用
+fc_logs_tool() {
+  local script=$1
+  shift
+  if ! docker run --rm --network none --entrypoint python3 orca-base -c 'import pymavlink' 2> /dev/null; then
+    echo '  orca-base 映像裡沒有 pymavlink（加 pymavlink 之前 build 的），先跑一次 ./up.sh 讓它重 build' >&2
+    return 1
+  fi
+  docker run --rm --network none -u "$(id -u):$(id -g)" \
+    -v "$PWD/$SESSION_ROOT:/sessions" -v "$PWD/../../tools:/orca/tools:ro" \
+    --entrypoint python3 orca-base -I "/orca/tools/fc_logs/$script" "$@" < /dev/null
+}
+
+# session_fc_logs_finish <場次>：場次收尾之後拉這個場次的 .BIN、算飛控時間對照，再把 .BIN 轉成帶 ROS 時間的 CSV
+#（fc_logs/<編號>/<類型>.csv）、估每顆推進器的推力、電流、轉速（fc_logs/<編號>/thrusters.csv）。
+# 失敗只印出補救的指令，不回傳錯誤（場次已經收尾了）
+session_fc_logs_finish() {
+  echo '- 飛控的 .BIN'
+  if ! session_fc_logs_fetch "$1"; then
+    echo "  沒拉完。之後（飛控上鎖、連得上時）用 ./fc_logs.sh fetch $1 再拉" >&2
+  fi
+  echo '- 飛控時間對照'
+  session_fc_time "$1" || echo "  沒算成功，之後用 ./fc_logs.sh time $1 再算" >&2
+  compgen -G "$SESSION_ROOT/$1/fc_logs/*.BIN" > /dev/null || return 0
+  echo '- .BIN 轉成 CSV（加上 ROS 時間）'
+  fc_logs_tool bin_time.py "/sessions/$1" || echo "  沒轉成功，之後用 ./fc_logs.sh csv $1 再轉" >&2
+  echo '- 估每顆推進器的推力、電流、轉速'
+  fc_logs_tool thruster_est.py "/sessions/$1" || echo "  沒估成功，之後用 ./fc_logs.sh est $1 再估" >&2
 }
 
 # session_fc_time <場次>：從 bag 算飛控開機時間 → ROS 時間的對照（info/fc_time.csv）。

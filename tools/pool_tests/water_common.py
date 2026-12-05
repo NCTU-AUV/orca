@@ -71,6 +71,9 @@ class Tester(Node):
         self.sending = False
         self.mode = MANUAL
         self.surge = 0.0
+        self.sway = 0.0
+        self.heave = 0.0            # STABILIZE 是推力；DEPTH_HOLD 是升降速度（use_depth 時無效）
+        self.yaw = 0.0              # 轉速指令（use_yaw 時無效）
         self.target_depth = 0.0
         self.use_depth = False
         self.target_yaw = 0.0
@@ -106,7 +109,8 @@ class Tester(Node):
 
         self.f = open(log_path, 'w', newline='')
         self.log = csv.writer(self.f)
-        self.log.writerow(['unix_time', 'step', 'cmd_mode', 'surge', 'use_depth_target', 'target_depth',
+        self.log.writerow(['unix_time', 'step', 'cmd_mode', 'surge', 'sway', 'heave', 'yaw',
+                           'use_depth_target', 'target_depth',
                            'use_yaw_target', 'target_yaw', 'fc_mode', 'armed', 'depth_m', 'heading_deg',
                            'vertical_out'] + [f'pwm{i}' for i in range(1, 9)])
 
@@ -119,7 +123,8 @@ class Tester(Node):
             event, self.arm_event = self.arm_event, AuvControl.ARM_NO_CHANGE
         self.pub.publish(AuvControl(
             control_source=AuvControl.SW_AUTO, mode=self.mode, arm_command=event,
-            surge=self.surge, target_depth=self.target_depth, use_depth_target=self.use_depth,
+            surge=self.surge, sway=self.sway, heave=self.heave, yaw=self.yaw,
+            target_depth=self.target_depth, use_depth_target=self.use_depth,
             target_yaw=self.target_yaw, use_yaw_target=self.use_yaw))
 
     def send_arm(self, command):
@@ -138,8 +143,8 @@ class Tester(Node):
             return
         d, h, v = self.depth(), self.heading(), self.vertical()
         self.log.writerow([
-            round(time.time(), 3), self.step, MODE_FC[self.mode], self.surge,
-            self.use_depth, self.target_depth, self.use_yaw, self.target_yaw,
+            round(time.time(), 3), self.step, MODE_FC[self.mode],
+            self.surge, self.sway, self.heave, self.yaw, self.use_depth, self.target_depth, self.use_yaw, self.target_yaw,
             self.state.mode if self.state else '', self.state.armed if self.state else '',
             '' if d is None else round(d, 4), '' if h is None else round(h, 2),
             '' if v is None else round(v, 1)] + (self.pwm or [''] * 8))
@@ -173,8 +178,9 @@ class Tester(Node):
                      f'深度 {d:6.3f} m' + (f'（目標 {self.target_depth:.2f}）' if self.use_depth else ''))
         parts.append('航向 ---' if h is None else
                      f'航向 {h:+6.1f}°' + (f'（目標 {self.target_yaw:+.0f}）' if self.use_yaw else ''))
-        if self.surge:
-            parts.append(f'surge {self.surge:+.2f}')
+        for name in ('surge', 'sway', 'heave', 'yaw'):
+            if getattr(self, name):
+                parts.append(f'{name} {getattr(self, name):+.2f}')
         parts.append('垂直 ---' if v is None else f'垂直 {v:+4.0f}')
         return '  '.join(parts)
 
@@ -216,9 +222,10 @@ class Tester(Node):
         print('已解鎖')
         return True
 
-    def hold(self, seconds, label, until=None):
+    def hold(self, seconds, label, until=None, armed=True):
         """維持目前的指令 seconds 秒（until() 為 True 時提早結束），每 0.5 秒印一次狀態。
 
+        armed=True 時中途上鎖就丟 RuntimeError；上鎖狀態下的段落（靜止、浮上來）給 False。
         回傳 [(秒數, 深度, 航向)]，秒數從這一段開始算。
         """
         self.step = label
@@ -234,7 +241,7 @@ class Tester(Node):
                 print(f'  {now - t0:5.1f}s  {self.status()}')
             if until is not None and until():
                 break
-            if not self.armed():
+            if armed and not self.armed():
                 raise RuntimeError('飛控在測試中上鎖了（failsafe？），中止')
             time.sleep(0.05)
         return samples
@@ -242,7 +249,7 @@ class Tester(Node):
     def finish(self):
         """MANUAL、全 0、DISARM，確認上鎖。"""
         self.step = 'finish'
-        self.surge = 0.0
+        self.surge = self.sway = self.heave = self.yaw = 0.0
         self.use_depth = False
         self.use_yaw = False
         self.mode = MANUAL

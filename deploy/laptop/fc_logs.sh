@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 飛控 SD 卡上的 DataFlash（.BIN）：列出、拉回場次資料夾、算時間對照、轉成帶 ROS 時間的 CSV。
-# 平常 ./down.sh 會做 fetch 和 time，這支用在 down.sh 沒拉成功、補救沒收尾的場次，或要轉 CSV 時。
+# 飛控 SD 卡上的 DataFlash（.BIN）：列出、拉回場次資料夾、算時間對照、轉成帶 ROS 時間的 CSV、估每顆推進器。
+# 平常收尾時（./down.sh；Jetson 的 ./teleop.sh 也會）全部做完，這支用在沒做成功、補救沒收尾的場次，或換參數重轉時。
 #
 #   ./fc_logs.sh list                          列出飛控上的 .BIN（編號 大小）
 #   ./fc_logs.sh fetch [場次] [編號...]          拉到 <場次>/fc_logs/，接著重算時間對照。沒給編號就拉
@@ -8,15 +8,18 @@
 #   ./fc_logs.sh time [場次]                    從 bag 重算飛控開機時間 → ROS 時間的對照（info/fc_time.csv）
 #   ./fc_logs.sh csv [場次] [bin_time.py 的參數]  把 fc_logs/*.BIN 轉成 fc_logs/<編號>/<類型>.csv（加上 ros_time）
 #                                              例如 --types ATT,RCOU、--types all、--bin 00000014.BIN
+#   ./fc_logs.sh est [場次] [thruster_est.py 的參數]  估每顆推進器的推力、電流、轉速 → fc_logs/<編號>/thrusters.csv
+#                                              （電變不回傳，用 PWM、電池電壓查 T200 性能表；例如 --bin 00000014.BIN）
 #
 # - 沒給場次就用目前的場次，沒有的話用最近的一個。
-# - fetch 要飛控上鎖、RPi 連得上，RPi 上要有 fc_logs.py（deploy/rpi-relay/deploy.sh fc-logs）。
-# - csv 在 orca-sim 映像裡跑（要 pymavlink），沒有的話先在 deploy/sim build。
+# - list、fetch：筆電經 RPi（RPi 上要有 fc_logs.py：deploy/rpi-relay/deploy.sh fc-logs）；Jetson（deploy/jetson
+#   的同名連結）在 fc_adapter 容器裡開飛控 USB 的 if02。fetch 要飛控上鎖。
+# - csv、est 在 orca-base 映像裡跑（docker/base.Dockerfile 裝了 pymavlink）。
 set -euo pipefail
 cd "$(dirname "$0")"
 source ../common.sh
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd=${1:-}
 [[ -n $cmd ]] || usage
@@ -38,7 +41,7 @@ fi
 
 case $cmd in
   list)
-    rpi_fc_logs list
+    fc_logs list
     ;;
   fetch)
     status=0
@@ -50,13 +53,10 @@ case $cmd in
     session_fc_time "$SESSION"
     ;;
   csv)
-    if ! docker image inspect orca-sim > /dev/null 2>&1; then
-      echo '沒有 orca-sim 映像（要它的 pymavlink），先在 deploy/sim 跑一次 ./run.sh 把它 build 出來' >&2
-      exit 1
-    fi
-    docker run --rm --network none -u "$(id -u):$(id -g)" \
-      -v "$PWD/$SESSION_ROOT:/sessions" -v "$PWD/../../tools:/orca/tools:ro" \
-      --entrypoint python3 orca-sim -I /orca/tools/fc_logs/bin_time.py "/sessions/$SESSION" "$@"
+    fc_logs_tool bin_time.py "/sessions/$SESSION" "$@"
+    ;;
+  est)
+    fc_logs_tool thruster_est.py "/sessions/$SESSION" "$@"
     ;;
   *)
     usage

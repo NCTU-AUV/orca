@@ -41,6 +41,7 @@ docker logs -f orca-mission              # 看任務的輸出（重新連上之�
 在筆電上（repo 根目錄），另開終端機：
 
 ```bash
+ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh   # 鍵盤遙控：開遙控就開始錄 rosbag、關掉就停止錄影並拉飛控 .BIN；視窗經 ssh 轉回筆電，網路線要接著
 deploy/jetson/view.sh                    # 轉埠，Foxglove 開 ws://localhost:8765 看即時畫面（影像開 .../compressed）
 deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/jetson/logs/session/
 ```
@@ -58,6 +59,7 @@ docker compose exec fc_adapter bash -ic 'ros2 topic echo --once --qos-durability
 ./mission.sh                             # 過門（gate_pass），解鎖前列檢查清單、等 Enter
 ./mission.sh gate_pass_yaw               # 過門：下潛後先轉 yaw 對準門，再鎖航向
 ./mission.sh gate_pass -p depth=0.5 -p pass_s=6   # -p 覆寫樹的參數
+./teleop.sh                              # 鍵盤遙控：開遙控就開始錄 rosbag、關掉就停止錄影（場次收尾），按鍵見 tools/teleop/keyboard.py 檔頭
 ./mark.sh 第2趟 surge 0.4                 # 插一筆標記（錄進 rosbag 和場次的 markers.csv）
 ./down.sh                                # 收工：場次收尾再全部關掉，不要直接 docker compose down
 ```
@@ -94,7 +96,7 @@ docker compose --profile vision down     # 全部關掉（只打 docker compose 
 
 ```bash
 xhost +SI:localuser:root                 # 開視窗的工具要先跑一次；模擬的 run.sh、mission.sh 開 Gazebo 視窗時已經跑過
-docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py   # 鍵盤操控，按鍵見 tools/teleop/keyboard.py 檔頭
+docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py   # 模擬的鍵盤操控（實機用 teleop.sh，才會先開始錄影）
 docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /detections/image   # 看畫好偵測框的畫面，左上的下拉選單可以換影像
 docker compose --profile mission run --rm mission py-trees-tree-watcher    # 看行為樹每個節點的狀態
 docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
