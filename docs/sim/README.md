@@ -109,6 +109,7 @@ docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_de
 docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_heading.py'        # 定深 0.15 m，航向 +90 → 0 → −90 → 0°
 docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_heading.py 45 0'   # 自訂角度
 docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_mission.py'        # 下潛 → 直走 → 轉 180° → 走回來
+docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_sysid.py'          # 校正模擬參數的固定動作（跟實機同一套，兩邊直接比）
 ```
 
 - 程式開頭的檢查清單（繩子、kill switch 等）是給實機的，模擬裡直接按 Enter。auv_adapter 已經在容器裡跑著，不用另開。
