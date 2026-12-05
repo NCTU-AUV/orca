@@ -9,6 +9,7 @@
 - bearing／elevation：相對相機光軸的水平、垂直角度 [deg]，用該相機 camera_info 的內參。
   內參是空氣中的；平面視窗在水下會把角度放大約 1.33 倍，閉迴路會收斂，只是等效增益變小。
 - heading：拍攝當下的航向（VehicleState.heading_at 內插）。
+- elev_top／elev_bottom：框上緣、下緣的仰角；clip_top／clip_bottom：框碰到畫面上緣／下緣。
 - abs_bearing：目標的絕對方位 = heading + 相機安裝的 yaw + bearing，只有前視相機有意義
   （朝下的相機是 NaN）。遙測約 4 Hz，轉向中內插的誤差會變大；要用絕對方位時，
   先讓船停止轉向再量比較準。
@@ -59,6 +60,15 @@ class Sighting:
     height: float           # bbox 高 / 畫面高
     heading: float          # 拍攝當下的航向 [deg]，不知道時 NaN
     abs_bearing: float      # 絕對方位 [deg]（前視相機），否則 NaN
+    elev_top: float = math.nan      # 框的上緣、下緣相對光軸的仰角 [deg]（立在池底的東西用來估實際高度）
+    elev_bottom: float = math.nan
+    clip_top: bool = False          # 框碰到畫面的上緣（東西超出畫面）
+    clip_bottom: bool = False       # 框碰到畫面的下緣
+
+    @property
+    def clipped(self):
+        """框碰到畫面的上緣或下緣：高度不準。"""
+        return self.clip_top or self.clip_bottom
 
 
 @dataclass
@@ -107,7 +117,10 @@ class Perception:
                 label=label, score=score, camera=cam.name, t=stamp, frame=frame.seq, u=u, v=v,
                 offset_x=(u - k.cx) / (k.width / 2), offset_y=(v - k.cy) / (k.height / 2),
                 bearing=bearing, elevation=elevation, width=w / k.width, height=h / k.height,
-                heading=heading, abs_bearing=absb))
+                heading=heading, abs_bearing=absb,
+                elev_top=math.degrees(math.atan2(k.cy - (v - h / 2), k.fy)),
+                elev_bottom=math.degrees(math.atan2(k.cy - (v + h / 2), k.fy)),
+                clip_top=v - h / 2 <= 1.0, clip_bottom=v + h / 2 >= k.height - 1.0))
         out.sort(key=lambda s: -s.score)
         frame.sightings = out
         for s in out:
