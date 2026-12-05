@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 UNIT=orca.service
 UNIT_FILE=$HOME/.config/systemd/user/$UNIT
-SERVICES='camera object_detector fc_adapter kill_switch marker_log foxglove'
+SERVICES='camera bottom_camera object_detector fc_adapter kill_switch marker_log foxglove'
 
 case "${1:-}" in
   enable)

@@ -24,7 +24,7 @@ AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、
 - `/kill_switch`（`std_msgs/Bool`，10 Hz）：`true` = kill（磁鐵移開，或 GPIO 讀不到）。只有 Jetson 有。kill 時 `kill_switch` 自己呼叫 `/mavros/cmd/arming` 上鎖，不經 adapter；`orca_mission` 只拿它做開始前的檢查（`ORCA_KILL_SWITCH=1` 時，收不到或是 kill 就不開始、不解鎖）。磁鐵放回去不會自動解鎖，任務在被上鎖時已經結束，要重新啟動。
 - `/auv_adapter/zero`（`std_srvs/Trigger`）：以當下的深度與航向為 0。剛下水、浮在水面時呼叫一次。
 - `/camera/camera/color/image_raw`、`camera_info`：前視相機，名稱跟 `realsense2_camera` 預設一樣，換相機來源時下游不用改。`frame_id` 是 `camera_color_optical_frame`。
-- `/bottom_camera/image_raw`、`camera_info`：底部相機（水平視角 120°，之後用 USB 接 Jetson），`frame_id` 是 `bottom_camera_optical_frame`。模擬已經有；實機還沒接（RPi 轉接沒有這一路，Jetson 上用 `usb_cam` 之類的 driver 發這兩個 topic 即可）。
+- `/bottom_camera/image_raw`、`camera_info`：底部相機（水平視角 120°，之後用 USB 接 Jetson），`frame_id` 是 `bottom_camera_optical_frame`。模擬已經有；Jetson 上由 `bottom_camera` 服務（`usb_cam`，640×480 MJPEG）發，還沒校正，`camera_info` 是空的。RPi 轉接沒有這一路。
 - `/detections`（`vision_msgs/Detection2DArray`）：`class_id` 是類別名稱，例如 `gate`、`red_drum`。前視、底部共用這個 topic，`header.frame_id` 分辨是哪一台相機，`header.stamp` 是拍攝時間；bbox 是原始影像的像素座標。
 - `/ball_dropper/set_hold`（`std_srvs/SetBool`）：放球的電磁鐵，`true` 吸住、`false` 放開；`/ball_dropper/holding`（`std_msgs/Bool`，transient local）是目前的狀態。實機由 `orca_actuators` 的 `ball_dropper` 控制 Jetson 40-pin 的 GPIO，模擬由 `sim_dropper` 提供同一套介面，見 [src/orca_actuators/README.md](../src/orca_actuators/README.md)。
 - `/comms/flare_order`（`std_msgs/String`，transient local）：水下通訊收到的 flare 順序，例如 `R-B-Y`。`orca_mission` 訂閱（topic 名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）；模擬由 `sim_referee` 發，實機由水下通訊的節點發（還沒做）。

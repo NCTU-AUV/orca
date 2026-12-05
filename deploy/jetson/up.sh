@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Jetson：開場次（或沿用）、起服務、開始全程錄影，等飛控、相機、偵測、錄影就緒。在 Jetson 上跑。
-# 起的服務：camera、object_detector、fc_adapter、kill_switch、recorder（全程 rosbag）、marker_log（標記）、foxglove。
+# 起的服務：camera、bottom_camera、object_detector、fc_adapter、kill_switch、recorder（全程 rosbag）、marker_log（標記）、foxglove。
 # 映像不存在或過期才 build；沒重 build 的話，已經在跑的容器不動（不重開，mavros 的連線不會斷）。
 #
 #   ./up.sh            # 自動判斷要不要 build
@@ -18,7 +18,7 @@ cd "$(dirname "$0")"
 source ../../docker/build-hash.sh
 source ../common.sh
 
-SERVICES=(camera object_detector fc_adapter kill_switch recorder marker_log foxglove)
+SERVICES=(camera bottom_camera object_detector fc_adapter kill_switch recorder marker_log foxglove)
 WEIGHTS=../../ml/rfdetr/weights
 
 FORCE=0

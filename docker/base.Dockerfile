@@ -34,6 +34,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-pip pyt
  && rm -rf /var/lib/apt/lists/* \
  && pip3 install --no-cache-dir --no-deps pymavlink==2.4.50
 
+# 底部相機（Jetson 的 bottom_camera 服務，一般的 USB UVC 相機）。獨立一層，理由同上
+RUN apt-get update && apt-get install -y --no-install-recommends ros-humble-usb-cam \
+ && rm -rf /var/lib/apt/lists/*
+
 # --symlink-install：Python 檔以符號連結裝進 install/，compose 把 repo 的 src/ 掛到
 # /opt/orca_ws/src 之後，改 .py 重開容器就生效。改了 msg、package.xml、setup.py 才要重 build
 COPY src /opt/orca_ws/src

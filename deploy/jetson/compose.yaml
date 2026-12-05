@@ -67,6 +67,27 @@ services:
       - enable_accel:=false
       - rgb_camera.color_profile:=640,480,15
 
+  # 底部相機：USB UVC 相機（lihappe8 USB 2.0 Camera）→ /bottom_camera/image_raw、camera_info
+  # （.../compressed 是 JPEG，Foxglove 看這個）。frame_id 同模擬，object_detector 不用改。
+  # 裝置用 by-id 的名稱；privileged + /dev 的理由同 camera。相機還沒校正，camera_info 是空的
+  bottom_camera:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    privileged: true
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /dev:/dev
+    # usb_cam 把 by-id 的相對符號連結解析成 /dev/../../videoN 而打不開，先用 readlink -f 換成實際路徑
+    command:
+      - bash
+      - -c
+      - >-
+        exec ros2 run usb_cam usb_cam_node_exe --ros-args
+        -r __ns:=/bottom_camera -r __node:=bottom_camera
+        -p video_device:=$$(readlink -f /dev/v4l/by-id/usb-lihappe8_Corp._USB_2.0_Camera-video-index0)
+        -p pixel_format:=mjpeg2rgb -p image_width:=640 -p image_height:=480 -p framerate:=15.0
+        -p frame_id:=bottom_camera_optical_frame -p camera_name:=bottom_camera
+
   # RF-DETR（TensorRT）：影像 → /detections、/detections/image（畫好框；.../compressed 是 JPEG）。
   # weights 給 ONNX，節點載入這台對應的引擎（rfdetr-large.<GPU>.trt<版本>.fp16.engine），
   # 引擎由 up.sh 第一次跑時轉（ros2 run orca_perception build_engine，幾分鐘），存在 ml/rfdetr/weights/
