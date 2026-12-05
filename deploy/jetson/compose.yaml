@@ -180,9 +180,14 @@ services:
 
   # 臨時工具（沒有畫面）：切片（./slice.sh）、回放、ros2 topic 等
   #   docker compose run --rm gui_tools ros2 topic hz /detections
+  # 遙控視窗（./teleop.sh）也在這裡跑，經 ssh -X 顯示在筆電上。pygame 的 SDL 2.0.20 會用 X11 的共享記憶體
+  # （MIT-SHM）傳畫面，但共享記憶體在 Jetson、X server 在筆電，掛不上就整個當掉（X_ShmAttach BadRequest）。
+  # 用 seccomp 讓 shmget 失敗，SDL 就改用一般的 XPutImage。ROS（Fast DDS）走 /dev/shm，不用 shmget，不受影響
   gui_tools:
     <<: [*ros, *base]
     profiles: [tools]
+    security_opt:
+      - seccomp=no-shmget.json
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro

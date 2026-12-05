@@ -69,6 +69,7 @@ cd ~/workspace/orca/deploy/jetson
 - ssh 斷線遙控就結束；沒來得及送上鎖的話，adapter 0.5 秒收不到指令改送中位、5 秒後上鎖。
 - 收工（關掉所有容器）還是用 `./down.sh`；場次已經被 `teleop.sh` 收尾的話，它只關容器。
 - Jetson 要有 `xauth`，`sshd` 要開 `X11Forwarding`（Ubuntu 預設開）。
+- `gui_tools` 用 seccomp 擋掉 `shmget`（`deploy/jetson/no-shmget.json`）：pygame（SDL 2.0.20）預設用 X11 共享記憶體（MIT-SHM）傳畫面，經 ssh 轉發時筆電掛不上 Jetson 的共享記憶體，視窗一開就以 `X_ShmAttach` 的 `BadRequest` 當掉、遙控跟著結束。`shmget` 失敗時 SDL 改用一般的 `XPutImage`。
 
 出事時讓船上鎖、浮上來的三層保護見 [architecture.md 的「分層」](architecture.md#分層)。
 
