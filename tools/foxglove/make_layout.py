@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""產生 Foxglove layout：orca_mission.json（看 deploy/sim/mission.sh 錄的 rosbag）。
+"""產生 Foxglove layout：orca_mission.json（看 rosbag，也看 Jetson 的即時畫面：deploy/jetson/view.sh）。
 
     python3 tools/foxglove/make_layout.py      # 改了這個檔或 *.ts 之後重新產生
 
 Foxglove：右上角 layout 選單 → Import from file… → 選 tools/foxglove/orca_mission.json，
 再開 deploy/sim/logs/bag/<樹>_<時間>/ 裡的 .mcap。
 
-兩個分頁：
+三個分頁：
+- 即時：只用飛控（mavros）、kill switch 和相機的 topic，不靠 /mission/status，沒跑任務時也看得到。
+  前視影像；kill switch、飛控連線、解鎖、模式的燈號；深度、姿態、航向、送給飛控的搖桿量、
+  推進器 PWM、電池；/rosout（含飛控的 STATUSTEXT，例如 PreArm 錯誤）。曲線只顯示最近 30 秒
 - 過門：前視、底部畫好框的影像，行為樹節點／飛控模式／解鎖／有沒有看到門，
   門的偏離與框寬、深度、推力
 - 飛控、log：航向、/studio_script/mission 整筆、/mavros/state、/rosout
@@ -36,6 +39,20 @@ def plot(*paths):
             'isSynced': True, 'xAxisVal': 'timestamp'}
 
 
+def live(cfg, seconds=30):
+    """即時看的曲線：x 軸跟著最新的資料，只顯示最近幾秒"""
+    return {**cfg, 'followingViewWidth': seconds}
+
+
+def indicator(path, fallback, *rules):
+    """燈號：rules 是 (運算子, 值, 顏色, 文字)，都不符合時顯示 fallback（顏色, 文字）"""
+    return {'path': path, 'style': 'background', 'fallbackColor': fallback[0], 'fallbackLabel': fallback[1],
+            'rules': [{'operator': op, 'rawValue': v, 'color': c, 'label': label} for op, v, c, label in rules]}
+
+
+RED, GREEN, ORANGE, BLUE, GRAY = '#cc0000', '#4e9a06', '#f57900', '#3465a4', '#555753'
+
+
 def states(*paths):
     return {'paths': [{'value': v, 'timestampMethod': 'receiveTime', 'label': label} for v, label in paths],
             'isSynced': True}
@@ -46,6 +63,53 @@ def split(first, second, direction, percent):
 
 
 config = {
+    # ---------- 即時 ----------
+    'Image!live_front': image('/detections/image/compressed'),
+    'Indicator!kill': indicator('/kill_switch.data', (GRAY, 'kill switch：沒資料'),
+                                ('=', 'true', RED, 'KILL（磁鐵不在）'), ('=', 'false', GREEN, '磁鐵在：可運行')),
+    'Indicator!connected': indicator('/mavros/state.connected', (GRAY, '飛控：沒資料'),
+                                     ('=', 'true', GREEN, '飛控已連線'), ('=', 'false', RED, '飛控斷線')),
+    'Indicator!armed': indicator('/mavros/state.armed', (GRAY, '解鎖：沒資料'),
+                                 ('=', 'true', ORANGE, '已解鎖'), ('=', 'false', GREEN, '上鎖')),
+    'Indicator!mode': indicator('/mavros/state.mode', (GRAY, '模式：沒資料'),
+                                ('=', 'MANUAL', GRAY, 'MANUAL'), ('=', 'STABILIZE', BLUE, 'STABILIZE'),
+                                ('=', 'ALT_HOLD', GREEN, 'DEPTH_HOLD（ALT_HOLD）')),
+    'StateTransitions!live': states(
+        ('/kill_switch.data', 'kill（true = 磁鐵不在）'),
+        ('/mavros/state.armed', '解鎖'),
+        ('/mavros/state.mode', '飛控模式'),
+        (f'{MISSION}.node', '行為樹節點（跑任務時）'),
+    ),
+    'Plot!live_depth': live(plot(
+        ('/mavros/global_position/rel_alt.data.@negative', '深度 [m]，往下 +（零點是飛控開機時，不是 zero）', '#3465a4'),
+        (f'{MISSION}.depth', '任務的深度 [m]（zero 之後）', '#729fcf'),
+        ('/auv_control.target_depth', '目標深度 [m]（zero 之後）', '#ef2929'),
+    )),
+    'Plot!live_attitude': live(plot(
+        ('/mavros/imu/euler.vector.x.@degrees', 'roll [deg]（右側往下 +）', '#4e9a06'),
+        ('/mavros/imu/euler.vector.y.@degrees', 'pitch [deg]', '#c4a000'),
+    )),
+    'Plot!live_heading': live(plot(
+        ('/mavros/global_position/compass_hdg.data', '羅盤航向 [deg]（0 = 北，順時針）', '#3465a4'),
+        (f'{MISSION}.heading', '任務的航向 [deg]（zero 之後）', '#729fcf'),
+    )),
+    'Plot!live_manual': live(plot(
+        ('/mavros/manual_control/send.x', 'x 前後', '#75507b'),
+        ('/mavros/manual_control/send.y', 'y 左右', '#f57900'),
+        ('/mavros/manual_control/send.z', 'z 升降（500 = 不動）', '#3465a4'),
+        ('/mavros/manual_control/send.r', 'r 轉向', '#4e9a06'),
+    )),
+    'Plot!live_pwm': live(plot(*(
+        (f'/mavros/rc/out.channels[{i}]', f'推進器 {i + 1}', c)
+        for i, c in enumerate(['#cc0000', '#f57900', '#c4a000', '#4e9a06',
+                               '#06989a', '#3465a4', '#75507b', '#555753'])))),
+    'Plot!live_battery': live(plot(
+        ('/mavros/battery.voltage', '電壓 [V]', '#cc0000'),
+        ('/mavros/battery.current', '電流 [A]', '#3465a4'),
+    ), seconds=120),
+    'RosOut!live_log': {'searchTerms': [], 'minLogLevel': 2, 'topicToRender': '/rosout'},
+
+    # ---------- 過門 ----------
     'Image!front': image('/detections/image/compressed'),
     'Image!bottom': image('/detections/bottom_image/compressed'),
     'StateTransitions!mission': states(
@@ -76,6 +140,19 @@ config = {
     'Tab!orca_mission': {
         'activeTabIdx': 0,
         'tabs': [
+            {'title': '即時',
+             'layout': split(
+                 split('Image!live_front',
+                       split(split(split('Indicator!kill', 'Indicator!connected', 'row', 50),
+                                   split('Indicator!armed', 'Indicator!mode', 'row', 50), 'row', 50),
+                             'StateTransitions!live', 'column', 22),
+                       'column', 55),
+                 split(split(split('Plot!live_depth', 'Plot!live_attitude', 'row', 50),
+                             split(split('Plot!live_heading', 'Plot!live_manual', 'row', 50),
+                                   split('Plot!live_pwm', 'Plot!live_battery', 'row', 50), 'column', 50),
+                             'column', 34),
+                       'RosOut!live_log', 'column', 72),
+                 'row', 45)},
             {'title': '過門',
              'layout': split(
                  split('Image!front', 'Image!bottom', 'column', 62),

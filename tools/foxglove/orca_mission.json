@@ -1,5 +1,345 @@
 {
   "configById": {
+    "Image!live_front": {
+      "imageMode": {
+        "imageTopic": "/detections/image/compressed"
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "synchronize": false
+    },
+    "Indicator!kill": {
+      "path": "/kill_switch.data",
+      "style": "background",
+      "fallbackColor": "#555753",
+      "fallbackLabel": "kill switch：沒資料",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "true",
+          "color": "#cc0000",
+          "label": "KILL（磁鐵不在）"
+        },
+        {
+          "operator": "=",
+          "rawValue": "false",
+          "color": "#4e9a06",
+          "label": "磁鐵在：可運行"
+        }
+      ]
+    },
+    "Indicator!connected": {
+      "path": "/mavros/state.connected",
+      "style": "background",
+      "fallbackColor": "#555753",
+      "fallbackLabel": "飛控：沒資料",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "true",
+          "color": "#4e9a06",
+          "label": "飛控已連線"
+        },
+        {
+          "operator": "=",
+          "rawValue": "false",
+          "color": "#cc0000",
+          "label": "飛控斷線"
+        }
+      ]
+    },
+    "Indicator!armed": {
+      "path": "/mavros/state.armed",
+      "style": "background",
+      "fallbackColor": "#555753",
+      "fallbackLabel": "解鎖：沒資料",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "true",
+          "color": "#f57900",
+          "label": "已解鎖"
+        },
+        {
+          "operator": "=",
+          "rawValue": "false",
+          "color": "#4e9a06",
+          "label": "上鎖"
+        }
+      ]
+    },
+    "Indicator!mode": {
+      "path": "/mavros/state.mode",
+      "style": "background",
+      "fallbackColor": "#555753",
+      "fallbackLabel": "模式：沒資料",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "MANUAL",
+          "color": "#555753",
+          "label": "MANUAL"
+        },
+        {
+          "operator": "=",
+          "rawValue": "STABILIZE",
+          "color": "#3465a4",
+          "label": "STABILIZE"
+        },
+        {
+          "operator": "=",
+          "rawValue": "ALT_HOLD",
+          "color": "#4e9a06",
+          "label": "DEPTH_HOLD（ALT_HOLD）"
+        }
+      ]
+    },
+    "StateTransitions!live": {
+      "paths": [
+        {
+          "value": "/kill_switch.data",
+          "timestampMethod": "receiveTime",
+          "label": "kill（true = 磁鐵不在）"
+        },
+        {
+          "value": "/mavros/state.armed",
+          "timestampMethod": "receiveTime",
+          "label": "解鎖"
+        },
+        {
+          "value": "/mavros/state.mode",
+          "timestampMethod": "receiveTime",
+          "label": "飛控模式"
+        },
+        {
+          "value": "/studio_script/mission.node",
+          "timestampMethod": "receiveTime",
+          "label": "行為樹節點（跑任務時）"
+        }
+      ],
+      "isSynced": true
+    },
+    "Plot!live_depth": {
+      "paths": [
+        {
+          "value": "/mavros/global_position/rel_alt.data.@negative",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "深度 [m]，往下 +（零點是飛控開機時，不是 zero）",
+          "color": "#3465a4"
+        },
+        {
+          "value": "/studio_script/mission.depth",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "任務的深度 [m]（zero 之後）",
+          "color": "#729fcf"
+        },
+        {
+          "value": "/auv_control.target_depth",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "目標深度 [m]（zero 之後）",
+          "color": "#ef2929"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "Plot!live_attitude": {
+      "paths": [
+        {
+          "value": "/mavros/imu/euler.vector.x.@degrees",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "roll [deg]（右側往下 +）",
+          "color": "#4e9a06"
+        },
+        {
+          "value": "/mavros/imu/euler.vector.y.@degrees",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "pitch [deg]",
+          "color": "#c4a000"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "Plot!live_heading": {
+      "paths": [
+        {
+          "value": "/mavros/global_position/compass_hdg.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "羅盤航向 [deg]（0 = 北，順時針）",
+          "color": "#3465a4"
+        },
+        {
+          "value": "/studio_script/mission.heading",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "任務的航向 [deg]（zero 之後）",
+          "color": "#729fcf"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "Plot!live_manual": {
+      "paths": [
+        {
+          "value": "/mavros/manual_control/send.x",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "x 前後",
+          "color": "#75507b"
+        },
+        {
+          "value": "/mavros/manual_control/send.y",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "y 左右",
+          "color": "#f57900"
+        },
+        {
+          "value": "/mavros/manual_control/send.z",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "z 升降（500 = 不動）",
+          "color": "#3465a4"
+        },
+        {
+          "value": "/mavros/manual_control/send.r",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "r 轉向",
+          "color": "#4e9a06"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "Plot!live_pwm": {
+      "paths": [
+        {
+          "value": "/mavros/rc/out.channels[0]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 1",
+          "color": "#cc0000"
+        },
+        {
+          "value": "/mavros/rc/out.channels[1]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 2",
+          "color": "#f57900"
+        },
+        {
+          "value": "/mavros/rc/out.channels[2]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 3",
+          "color": "#c4a000"
+        },
+        {
+          "value": "/mavros/rc/out.channels[3]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 4",
+          "color": "#4e9a06"
+        },
+        {
+          "value": "/mavros/rc/out.channels[4]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 5",
+          "color": "#06989a"
+        },
+        {
+          "value": "/mavros/rc/out.channels[5]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 6",
+          "color": "#3465a4"
+        },
+        {
+          "value": "/mavros/rc/out.channels[6]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 7",
+          "color": "#75507b"
+        },
+        {
+          "value": "/mavros/rc/out.channels[7]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "推進器 8",
+          "color": "#555753"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "Plot!live_battery": {
+      "paths": [
+        {
+          "value": "/mavros/battery.voltage",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "電壓 [V]",
+          "color": "#cc0000"
+        },
+        {
+          "value": "/mavros/battery.current",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "電流 [A]",
+          "color": "#3465a4"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 120
+    },
+    "RosOut!live_log": {
+      "searchTerms": [],
+      "minLogLevel": 2,
+      "topicToRender": "/rosout"
+    },
     "Image!front": {
       "imageMode": {
         "imageTopic": "/detections/image/compressed"
@@ -161,6 +501,70 @@
     "Tab!orca_mission": {
       "activeTabIdx": 0,
       "tabs": [
+        {
+          "title": "即時",
+          "layout": {
+            "first": {
+              "first": "Image!live_front",
+              "second": {
+                "first": {
+                  "first": {
+                    "first": "Indicator!kill",
+                    "second": "Indicator!connected",
+                    "direction": "row",
+                    "splitPercentage": 50
+                  },
+                  "second": {
+                    "first": "Indicator!armed",
+                    "second": "Indicator!mode",
+                    "direction": "row",
+                    "splitPercentage": 50
+                  },
+                  "direction": "row",
+                  "splitPercentage": 50
+                },
+                "second": "StateTransitions!live",
+                "direction": "column",
+                "splitPercentage": 22
+              },
+              "direction": "column",
+              "splitPercentage": 55
+            },
+            "second": {
+              "first": {
+                "first": {
+                  "first": "Plot!live_depth",
+                  "second": "Plot!live_attitude",
+                  "direction": "row",
+                  "splitPercentage": 50
+                },
+                "second": {
+                  "first": {
+                    "first": "Plot!live_heading",
+                    "second": "Plot!live_manual",
+                    "direction": "row",
+                    "splitPercentage": 50
+                  },
+                  "second": {
+                    "first": "Plot!live_pwm",
+                    "second": "Plot!live_battery",
+                    "direction": "row",
+                    "splitPercentage": 50
+                  },
+                  "direction": "column",
+                  "splitPercentage": 50
+                },
+                "direction": "column",
+                "splitPercentage": 34
+              },
+              "second": "RosOut!live_log",
+              "direction": "column",
+              "splitPercentage": 72
+            },
+            "direction": "row",
+            "splitPercentage": 45
+          }
+        },
         {
           "title": "過門",
           "layout": {
