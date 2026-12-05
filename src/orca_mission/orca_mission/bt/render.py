@@ -27,6 +27,9 @@ def _fmt(v):
     if isinstance(v, float):
         return 'NaN' if math.isnan(v) else f'{v:g}'
     if isinstance(v, (list, tuple)):
+        if any(isinstance(x, (list, tuple)) for x in v):        # 巢狀（例如 legs）：每一組加括號
+            return ' '.join(f'({", ".join(_fmt(y) for y in x)})' if isinstance(x, (list, tuple)) else _fmt(x)
+                            for x in v)
         return '/'.join(_fmt(x) for x in v)
     return str(v)
 

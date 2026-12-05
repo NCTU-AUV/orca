@@ -5,8 +5,9 @@ ApproachGate 不看門框多寬：一直往前走到完全看不到門才結束�
 行為樹：
   trees/gate_pass.yaml：不轉向，航向從解鎖起就鎖住，對準只用 sway
     Dive → CenterGate → ApproachGate → Cruise（盲走過門）→ Hold（停）
+    → TurnTo 180°（U-turn）→ Cruise（不看門、往回直走，二次過門）→ Finish（上浮）
   trees/gate_pass_yaw.yaml：先轉向對準門，AlignTo 結束時把當下的航向鎖住，之後一樣
-    Dive → AlignTo → CenterGate → ApproachGate → Cruise → Hold
+    Dive → AlignTo → CenterGate → ApproachGate → Cruise → Hold → TurnTo 180° → Cruise → Finish
 """
 import dataclasses
 import math
@@ -79,6 +80,8 @@ class CenterGate(Task):
     這個比例等於「船偏離門中線的距離 / 門寬」，跟距離、相機內參都無關
     （例：門寬 1.5 m、tol 0.1 → 船偏離門中線 ±15 cm 以內）。
     |lateral| ≤ tol 持續 stable_s 秒算對準，成功（下一步 ApproachGate 開始往前）。
+    還沒對準時 sway 至少 sway_min：偏離只比門檻大一點時，sway_gain × offset_x 太小（例如 0.03），
+    推進器推不動船，會一直卡到 give_up_s（模擬實測：偏離 +0.13 門寬、sway 0.03，卡滿 40 秒）。
     find_timeout 秒都沒看到：失敗。
     give_up_s 秒還沒對準：看得到就照樣算成功（往前時 ApproachGate 會繼續用 sway 修），看不到就失敗。
     """
@@ -91,6 +94,7 @@ class CenterGate(Task):
         max_age: float = 0.5
         sway_gain: float = 0.8          # sway = sway_gain × offset_x（跟 ApproachGate 相同）
         sway_max: float = 0.3
+        sway_min: float = 0.08          # 還沒對準時 sway 至少這麼大（推得動船的最小推力）
         tol: float = 0.1                # 對準門檻：|偏離| ≤ 門寬 × tol
         stable_s: float = 1.5
         find_timeout: float = 20.0
@@ -119,7 +123,9 @@ class CenterGate(Task):
             return self.succeed(f'對準，偏離 {lateral:+.2f} 門寬', stop)
         if timed_out:
             return self.succeed(f'{p.give_up_s:.0f} 秒內沒對準（偏離 {lateral:+.2f} 門寬），照樣往前', stop)
-        sway = 0.0 if abs(lateral) <= p.tol else clamp(p.sway_gain * s.offset_x, p.sway_max)
+        sway = 0.0
+        if abs(lateral) > p.tol:
+            sway = math.copysign(max(p.sway_min, abs(clamp(p.sway_gain * s.offset_x, p.sway_max))), s.offset_x)
         return Command(0.0, sway, depth, self.yaw)
 
 

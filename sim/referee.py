@@ -27,6 +27,8 @@
     surfaced               下潛之後浮出水面                                   +5，這次結束
                            過門之後、在 Surfacing Square 內上浮、整趟沒碰到框  再 +20
     flare_order_announced  第一次過門時告知 flare 順序（同時發布 /comms/flare_order）
+    <orca:referee after_navigation="true">（tools/sim/start_at.py --at drop 產生的世界檔，從投球完的位置出發）：
+          當作導航已經完成，一開始就告知 flare 順序，之後的任務照算分（不會再拿過門的 15 分）。
     其他：submerged（第一次完全下潛）、left_start_zone（離開起始區；submerged=false 表示沒先下潛就走）、
           contact_begin／contact_end（每一段接觸，含碰到的是哪個模型的哪個 collision）。
     規則：過門之前做其他任務不算分（"Navigation must be completed before any other task"），
@@ -199,6 +201,8 @@ class Referee(Node):
             pass
         self.mode = self.config.get('mode', 'none')
         self.flare_order = self.config.get('flare_order', '').split()
+        # 從投球完的位置出發的世界檔（tools/sim/start_at.py --at drop）：當作已經過了導航門
+        self.after_navigation = self.mode == 'final' and self.config.get('after_navigation') == 'true'
         self.get_logger().info(f'世界 {self.world}（{world_file}），模式 {self.mode}'
                                + (f'，flare 順序 {"-".join(self.flare_order)}' if self.flare_order else ''))
 
@@ -249,14 +253,19 @@ class Referee(Node):
             return
         if not ok or not scene.model:
             return
-        links, models, static = {}, {}, {}
+        links, models, static, link0 = {}, {}, {}, {}
         for m in scene.model:
             models[m.id] = m.name
             static[m.name] = msg_pose(m.pose)
             for link in m.link:
                 links[link.id] = (m.name, link.name)
+                link0[(m.name, link.name)] = msg_pose(link.pose)
         with self.lock:
             self.links, self.models, self.static_pose = links, models, static
+            # link 相對模型的初始位姿。dynamic_pose/info 只發「動過的」：靜止在球座上的 flare 的球一直沒發，
+            # 沒有這個的話 init_run 找不到球、那支 flare 不追蹤，球掉了也不算分（2026-12-03 START=drop 時發現）
+            for k, v in link0.items():
+                self.link_rel.setdefault(k, v)
             self.scene_ok = True
         self.get_logger().info(f'模型：{", ".join(sorted(static))}')
 
@@ -406,6 +415,10 @@ class Referee(Node):
                 if first and self.layout:
                     extra['layout'] = self.layout
                 self.emit('reset', reason=why, mode=self.mode, **extra)
+                if self.after_navigation:
+                    # 從投球完的位置出發（tools/sim/start_at.py）：導航已經完成，一開始就告知順序，flare 照算分
+                    self.gate_passed = True
+                    self.announce_order(note='after_navigation：導航已經完成，出發時就告知')
             now, vehicle = self.sim_t, self.pose_of(VEHICLE)
             if now is None or vehicle is None or not self.scene_ok:
                 return
@@ -598,12 +611,15 @@ class Referee(Node):
         elif not self.gate_passed:
             self.gate_passed = True
             self.emit('gate_passed', POINTS_GATE, **detail)
-            if self.flare_order:
-                code = '-'.join(FLARE_CODE.get(c, c) for c in self.flare_order)
-                self.pub_order.publish(String(data=code))
-                self.emit('flare_order_announced', order=code, topic=FLARE_ORDER_TOPIC)
+            self.announce_order()
         else:
             self.emit('gate_passed', 0, counted=False, **detail)
+
+    def announce_order(self, **detail):
+        if self.flare_order:
+            code = '-'.join(FLARE_CODE.get(c, c) for c in self.flare_order)
+            self.pub_order.publish(String(data=code))
+            self.emit('flare_order_announced', order=code, topic=FLARE_ORDER_TOPIC, **detail)
 
     # ---- flare 頂端的球
     def update_flares(self, vehicle):

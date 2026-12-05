@@ -7,12 +7,15 @@
 - 歸零之後、activate() 之前什麼都不送（Output 是 None）；activate() 之後一直送 DEPTH_HOLD；
   finish() 之後一直送 MANUAL、全 0，並送一次 DISARM。
 - 深度或航向沒資料超過 state_timeout：正在跑的執行器失敗。
+- 每一步也更新 Localizer（推算位置、flare 地圖，localizer.py）：送出去的推力就是推算的依據，
+  實機和離線測試都經過這裡，算法只有一份。
 
 模式、解鎖只有任務層（行為樹的 Arm、Finish 節點，以及 node.py 的收尾）能動，執行器不行。
 """
 import dataclasses
 import enum
 
+from .localizer import Localizer
 from .tasks.base import Status
 from .vehicle import Command, Shaper
 
@@ -31,12 +34,16 @@ class Output:
 
 
 class TaskRunner:
-    def __init__(self, shaper=None, state_timeout=2.0, log=print):
+    def __init__(self, shaper=None, state_timeout=2.0, log=print, localizer=None):
         self.shaper = shaper or Shaper()
+        self.loc = localizer or Localizer()
         self.state_timeout = state_timeout
         self.log = log
         self.mode = Mode.IDLE
-        self.cmd = Command()            # 目前保持的指令（已經過 Shaper）
+        self.cmd = Command()            # 目前送出的指令（已經過 Shaper）
+        self.target = Command()         # 目前要的指令（沒經過 Shaper）：執行器最後一步的目標，下一個執行器的起點。
+                                        # 不能拿 cmd：執行器結束時把目標航向一口氣改很多（例如 ScanFor 轉回挑到的
+                                        # flare），cmd 的航向還在半路，下一個執行器會鎖在半路的航向
         self.arm_event = ''
         self.task = None
         self.handle = 0
@@ -48,7 +55,7 @@ class TaskRunner:
 
     def activate(self, cmd):
         """開始送 DEPTH_HOLD 與 cmd 的目標（解鎖前先送，adapter 解鎖後才把目標送給飛控）。"""
-        self.cmd = cmd.stopped()
+        self.cmd = self.target = cmd.stopped()
         self.shaper.reset(cmd.target_yaw)
         self.mode = Mode.ACTIVE
 
@@ -71,7 +78,7 @@ class TaskRunner:
         self.handle += 1
         self.task = (self.handle, task)
         self.bad_since = None
-        task.start(snap, self.cmd.stopped())
+        task.start(snap, self.target.stopped())
         self.log(f'--- {task.name} 開始')
         return self.handle
 
@@ -95,11 +102,19 @@ class TaskRunner:
             self.results.pop(min(self.results))
         self.task = None
         self.cmd = self.cmd.stopped()
+        self.target = self.target.stopped()
         self.log(f'--- {task.name} {status.value}：{message}')
 
     # ---------- 20 Hz ----------
 
     def step(self, snap):
+        out = self._step(snap)
+        active = out is not None and out.mode == 'DEPTH_HOLD' and snap.armed
+        self.loc.update(snap.now, snap.heading, out.cmd if active else None)
+        self.loc.observe(snap)
+        return out
+
+    def _step(self, snap):
         dt = 0.0 if self.last_t is None else snap.now - self.last_t
         self.last_t = snap.now
         if self.mode == Mode.IDLE:
@@ -122,10 +137,11 @@ class TaskRunner:
                 except Exception as e:      # 執行器的 bug 不該讓推進器停在最後一筆
                     self._end(Status.FAILED, f'{type(e).__name__}: {e}')
                     raise
+                self.target = want
                 self.cmd = self.shaper(want, dt)
                 if task.status != Status.RUNNING:
                     self._end(task.status, task.message)
         else:
-            self.cmd = self.shaper(self.cmd, dt)
+            self.cmd = self.shaper(self.target, dt)
         return Output('DEPTH_HOLD', arm, self.cmd)
 

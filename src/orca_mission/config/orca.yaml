@@ -1,5 +1,24 @@
 # orca_mission 的載具設定：相機、指令上限。行為樹本身在 trees/。
 
+# 水下通訊：flare 的順序（std_msgs/String，例如 R-B-Y，transient local）。
+# 模擬由 sim_referee 發（過導航門時；START=drop 時一開始就發）。實機接上水下通訊後改成它發的 topic
+comms:
+  flare_order_topic: /comms/flare_order
+
+# 推算位置（localizer.py）：水平方向沒有感測器，用送出去的推力 × 時間推算，給撞柱找 flare、避開池壁用。
+# 速度的比例要校正（模擬用 rosbag 的真值；實機在水池量：固定推力直走 N 秒、量走了多遠）
+# 現在的數字是 2026-12-03 模擬校正的（START=drop、只有這一個模擬在跑的那次 rosbag：推力 0.25／0.3 →
+# 0.45／0.59 m/s，死區約 0.09）。實機還沒校正。sway 沒有純平移的資料，先用跟 surge 一樣的比例。
+# 注意模擬的速度每次不一樣：任務程式用牆上時鐘，模擬跑得比真實慢時（電腦同時在跑別的）每秒走得比較少，
+# 另一次同時有別的模擬在跑時只有 0.36／0.47 m/s（慢約 25%）。實機沒有這個問題
+odometry:
+  speed_surge: 2.5      # 推力 1.0 時的前進速度 [m/s]（扣掉死區之後線性）
+  speed_sway: 2.5
+  deadband: 0.09        # |推力| ≤ 這個當作 0（T200 死區）
+  tau: 1.5              # 速度跟上推力的時間常數 [s]
+  floor: 2.0            # 池深 [m]（估 flare 距離）
+  cam_offset: 0.2       # 相機實際深度 = 深度讀數 + 這個（歸零時船浮在水面，模擬 0.21 m）
+
 # 所有送出的指令最後都經過這些上限（vehicle.py 的 Shaper）
 limits:
   max_surge: 0.5        # |surge| 上限（-1 ~ 1）
