@@ -30,7 +30,7 @@ scp mavproxy-udpin.sh rpi: && ssh -t rpi sudo bash mavproxy-udpin.sh   # mavprox
 | `cam-relay.service` | RPi 的使用者層級服務，跟 `realsense-web.service` 互斥（搶同一台相機） |
 | `deploy.sh` | 部署 cam-relay、fc_logs.py |
 | `mavproxy-udpin.sh` | 在 mavproxy.service 加 `--out=udpin:0.0.0.0:14560`，會先備份 unit |
-| `fc_logs.py` | 列出、下載飛控 SD 卡上的 `.BIN`（MAVFTP）。放在 RPi 的 `~/workspace/fc-logs/`，用 mavproxy-venv 的 pymavlink，筆電的 `down.sh`、`fc_logs.sh` 經 ssh 呼叫 |
+| [`tools/fc_logs/fc_logs.py`](../tools/fc_logs/fc_logs.py) | 列出、下載飛控 SD 卡上的 `.BIN`（MAVFTP）。`deploy.sh` 複製到 RPi 的 `~/workspace/fc-logs/`，用 mavproxy-venv 的 pymavlink，筆電的 `down.sh`、`fc_logs.sh` 經 ssh 呼叫。Jetson 也用同一支（見 [jetson.md](jetson.md#飛控的-bin)） |
 
 RPi 上 mavproxy.service 的三個輸出：`udp:127.0.0.1:14570` 給 bcast-relay（QGC），`udpin:0.0.0.0:14560` 給筆電的 mavros，`udp:127.0.0.1:14551` 原本給 RPi 上的 mavros（容器已停用），現在給 `fc_logs.py` 用。同一時間只能有一個程式綁 14551。
 
@@ -51,7 +51,8 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 ./pool_test.sh water_heading               # 水池測試：定深 0.15 m，航向 90 → 0 → −90 → 0°；角度可以接在後面，例如 water_heading 45 0
 ./pool_test.sh water_mission               # 水池測試：下潛 → 直走 → 轉 180° → 走回來
 ./slice.sh --match gate_pass_20261120_101500   # 從場次的 rosbag 切出一次任務（./mission.sh 結束時會印出這行）
-./fc_logs.sh csv                           # 把這個場次的飛控 .BIN 轉成帶 ROS 時間的 CSV（見「飛控的 DataFlash」）
+./fc_logs.sh csv                           # 把這個場次的飛控 .BIN 轉成帶 ROS 時間的 CSV（down.sh 會自動做；見「飛控的 DataFlash」）
+./fc_logs.sh est                           # 估每顆推進器的推力、電流、轉速（down.sh 會自動做；見「飛控的 DataFlash」）
 ```
 
 - 水池測試腳本是 `tools/pool_tests/water_*.py`，要先 `./up.sh`。開頭會列檢查清單、歸零（以浮在水面時的深度與航向為 0），CSV 寫進場次資料夾。
@@ -84,7 +85,8 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 | `<場次>/info/fc_logs_start.txt`、`fc_logs_end.txt` | 開始、拉檔時飛控 SD 卡上的 `.BIN`（編號 大小），用來判斷哪些是這個場次的 | `./up.sh`、`./down.sh` |
 | `<場次>/info/fc_time.csv` | 飛控開機時間 → ROS 時間的對照 | `./down.sh`（`orca_session fc_time`） |
 | `<場次>/fc_logs/<編號>.BIN` | 這個場次的飛控 DataFlash | `./down.sh` |
-| `<場次>/fc_logs/<編號>/<類型>.csv` | `.BIN` 轉成的 CSV，多一欄 `ros_time` | `./fc_logs.sh csv` |
+| `<場次>/fc_logs/<編號>/<類型>.csv` | `.BIN` 轉成的 CSV，多一欄 `ros_time` | `./down.sh`，或 `./fc_logs.sh csv` |
+| `<場次>/fc_logs/<編號>/thrusters.csv` | 每顆推進器的推力、電流、轉速（估計，見「每顆推進器」） | `./down.sh`，或 `./fc_logs.sh est` |
 | `<場次>/info/closed.txt` | 怎麼收尾的 | `./down.sh`，或下一次 `./up.sh` 補救 |
 | `<場次>/containers.log` | 各容器的終端輸出 | `./down.sh` |
 | `<場次>/slices/<名稱>/` | 切出來的片段 | `./slice.sh` |
@@ -167,7 +169,15 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - 船上沒有 GPS，飛控也沒有 RTC，`.BIN` 只有開機後的微秒數 `TimeUS`。bag 錄了飛控的原始 MAVLink（`/uas1/mavlink_source`），其中 `ATTITUDE.time_boot_ms` 跟 `TimeUS` 是同一個時鐘，mavros 收到時又蓋上 ROS 時間。`orca_session fc_time` 取兩者的差（時鐘偏移 + 傳輸延遲），每 10 秒取最小值（延遲最小的），再做直線擬合，得到偏移和時鐘漂移：`ros_time = offset_s + (1 + drift_ppm × 1e-6) × TimeUS / 1e6`。飛控重開機時分段。
 - 不用改飛控參數：`BRD_RTC_TYPES` 加上 MAVLink 的話，飛控解鎖期間不更新 RTC（`.BIN` 偏偏只記解鎖期間），時間也只能往前調。
 - 實測（2026-11-19，實機，兩個場次）：擬合殘差 ±0.6 ms 以內，飛控時鐘比筆電快 2.9～3.4 ppm（1 小時約 12 ms，所以要擬合斜率）。`.BIN` 的 6 次解鎖、上鎖換算成 ROS 時間後，都落在 mavros 送出 `COMMAND_LONG` 到收到 `COMMAND_ACK` 之間（區間寬 6～53 ms），比收到 ACK 早 0.2～7.5 ms。誤差上限是那個區間，實際約 1 ms（最小單程延遲）。
-- 轉成 CSV：`./fc_logs.sh csv [場次] [--types ATT,RCOU|all] [--bin 00000015.BIN]`，輸出 `<場次>/fc_logs/<編號>/<類型>.csv`，第一欄是 `ros_time`，可以直接跟 bag、`markers.csv` 對照。在 orca-sim 映像裡跑（要 pymavlink），工具是 [`tools/fc_logs/bin_time.py`](../tools/fc_logs/bin_time.py)。預設只輸出這個場次期間的資料。
+- 轉成 CSV：`./fc_logs.sh csv [場次] [--types ATT,RCOU|all] [--bin 00000015.BIN]`，輸出 `<場次>/fc_logs/<編號>/<類型>.csv`，第一欄是 `ros_time`，可以直接跟 bag、`markers.csv` 對照。在 orca-base 映像裡跑（要 pymavlink），工具是 [`tools/fc_logs/bin_time.py`](../tools/fc_logs/bin_time.py)。預設只輸出這個場次期間的資料。`down.sh` 拉完 `.BIN`、算完對時後會自動轉（預設的訊息類型）。
+
+**每顆推進器**（`fc_logs/<編號>/thrusters.csv`，[`tools/fc_logs/thruster_est.py`](../tools/fc_logs/thruster_est.py)）：
+
+- 電變是 Blue Robotics Basic ESC，只吃 PWM、不回傳轉速、電流、溫度，所以用估的：`RCOU` 的 C1～C8（每顆實際收到的 PWM）加上 `BAT` 的電壓，查 T200 的官方性能表（[`tools/fc_logs/t200_performance.csv`](../tools/fc_logs/t200_performance.csv)，PWM 每 4 µs、10～20 V 每 2 V，兩個方向線性內插），得到每顆的推力（N）、電流（A）、轉速（RPM；推力、轉速反轉為負）。10 Hz，跟 `RCOU` 一樣。
+- C1～C8 是 ArduSub 的 motor 1～8（`SERVO1～8_FUNCTION` 33～40），在船上的位置見 `sim/models/orca/model.sdf`。
+- **是估計，不是量測**：表是推進器固定不動、水不流、穩態時量的。船在走時實際推力、電流比較小，PWM 突然變化時馬達還沒跟上；電壓是飛控量的，到電變前還有線上的壓降。同一列有 `BAT` 量到的總電流（`curr_meas_a`）和估的 8 顆總和（`curr_est_a`），兩者的差是準不準的參考（量到的還包含接同一顆電池的其他用電）。跑完會印每顆的平均、最大電流、最大推力，以及兩個總電流的平均。
+- 性能表由 [`tools/fc_logs/t200_table.py`](../tools/fc_logs/t200_table.py) 從 Blue Robotics 的 xlsx 轉出（xlsx 不進 repo），推力欄跟模擬用的 `sim/models/orca/t200_bollard.csv` 一致（轉的時候會比對）。
+- 用 SITL 驗證過（2026-12-05）：查表內插（格點、PWM 和電壓的中點、範圍外）正確；SITL 開電池監測、前進再轉向的 `.BIN`，前進時 4 顆水平推進器 1780 µs、11.5 V 估出各約 20 N、7.1 A，倒轉的推力、轉速為負。實機的 `.BIN` 還沒跑過。
 
 ### 磁碟
 

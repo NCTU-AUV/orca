@@ -12,6 +12,9 @@
 #   2. 遙控視窗（keyboard.py）。關視窗、Ctrl+Q、終端機 Ctrl-C 都會先送 MANUAL、全 0、上鎖
 #   3. 場次收尾（../common.sh 的 session_end）：停止錄影、確認 bag 收尾、存容器輸出、拍結束時的參數快照。
 #      遙控前場次就在錄（先跑了 ./up.sh）的話，那個場次一樣在這裡結束。容器不關，下一次 ./teleop.sh 很快
+#   4. 拉這個場次的飛控 .BIN 到 <場次>/fc_logs/、算飛控時間對照，再轉成帶 ROS 時間的 CSV、估每顆推進器的推力、
+#      電流、轉速（fc_logs/<編號>/thrusters.csv）（session_fc_logs_finish）。
+#      上鎖後飛控還會寫 15 秒，會先等檔案不再變大；每解鎖 1 小時的 .BIN 約 170 MB，經 RPi 時約 7 分鐘
 #
 # - 按鍵、安全機制見 tools/teleop/keyboard.py 檔頭。畫面右上 REC（綠）表示 recorder 在錄。
 # - ROS 全部在 Jetson 上（ROS_LOCALHOST_ONLY=1），筆電只負責顯示視窗、送按鍵。網路線要接著。
@@ -73,6 +76,7 @@ if mission_running; then
   exit "$status"
 fi
 if session_end teleop.sh "遙控結束（teleop.sh，$RUN）" < /dev/null; then
+  session_fc_logs_finish "$SESSION" < /dev/null
   echo "場次 $SESSION 結束。紀錄拉回筆電：deploy/jetson/pull.sh；收工（關掉所有容器）：./down.sh"
 fi
 exit "$status"

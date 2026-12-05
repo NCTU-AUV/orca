@@ -5,7 +5,7 @@
     python3 bin_time.py /sessions/<場次> --bin 00000014.BIN --types ATT,RCOU
     python3 bin_time.py /sessions/<場次> --types all
 
-平常用 deploy/laptop/fc_logs.sh csv <場次>，它在 orca-sim 映像裡跑這支（要 pymavlink）。
+平常用 deploy/laptop/fc_logs.sh csv <場次>（Jetson 是 deploy/jetson/fc_logs.sh），它在 orca-base 映像裡跑這支（要 pymavlink）。
 
 - 要先有 <場次>/info/fc_time.csv（ros2 run orca_session fc_time，down.sh 會產生）。
 - 輸出到 <場次>/fc_logs/<編號>/<類型>.csv，欄位是 ros_time 加上那種訊息的全部欄位（含 TimeUS）。

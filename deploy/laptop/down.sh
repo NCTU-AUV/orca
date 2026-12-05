@@ -24,12 +24,8 @@ if ! session_end down.sh '用 down.sh 收尾'; then
   exit 0
 fi
 
-echo '2. 飛控的 .BIN'
-if ! session_fc_logs_fetch "$SESSION"; then
-  echo "  沒拉完。之後（飛控上鎖、RPi 連得上時）用 ./fc_logs.sh fetch $SESSION 再拉" >&2
-fi
-echo '  飛控時間對照'
-session_fc_time "$SESSION" || echo "  沒算成功，之後用 ./fc_logs.sh time $SESSION 再算" >&2
+echo '2. 飛控的 .BIN、時間對照'
+session_fc_logs_finish "$SESSION"
 
 echo '3. 關掉所有容器'
 docker compose --profile '*' down

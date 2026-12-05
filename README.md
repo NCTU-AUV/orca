@@ -41,7 +41,7 @@ docker logs -f orca-mission              # 看任務的輸出（重新連上之�
 在筆電上（repo 根目錄），另開終端機：
 
 ```bash
-ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh   # 鍵盤遙控：開遙控就開始錄 rosbag、關掉就停止錄影；視窗經 ssh 轉回筆電，網路線要接著
+ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh   # 鍵盤遙控：開遙控就開始錄 rosbag、關掉就停止錄影並拉飛控 .BIN；視窗經 ssh 轉回筆電，網路線要接著
 deploy/jetson/view.sh                    # 轉埠，Foxglove 開 ws://localhost:8765 看即時畫面（影像開 .../compressed）
 deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/jetson/logs/session/
 ```

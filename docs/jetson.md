@@ -36,7 +36,7 @@ cd ~/workspace/orca/deploy/jetson
 | `teleop.sh` | 鍵盤遙控：開遙控就開始錄影、關掉就停止錄影並收尾場次，視窗經 `ssh -X` 轉回筆電，見下面「遙控」 |
 | `autostart.sh` | systemd 使用者服務 `orca.service`，開機起服務（要 linger，`setup.sh` 前就開了） |
 | `view.sh`、`pull.sh` | 筆電上跑：Foxglove 轉埠、拉場次紀錄 |
-| `mark.sh`、`slice.sh`、`pool_test.sh` | 連到 `deploy/laptop` 的同名腳本，跟跑法無關 |
+| `mark.sh`、`slice.sh`、`pool_test.sh`、`fc_logs.sh` | 連到 `deploy/laptop` 的同名腳本，跟跑法無關（`fc_logs.sh` 在 Jetson 上改走飛控 USB 的 if02，見「紀錄」） |
 
 ## 偵測：TensorRT
 
@@ -61,7 +61,7 @@ cd ~/workspace/orca/deploy/jetson
 筆電上 `ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh`：
 
 - 開始：跟 `mission.sh` 一樣先跑 `./up.sh`，錄影確定開始了才開遙控視窗；`up.sh` 失敗就不開（它剛開的場次也收掉）。開機自動起的服務（`autostart.sh`）不含 recorder，直接遙控的話什麼都不會錄，所以要從這個腳本開。
-- 結束：關掉遙控（關視窗、Ctrl+Q、Ctrl-C、ssh 斷線）後，停止錄影並把場次收尾（`deploy/common.sh` 的 `session_end`，`down.sh` 也用它），其他容器不關。所以一次遙控就是一個場次；遙控前場次已經在錄的話，那個場次也在這時結束。行為樹在跑時不收尾。
+- 結束：關掉遙控（關視窗、Ctrl+Q、Ctrl-C、ssh 斷線）後，停止錄影並把場次收尾（`deploy/common.sh` 的 `session_end`，`down.sh` 也用它），接著拉這個場次的飛控 `.BIN`、算時間對照（見「紀錄」），其他容器不關。所以一次遙控就是一個場次；遙控前場次已經在錄的話，那個場次也在這時結束。行為樹在跑時不收尾。
 - `keyboard.py` 跑在 Jetson 的 `gui_tools` 容器裡（ROS 不出 Jetson），視窗經 ssh 的 X11 轉發顯示在筆電上：容器用 host 網路，跟 Jetson 同一個 hostname，ssh 給的 `DISPLAY` 和 `~/.Xauthority` 直接能用。
 - 畫面每次更新都要傳整張圖（640×430），預設只更新 5 次／秒（`--draw-hz`），`/auv_control` 照樣 20 Hz。畫面右上的 REC 是綠色才表示 recorder 在錄。
 - ssh 斷線遙控就結束；沒來得及送上鎖的話，adapter 0.5 秒收不到指令改送中位、5 秒後上鎖。
@@ -75,7 +75,19 @@ cd ~/workspace/orca/deploy/jetson
 場次的規則、目錄結構跟筆電一樣（`deploy/common.sh` 檔頭、[laptop-rpi-relay.md 的「紀錄」](laptop-rpi-relay.md#紀錄)），在 Jetson 的 `deploy/jetson/logs/session/`，筆電用 `deploy/jetson/pull.sh` 拉回同一個路徑。差別：
 
 - 相機的壓縮影像由 Jetson 自己壓（image_transport）。30 fps 時相機每秒約 1.9 MB、全部合計約每小時 9～10 GB；15 fps 約減半（未實測）。Jetson 的 NVMe 剩約 400 GB。
-- 飛控的 `.BIN` 還不會自動拉（筆電是經 RPi 的 mavproxy 用 MAVFTP 拉）。之後打算用飛控的第二個 USB 序列埠（`…-if02`）。
+- 飛控的 `.BIN`：Jetson 自己拉，不經 RPi。見下面。
+
+### 飛控的 `.BIN`
+
+`.BIN` 的內容、頻率、對時、轉 CSV 跟筆電一樣（[laptop-rpi-relay.md 的「飛控的 DataFlash」](laptop-rpi-relay.md#飛控的-dataflashbin)）。拉法不同：
+
+- 飛控 USB 有兩個 MAVLink 序列埠，mavros 佔著 `…-if00`，拉檔用 `…-if02`（`SERIAL7`，`SERIAL7_PROTOCOL 2`），不跟 mavros 搶。路徑由 `mavros_serial.yaml` 的 `fcu_url` 把 `if00` 換成 `if02` 得到，換飛控只要改那裡。
+- `tools/fc_logs/fc_logs.py`（MAVFTP，跟 RPi 用的是同一支）在 `fc_adapter` 容器裡跑（它掛了 `/dev`、有 ttyACM 的權限），直接寫進 `<場次>/fc_logs/`：先寫 `.part`，完整了才改名。`orca-base` 映像為此裝了 pymavlink 2.4.50。
+- 什麼時候拉：`up.sh` 開新場次時記下 SD 卡上已有的 `.BIN`（`info/fc_logs_start.txt`）；`teleop.sh` 關掉遙控、`down.sh` 收尾時拉「開始時沒有的，或變大了」的檔，再從 bag 算時間對照（`info/fc_time.csv`）。飛控要上鎖，上鎖後會先等檔案 2 秒內不再變大（最多 30 秒）。
+- 拉完、算完對時後接著自動做：`.BIN` 轉成帶 ROS 時間的 CSV（`fc_logs/<編號>/<類型>.csv`），以及估每顆推進器的推力、電流、轉速（`fc_logs/<編號>/thrusters.csv`，做法和限制見 [laptop-rpi-relay.md 的「每顆推進器」](laptop-rpi-relay.md#飛控的-dataflashbin)）。在 `orca-base` 映像裡跑。
+- 手動：`./fc_logs.sh list`、`./fc_logs.sh fetch [場次] [編號...]`、`./fc_logs.sh csv [場次]`、`./fc_logs.sh est [場次]`（在 Jetson 上跑；list、fetch 要 `fc_adapter` 在跑）。
+- 用 SITL 驗證過（2026-12-05）：UDP 和序列埠（pty 接 SITL）兩種連法都能列出、下載，檔案跟 SITL 寫的逐位元組相同；`session_fc_logs_fetch` 的「只拉新增、變大的檔」也驗證過；解鎖中會拒絕下載。**實機的 if02 還沒試過**，速度也還沒量（經 RPi 時約 420 KiB/s，解鎖 1 小時約 7 分鐘）。
+- if02 同一時間只能有一個程式開。之後要接岸上的 QGC 也打算用 if02，到時候兩者不能同時用。
 
 ## 實測數字（2026-11-26，Orin NX 16 GB、MAXN＋`jetson_clocks`）
 
@@ -104,6 +116,9 @@ cd ~/workspace/orca/deploy/jetson
 
 ## 還沒做
 
-- 飛控的 `.BIN` 自動拉回場次。
 - DVL（Nortek DVL1000，192.168.50.2）、底部相機。
-- 岸上用 QGC 看飛控（mavros 的 `gcs_url` 轉到筆電，或用飛控的第二個 USB 序列埠）。
+- 岸上用 QGC 看飛控（mavros 的 `gcs_url` 轉到筆電；飛控的第二個 USB 序列埠已經拿來拉 `.BIN`）。
+- 每顆推進器的轉速、電流、溫度錄不到：電變是 Blue Robotics Basic ESC，只吃 PWM（`MOT_PWM_TYPE 0`），沒有回傳的線，原廠韌體也不支援雙向 DShot（2026-12-05 查的，Blue Robotics 論壇的官方回覆）。錄得到的是送出去的 PWM（bag 的 `/mavros/rc/out` 20 Hz、`.BIN` 的 `RCOU` 10 Hz、`MOTB`）和整台的電池電壓、電流（`BAT`）。
+  - 刷第三方韌體（Bluejay、JESC）最多只多轉速，電流、溫度一樣沒有；原廠說大概不能用，換掉韌體也可能失去原廠的支援，不做。
+  - 要每顆的電流、轉速：換成有回傳的電變（BLHeli32／AM32 加回傳線，或支援雙向 DShot 的），或每顆推進器的電源線加電流感測。
+  - 不換硬體的折衷：收尾時用 PWM 和電池電壓查 T200 的官方性能表，估每顆的推力、電流、轉速（`fc_logs/<編號>/thrusters.csv`，見上面「紀錄」）。是穩態、繫留的估計，不是量測。
