@@ -197,7 +197,7 @@ RUN=名稱 ./detect_sweep.sh                # 結果資料夾的名稱（預設 
 - `logs/bag/<樹>_<時間>/`：rosbag（MCAP），用 [Foxglove](https://foxglove.dev) 直接開裡面的 `.mcap`（mission 結束後不到 1 秒就收尾好）。錄了 mavros、`/auv_control`、`/detections`、`/mission/status`（目前的節點與回饋）、`/sim/referee/events`、`/rosout` 等全部 topic；**影像只錄畫好框的 JPEG**（`/detections/image/compressed`、`/detections/bottom_image/compressed`），相機的原始影像不錄。一次過門（約 30 秒）約 12 MB。錄影設定在 `compose.yaml` 的 `recorder` 服務。
 - `logs/referee/<樹>_<時間>.jsonl`：裁判的事件，一行一則 JSON（過門、碰撞、扣分、上浮…，見 [world-2027.md](world-2027.md#事件與計分)），樹跑完會印出來。
 
-Foxglove 的 layout：[`tools/foxglove/orca_mission.json`](../../tools/foxglove/orca_mission.json)（Foxglove 右上角的 layout 選單 → Import from file）。分頁「過門」有前視、底部畫好框的影像，行為樹節點／飛控模式／解鎖／有沒有看到門，門的偏離與框寬、深度、推力；分頁「飛控、log」有航向、`/mavros/state`、`/rosout`。`/mission/status` 是 JSON 字串，layout 裡帶的 User Script（`tools/foxglove/*.ts`）會把它和 `/detections` 拆成欄位。改了之後用 `python3 tools/foxglove/make_layout.py` 重新產生。
+Foxglove 的 layout：[`tools/foxglove/orca_mission_v2.json`](../../tools/foxglove/orca_mission_v2.json)（Foxglove 右上角的 layout 選單 → Import from file）。分頁「過門」有前視、底部畫好框的影像，行為樹節點／飛控模式／解鎖／有沒有看到門，各類別辨識物的偏移（前視每個類別的水平偏移、底部最高分的 x／y）、各類別的辨識分數、推力；分頁「飛控、log」有航向、深度、`/mavros/state`、`/rosout`。`/mission/status` 是 JSON 字串，layout 裡帶的 User Script（`tools/foxglove/*.ts`）會把它和 `/detections` 拆成欄位。改了之後用 `python3 tools/foxglove/make_layout.py` 重新產生。
 
 全部的紀錄位置（都在 `deploy/sim/` 底下）：
 
@@ -307,7 +307,7 @@ Foxglove 的 layout：[`tools/foxglove/orca_mission.json`](../../tools/foxglove/
 | `sim/referee.py`、`sim/gz_dropper_bridge.py` | 模擬裁判（`sim_referee`）、放球指令（`sim_dropper`） |
 | `sim/tests/referee_check.py`、`deploy/sim/referee_check.sh` | 規則事件的驗收 |
 | `tools/sim_detect/`、`deploy/sim/detect_sweep.sh` | 偵測驗證（`sim_sweep`、`detect_eval`） |
-| `tools/foxglove/` | 看 rosbag 用的 Foxglove layout（`orca_mission.json`，由 `make_layout.py` 產生） |
+| `tools/foxglove/` | 看 rosbag 用的 Foxglove layout（`orca_mission_v2.json`，由 `make_layout.py` 產生） |
 | `src/orca_bridge/` | mavros + `auv_adapter.py`，跟實機共用 |
 | `tools/pool_tests/` | 水池測試腳本 |
 

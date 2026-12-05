@@ -78,7 +78,7 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 
 - **實機**：`deploy/laptop/logs/session/<場次>/`，一次下水（`./up.sh` 到 `./down.sh`）一個資料夾，全程 rosbag、標記、行為樹的 CSV、飛控參數都在裡面。詳見 [docs/laptop-rpi-relay.md](docs/laptop-rpi-relay.md#紀錄)。
 - **模擬**：`deploy/sim/logs/`，`./mission.sh` 每跑一次，在 `mission/`（CSV）、`bag/`（rosbag）、`referee/`（裁判的事件）各留一份，名稱都是 `<樹>_<時間>`。詳見 [docs/sim/README.md](docs/sim/README.md#紀錄)。
-- rosbag 用 [Foxglove](https://foxglove.dev) 開 `.mcap`，layout 在 [`tools/foxglove/orca_mission.json`](tools/foxglove/orca_mission.json)。
+- rosbag 用 [Foxglove](https://foxglove.dev) 開 `.mcap`，layout 在 [`tools/foxglove/orca_mission_v2.json`](tools/foxglove/orca_mission_v2.json)。
 
 ## 文件
 

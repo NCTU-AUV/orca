@@ -126,7 +126,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 
 ### 看紀錄、切片
 
-- 用 [Foxglove](https://foxglove.dev) 開 `.mcap`，layout 用 [`tools/foxglove/orca_mission.json`](../tools/foxglove/orca_mission.json)。
+- 用 [Foxglove](https://foxglove.dev) 開 `.mcap`，layout 用 [`tools/foxglove/orca_mission_v2.json`](../tools/foxglove/orca_mission_v2.json)。
 - 只要某一段（例如一次任務）就先切出來：`./slice.sh --match <文字>` 從 `markers.csv` 找含這段文字的標記，從第一筆切到最後一筆（前後各多 2 秒），存成 `<場次>/slices/<名稱>/` 底下一個獨立的 `.mcap`。
   - 給行為樹的 run 名稱（`<樹>_<時間>`，`./mission.sh` 結束時會印出整行指令）就是整次任務。
   - 其他用法：`./slice.sh --match 'keyboard: #3' --duration 60`、`./slice.sh --start 10:15 --end 10:18:30`。不是目前場次的話，場次名稱放第一個參數。
