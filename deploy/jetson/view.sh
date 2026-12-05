@@ -4,7 +4,7 @@
 #   deploy/jetson/view.sh          # Ctrl-C 結束
 #
 # - foxglove_bridge 只聽 Jetson 的 127.0.0.1，不對外開埠；連線走 ssh（跟 sync.sh 一樣的 Host orin）。
-# - layout：tools/foxglove/orca_mission.json（右上角 layout 選單 → Import from file）。即時看用分頁「即時」：
+# - layout：tools/foxglove/orca_mission_v2.json（右上角 layout 選單 → Import from file）。即時看用分頁「即時」：
 #   只靠飛控、kill switch、相機的 topic，沒跑任務也看得到。
 # - 斷線（拔網路線下水、Jetson 重開機）後每 3 秒自動重連，Foxglove 那邊會自己重新連上。
 # - 影像請開壓縮過的 topic（/detections/image/compressed、/camera/camera/color/image_raw/compressed），
