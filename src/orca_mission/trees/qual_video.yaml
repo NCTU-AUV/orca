@@ -1,0 +1,89 @@
+# 資格影片（SAUVC 2027 Rulebook 第 6 節）。流程圖：qual_video.md（render_tree 產生）
+# 不需要相機。影片要拍到：無 tether 水下航行至少 20 秒（下潛、直走、順時針轉 180°、游回來），
+# 加上有人在水下按 kill switch、所有推進器馬上停。影片只看前 45 秒，這棵樹從下潛到停住約 26 秒（2026-12-06 模擬）。
+#
+#   ros2 run orca_mission mission qual_video                      # 實機（會列檢查清單、等 Enter）
+#   ros2 run orca_mission mission qual_video -p out_m=6 -p depth=0.8
+#
+# 距離用推算位置（推力 × 時間，config/orca.yaml 的 odometry）。實機還沒校正，走的距離可能差很多：
+# 先在水池量一次，或直接改 out_m／back_m。out_max_s、back_max_s 是上限，到了就算沒走到也停。
+#
+# 最後停在水下等 kill switch：推進器還在定深，按下去才看得出「全部停下來」。
+# 按完之後，先 Ctrl-C 結束任務（或等 wait_s 到），再把 kill switch 恢復，不然推進器會接著定深。
+name: qual_video
+description: >
+  歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 → 直走 out_m 公尺 → 停 →
+  順時針轉 180°（分兩次 90°，中間不停，確保往右轉）→ 往回直走 back_m 公尺 →
+  停在水下定深、定向，等人按 kill switch（最多 wait_s 秒）→ 上鎖（浮上來）。
+
+vars:
+  depth: 0.5            # 航行深度 [m]
+  surge: 0.3            # 前進推力
+  out_m: 5.0            # 去程距離 [m]（推算）
+  back_m: 2.0           # U-turn 後回程距離 [m]（推算）
+  out_max_s: 40         # 去程最多走幾秒
+  back_max_s: 15        # 回程最多走幾秒
+  wait_s: 20            # 停在水下等 kill switch 最多幾秒，之後自己上鎖浮上來
+
+root:
+  type: Sequence
+  name: 資格影片
+  children:
+    - {type: WaitReady, name: 等就緒, timeout: 30}
+
+    - type: Confirm
+      name: 檢查清單
+      checklist:
+        - 沒有綁繩子（影片要無 tether）；前方 out_m 公尺、右側 1 m 內沒有障礙
+        - 船浮在水面、靜止，船頭朝要走的方向（這時的航向會一直鎖到結束）
+        - 攝影的人準備好、潛水員在船旁邊待命按 kill switch
+        - QGC 的 joystick 關閉
+        - mavproxy 的 log 已出現 MAG0 initial yaw alignment complete
+
+    - {type: Zero, name: 歸零}
+    - {type: Arm, name: 解鎖, depth: $depth}
+
+    - type: Sequence
+      name: 航行
+      timeout: 150
+      children:
+        - type: Dive
+          name: 下潛
+          depth: $depth
+          tol: 0.05
+          stable_s: 1.0
+          timeout: 40
+
+        - type: CruiseDistance
+          name: 去程
+          surge: $surge
+          distance: $out_m
+          max_s: $out_max_s
+
+        - {type: Hold, name: 停, seconds: 1.0}
+
+        # 規則要順時針。直接轉 180° 時 Shaper 會挑「最短的一邊」，剛好 180° 時是往左（逆時針）轉，
+        # 所以拆成兩次 +90°：第一次轉過 60° 就接第二次（tol 30、stable_s 0），中間不停
+        - type: TurnTo
+          name: 右轉 90°（前半）
+          yaw: 90
+          relative: true
+          tol: 30
+          stable_s: 0
+          timeout: 15
+        - type: TurnTo
+          name: 右轉 90°（後半）
+          yaw: 90
+          relative: true
+          tol: 8            # 模擬會轉過頭約 7°，要在 3° 內穩住得多花約 8 秒；影片不需要那麼準
+          stable_s: 0.5
+          timeout: 20
+
+        - type: CruiseDistance
+          name: 回程
+          surge: $surge
+          distance: $back_m
+          max_s: $back_max_s
+
+    - {type: Hold, name: 等 kill switch, seconds: $wait_s}
+    - {type: Finish, name: 上鎖}
