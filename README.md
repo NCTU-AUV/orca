@@ -72,6 +72,13 @@ docker compose exec fc_adapter bash -ic 'ros2 topic echo --once --qos-durability
 python3 tools/hw_tests/magnet.py --pin 29
 ```
 
+推進器逐顆測試（在 Jetson 上、repo 根目錄，不經 ROS）：包裝隊友的 `~/workspace/hw_check/motor_test.py`，走飛控 USB 的 if02，別跟 `fc_logs` 同時跑。不帶參數只檢查、不解鎖，說明見 [檔頭](tools/hw_tests/motor_test.sh)：
+
+```bash
+tools/hw_tests/motor_test.sh                     # 唯讀：馬達→輸出對應、解鎖狀態、電壓
+tools/hw_tests/motor_test.sh --motors 1-8        # 解鎖，M1→M8 依序以 1550 µs 轉 2 秒，再上鎖
+```
+
 ### 模擬
 
 ```bash
