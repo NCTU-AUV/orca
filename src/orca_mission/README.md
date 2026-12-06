@@ -10,6 +10,7 @@
 | `drop_ball` | 投球：前視轉向對準 drum → 接近到底部相機看到 → 停在正上方 → 放球。要從看得到 drum 的地方出發，需要底部相機與放球機構 | [drop_ball.md](trees/drop_ball.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
 | `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 對準 → 接近 → 盲衝 → 後退 | [flare_hit.md](trees/flare_hit.md) |
+| `qual_video` | 資格影片（Rulebook 第 6 節）：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等潛水員按 kill switch。距離用推算位置，不需要相機 | [qual_video.md](trees/qual_video.md) |
 
 ## 跑
 
@@ -54,7 +55,7 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 | `orca_mission/localizer.py` | 推算位置（推力 × 時間，沿航向積分）與 flare 地圖（看過的 flare 推算在哪），由 TaskRunner 每一步更新，Snapshot 的 `pose`、`flare_map` |
 | `orca_mission/perception.py` | `/detections` → `Sighting`：方位角、仰角、偏移、框寬、拍攝當下的航向、絕對方位；`last_seen` |
 | `orca_mission/task_runner.py` | `TaskRunner`：`/auv_control` 唯一的主人 |
-| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder），`AlignTo`、`CenterGate`、`ApproachGate`（過門），`ApproachTarget`、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`（撞柱） |
+| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder）、`CruiseDistance`（走到推算距離就停），`AlignTo`、`CenterGate`、`ApproachGate`（過門），`ApproachTarget`、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`（撞柱） |
 | `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall`，撞柱的 `WaitOrder`、`PickFlare`、`MarkHit` |
 | `orca_mission/bt/loader.py` | YAML → py_trees，載入時檢查（節點種類、參數名稱、必填、型別） |
 | `orca_mission/bt/render.py` | YAML → Mermaid 流程圖（`render_tree` 指令） |
