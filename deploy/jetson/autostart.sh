@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Jetson 開機自動起服務（相機、偵測、飛控、kill switch、標記、foxglove），用 systemd 的使用者服務 orca.service。在 Jetson 上跑。
+# Jetson 開機自動起服務（相機、偵測、飛控、kill switch、放球機構、標記、foxglove），用 systemd 的使用者服務 orca.service。在 Jetson 上跑。
 #
 #   ./autostart.sh enable     # 安裝並啟用（不用 sudo）
 #   ./autostart.sh disable    # 停用（不關掉已經在跑的容器）
@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 UNIT=orca.service
 UNIT_FILE=$HOME/.config/systemd/user/$UNIT
-SERVICES='camera bottom_camera object_detector fc_adapter kill_switch marker_log foxglove'
+SERVICES='camera bottom_camera object_detector fc_adapter kill_switch ball_dropper marker_log foxglove'
 
 case "${1:-}" in
   enable)
