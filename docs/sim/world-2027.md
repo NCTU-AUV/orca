@@ -85,16 +85,21 @@ python3 tools/sim/layout.py sauvc_final.sdf --seed 7 # 只產生世界檔、看�
 
 起始區、綠墊、Surfacing Square、資格賽道、船的出發位置不隨機。
 
-### 從投完球的位置出發（START=drop）
+### 換出發位置（START=drop、START=drum）
 
-單獨測後面的任務（例如撞柱 `flare_hit`）時，用 `START=drop` 讓船從投完球的位置出發，可以跟 `SEED` 一起用：
+單獨測後面的任務時，用 `START` 讓船從中途的位置出發，可以跟 `SEED` 一起用：
 
 ```bash
-START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit
+START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit          # 撞柱：從投完球的位置出發
 START=drop SEED=7 WORLD=sauvc_final.sdf ./mission.sh flare_hit
+START=drum WORLD=sauvc_final.sdf ./mission.sh drop_ball          # 投球：從藍 drum 前方出發
 ```
 
-[`tools/sim/start_at.py`](../../tools/sim/start_at.py) 從（固定或隨機佈局的）世界檔產生 `sim/worlds/generated/<世界>_drop.sdf`：
+[`tools/sim/start_at.py`](../../tools/sim/start_at.py) 從（固定或隨機佈局的）世界檔產生 `sim/worlds/generated/<世界>_<START>.sdf`。
+
+`START=drum`：船在藍 drum 前方 4 m 的水面（前視相機在 0.5 m 深時看得到），船頭朝 arena +y、正對 drum；球還吸在船上，導航一樣當作已經完成，投進 drum 的分數照算。
+
+`START=drop`：
 
 - 船在藍 drum 正上方的水面，船頭朝 arena +y（跟起始區一樣，歸零後的航向跟正式比賽相同）。
 - 球已經投掉了：拿掉船底的球和吸住它的 DetachableJoint。
@@ -111,7 +116,7 @@ START=drop SEED=7 WORLD=sauvc_final.sdf ./mission.sh flare_hit
 | `/sim/referee/events` | `std_msgs/String`（JSON） | 一個事件一則，latched（晚訂閱也拿得到之前的）。也寫進 `logs/referee/<名稱>.jsonl` |
 | `/sim/referee/state` | `std_msgs/String`（JSON） | 2 Hz 的現況：分數、正在碰什麼、碰池底／池壁幾次幾秒、過門了沒、掉了哪些球… |
 | `/sim/referee/reset` | `std_msgs/Empty` | 重新開始計分（模擬重開時也會自動重來） |
-| `/comms/flare_order` | `std_msgs/String`（latched） | 決賽時船第一次穿過導航門就發布這次的 flare 順序，例如 `R-B-Y`（空字串 = 還沒告知）；`START=drop` 時一開始就發。扮演「Game Master 告訴隊伍、隊伍用通訊設備傳給 AUV」，**任務可以訂閱這一個**（`orca_mission` 有訂閱，名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）。實機的水下通訊做好之後，兩邊的名稱要一致 |
+| `/comms/flare_order` | `std_msgs/String`（latched） | 決賽時船第一次穿過導航門就發布這次的 flare 順序，例如 `R-B-Y`（空字串 = 還沒告知）；`START=drop`、`drum` 時一開始就發。扮演「Game Master 告訴隊伍、隊伍用通訊設備傳給 AUV」，**任務可以訂閱這一個**（`orca_mission` 有訂閱，名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）。實機的水下通訊做好之後，兩邊的名稱要一致 |
 
 **`/sim/*` 只有模擬有，任務程式不要訂閱**（等於偷看答案）。用途是驗證模擬與事後看紀錄；rosbag 會錄到。
 
@@ -150,6 +155,7 @@ docker compose exec sim_referee bash -ic 'ros2 topic echo /sim/referee/events'
 
 | | 名稱 | 型別 |
 |---|---|---|
+| 任務層 → 模擬（topic） | `/ball_dropper/command` | `std_msgs/Bool`，`false` = 放開，不回覆（行為樹預設用這個） |
 | 任務層 → 模擬（service） | `/ball_dropper/set_hold` | `std_srvs/SetBool`，`false` = 放開 |
 | 模擬 → 任務層 | `/ball_dropper/holding` | `std_msgs/Bool`（transient local） |
 | `sim_dropper` → Gazebo | `/orca/ball_dropper/release`（gz） | `gz.msgs.Empty` |
