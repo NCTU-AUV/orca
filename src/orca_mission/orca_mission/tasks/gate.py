@@ -11,9 +11,10 @@ ApproachGate 不看門框多寬：一直往前走到完全看不到門才結束�
 """
 import dataclasses
 import math
+import statistics
 
 from ..vehicle import Command, clamp, wrap
-from .base import Task
+from .base import Task, tracked
 
 
 def _labels(v):
@@ -24,9 +25,15 @@ class AlignTo(Task):
     """原地轉 yaw，讓目標中心落在畫面水平中央。
 
     每一筆新的偵測：目標航向 = 拍攝當下的航向 + yaw_gain × 方位角（最多 yaw_step_max 度）。
-    方位角在 ± tol 內持續 stable_s 秒算對準，把目前的航向鎖成目標航向後結束。
+    對準的判斷看「最近 stable_s 秒內看到的幀」，不要求連續：至少 min_frames 幀，而且這些幀的方位
+    （絕對方位減掉現在的航向；拍攝當下的航向不知道時用畫面上的方位角）的中位數在 ± tol 內，
+    就把目前的航向鎖成目標航向後結束。偶爾掉幾幀不會重新計時；只有一兩幀的誤判也不會被當成對準。
+    2026-12-10 模擬：紅 flare 在約 2.6 m 時分數 0.52～0.61 在門檻邊上、時有時無，方位一直在 ±3° 內，
+    舊的「連續 stable_s 秒」每掉一幀就重算，40 秒都沒對準、整支跳過。
     find_timeout 秒都沒看到：失敗（不會自己轉頭找）。
-    give_up_s 秒還沒對準：看得到就照樣算成功（往下走），看不到就失敗。
+    give_up_s 秒還沒對準：最近 stable_s 秒內有看到就照樣算成功（往下走），沒有就失敗。
+    track_min_score ≥ 0：開始時的目標航向（前一步 Search 掃到的方位）就是鎖定的方位，分數在
+    track_min_score～min_score 之間的框，只收目前目標航向 ± track_gate 度內的（base.tracked）。
     """
 
     @dataclasses.dataclass
@@ -38,7 +45,11 @@ class AlignTo(Task):
         yaw_gain: float = 0.5
         yaw_step_max: float = 15.0
         tol: float = 3.0
-        stable_s: float = 1.5
+        stable_s: float = 1.5           # 看最近這麼久的幀
+        min_frames: int = 4             # 其中至少幾幀（模擬的前視偵測約 10 幀/秒；Jetson 兩台相機共用偵測，會更少）
+        track_min_score: float = -1.0   # 鎖定方位附近放寬到這個分數；< 0 不放寬
+        track_gate: float = 5.0         # 放寬的範圍：目前目標航向 ± 這個 [deg]
+        track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         find_timeout: float = 20.0
         give_up_s: float = 40.0
 
@@ -46,31 +57,47 @@ class AlignTo(Task):
         self.target = self.hold.target_yaw
         self.last_frame = None
         self.seen_t = snap.now
+        self.recent = []                # (拍攝時間, 絕對方位, 畫面上的方位角)
+
+    def rel(self, abs_bearing, bearing, heading):
+        if math.isfinite(abs_bearing) and math.isfinite(heading):
+            return wrap(abs_bearing - heading)
+        return bearing
 
     def step(self, snap):
         p = self.p
-        s = snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score)
+        s = tracked(snap, _labels(p.labels), p.camera, p.max_age, p.min_score, p.track_min_score, p.track_gate,
+                    self.target, skip=_labels(p.track_skip))
         timed_out = self.elapsed(snap) > p.give_up_s
-        if s is None:
-            self.held(False, snap.now, 0)
+        if s is not None:
+            self.seen_t = snap.now
+            # 每筆偵測只用一次：同一筆配上更新後的航向重算，目標會越推越遠
+            if s.frame != self.last_frame:
+                self.last_frame = s.frame
+                base = s.heading if math.isfinite(s.heading) else snap.heading
+                self.target = wrap(base + clamp(p.yaw_gain * s.bearing, p.yaw_step_max))
+                self.recent.append((s.t, s.abs_bearing, s.bearing))
+        self.recent = [r for r in self.recent if snap.now - r[0] <= p.stable_s]
+        hold = Command(0.0, 0.0, self.hold.target_depth, self.target)
+        if not self.recent:
             self.feedback = f'找 {"/".join(_labels(p.labels))}（{snap.now - self.seen_t:.1f} s 沒看到）'
             if timed_out or snap.now - self.seen_t > p.find_timeout:
                 return self.fail('沒看到目標')
-            return Command(0.0, 0.0, self.hold.target_depth, self.target)
-        self.seen_t = snap.now
-        # 每筆偵測只用一次：同一筆配上更新後的航向重算，目標會越推越遠
-        if s.frame != self.last_frame:
-            self.last_frame = s.frame
-            base = s.heading if math.isfinite(s.heading) else snap.heading
-            self.target = wrap(base + clamp(p.yaw_gain * s.bearing, p.yaw_step_max))
-        self.feedback = f'{s.label} 方位 {s.bearing:+.1f}°（{s.score:.2f}）'
-        aligned = self.held(abs(s.bearing) <= p.tol, snap.now, p.stable_s)
+            return hold
+        rels = [self.rel(a, b, snap.heading) for _, a, b in self.recent]
+        med = statistics.median(rels)
+        n = len(rels)
+        self.feedback = (f'方位中位數 {med:+.1f}°（{p.stable_s:g} s 內 {n} 幀，要 {p.min_frames}）'
+                         + (f'，現在 {s.label} {s.bearing:+.1f}°（{s.score:.2f}）' if s else '，現在沒看到'))
+        aligned = n >= p.min_frames and abs(med) <= p.tol
         if aligned or timed_out:
             lock = Command(0.0, 0.0, self.hold.target_depth, snap.heading)
             if aligned:
-                return self.succeed(f'對準，鎖航向 {snap.heading:+.1f}°', lock)
-            return self.succeed(f'{p.give_up_s:.0f} 秒內沒對準（方位 {s.bearing:+.1f}°），照樣往前', lock)
-        return Command(0.0, 0.0, self.hold.target_depth, self.target)
+                return self.succeed(f'對準（{p.stable_s:g} s 內 {n} 幀、方位中位數 {med:+.1f}°），'
+                                    f'鎖航向 {snap.heading:+.1f}°', lock)
+            return self.succeed(f'{p.give_up_s:.0f} 秒內沒對準（{p.stable_s:g} s 內 {n} 幀、方位中位數 {med:+.1f}°），'
+                                '照樣往前', lock)
+        return hold
 
 
 class CenterGate(Task):

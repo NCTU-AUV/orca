@@ -8,6 +8,9 @@
 |---|---|
 | `depth` | `1` |
 | `min_score` | `0.5` |
+| `track_min_score` | `0.4` |
+| `track_gate` | `5` |
+| `track_skip` | `yellow_flare` |
 | `order_wait_s` | `3` |
 | `default_order` | `R-Y-B` |
 | `legs_first` | `(180, 12) (90, 15) (90, 15) (-90, 45) (-90, 15)` |
@@ -18,7 +21,7 @@
 | `search_timeout` | `200` |
 | `align_tol` | `3` |
 | `surge` | `0.2` |
-| `near_dist` | `2` |
+| `near_dist` | `2.5` |
 | `ram_surge` | `0.3` |
 | `ram_s` | `8` |
 | `back_surge` | `-0.2` |
@@ -62,11 +65,11 @@ flowchart TD
   n12 -->|3| n16
   n17["→ 撞"]:::seq
   n16 -->|1| n17
-  n18(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n18(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n17 -->|1| n18
   n19{{"⏱ 90 s"}}:::dec
   n17 -->|2| n19
-  n20(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n20(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n19 --> n20
   n21(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n17 -->|3| n21
@@ -82,11 +85,11 @@ flowchart TD
   n25 --> n26
   n27["→ 撞"]:::seq
   n24 -->|2| n27
-  n28(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n28(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n27 -->|1| n28
   n29{{"⏱ 90 s"}}:::dec
   n27 -->|2| n29
-  n30(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n30(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n29 --> n30
   n31(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n27 -->|3| n31
@@ -108,11 +111,11 @@ flowchart TD
   n35 -->|3| n39
   n40["→ 撞"]:::seq
   n39 -->|1| n40
-  n41(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n41(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n40 -->|1| n41
   n42{{"⏱ 90 s"}}:::dec
   n40 -->|2| n42
-  n43(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n43(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n42 --> n43
   n44(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n40 -->|3| n44
@@ -128,11 +131,11 @@ flowchart TD
   n48 --> n49
   n50["→ 撞"]:::seq
   n47 -->|2| n50
-  n51(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n51(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n50 -->|1| n51
   n52{{"⏱ 90 s"}}:::dec
   n50 -->|2| n52
-  n53(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n53(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n52 --> n53
   n54(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n50 -->|3| n54
@@ -154,11 +157,11 @@ flowchart TD
   n58 -->|3| n62
   n63["→ 撞"]:::seq
   n62 -->|1| n63
-  n64(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n64(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n63 -->|1| n64
   n65{{"⏱ 90 s"}}:::dec
   n63 -->|2| n65
-  n66(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n66(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n65 --> n66
   n67(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n63 -->|3| n67
@@ -174,11 +177,11 @@ flowchart TD
   n71 --> n72
   n73["→ 撞"]:::seq
   n70 -->|2| n73
-  n74(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n74(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n73 -->|1| n74
   n75{{"⏱ 90 s"}}:::dec
   n73 -->|2| n75
-  n76(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n76(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n75 --> n76
   n77(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n73 -->|3| n77
@@ -200,11 +203,11 @@ flowchart TD
   n81 -->|3| n85
   n86["→ 撞"]:::seq
   n85 -->|1| n86
-  n87(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n87(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n86 -->|1| n87
   n88{{"⏱ 90 s"}}:::dec
   n86 -->|2| n88
-  n89(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n89(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n88 --> n89
   n90(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n86 -->|3| n90
@@ -220,11 +223,11 @@ flowchart TD
   n94 --> n95
   n96["→ 撞"]:::seq
   n93 -->|2| n96
-  n97(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>find_timeout = 15"]):::task
+  n97(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
   n96 -->|1| n97
   n98{{"⏱ 90 s"}}:::dec
   n96 -->|2| n98
-  n99(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target"]):::task
+  n99(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n98 --> n99
   n100(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
   n96 -->|3| n100
