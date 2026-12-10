@@ -14,6 +14,7 @@
 #   object_detector  RF-DETR（TensorRT FP16）：影像 → /detections
 #   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml）+ auv_adapter
 #   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
+#   ball_dropper     放球的電磁鐵（GPIO）：/ball_dropper/command、set_hold → 吸住／放開，回報 /ball_dropper/holding
 #   recorder         全程把所有 topic 錄成 rosbag（MCAP），錄進目前場次
 #   marker_log       把標記（/session/marker）寫進目前場次的 markers.csv
 #   foxglove         foxglove_bridge（只聽 127.0.0.1:8765），筆電用 ssh 轉埠連進來看（../../tools/foxglove/）
@@ -138,6 +139,20 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro
     command: [ros2, run, orca_safety, kill_switch]
+
+  # 放球的電磁鐵：驅動模組接 J401 Pin 31（PQ.06），Pin 29 是上面的 kill switch。腳位、極性在
+  # src/orca_actuators/config/ball_dropper.yaml，說明見 src/orca_actuators/README.md。
+  # 啟動就吸住（hold_on_start）。任務中別重開：節點結束時只放掉腳位，之後的電位沒有保證
+  ball_dropper:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    devices:
+      - /dev/gpiochip0
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+    command: [ros2, run, orca_actuators, ball_dropper, --ros-args, --params-file,
+              /opt/orca_ws/src/orca_actuators/config/ball_dropper.yaml]
 
   # 全程錄影，同 deploy/laptop（說明見那邊）。不錄沒壓縮的影像
   recorder:

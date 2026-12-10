@@ -14,7 +14,7 @@ import dataclasses
 import enum
 import math
 
-from ..vehicle import Command
+from ..vehicle import Command, wrap
 
 
 class Status(enum.Enum):
@@ -95,3 +95,28 @@ def params_of(task_cls):
 
 def finite_or(v, default):
     return v if v is not None and math.isfinite(v) else default
+
+
+def tracked(snap, labels, camera, max_age, min_score, track_min_score, gate, ref, keep=None, skip=()):
+    """已經鎖定目標之後找它：分數 ≥ min_score 的照收；分數只有 track_min_score～min_score 的，
+    絕對方位（不知道時用拍攝當下的航向 + 方位角）要在 ref ± gate 度內才收。都沒有：None。
+
+    找目標（決定要撞哪支）用嚴格的 min_score；鎖定之後在已知的方位附近放寬，偵測在門檻邊上時才不會
+    一直跟丟（2026-12-10 模擬：紅 flare 在 2.6 m，門檻 0.5 時每 1.5 秒中位數 1 幀、0.4 時 11 幀）。
+    畫面其他地方的低分框（誤判）不收。track_min_score < 0：不放寬（跟以前一樣只看 min_score）。
+    keep(s) → False 的不收（例如太高、其實是橘色的 flare）。skip 裡的 label 不放寬（只看 min_score）。
+    """
+    lo = min_score if track_min_score < 0 else min(track_min_score, min_score)
+    for s in snap.sightings(labels, camera, max_age, lo):      # 分數高的在前
+        if keep is not None and not keep(s):
+            continue
+        if s.score >= min_score:
+            return s
+        if s.label in skip:
+            continue
+        a = s.abs_bearing
+        if not math.isfinite(a) and math.isfinite(s.heading):
+            a = s.heading + s.bearing
+        if math.isfinite(a) and math.isfinite(ref) and abs(wrap(a - ref)) <= gate:
+            return s
+    return None

@@ -32,6 +32,7 @@ class Context:
     zero        () → 物件，有 done()、result() → (成功與否, 訊息)；呼叫 /auv_adapter/zero
     zero_here   () → None；歸零成功後馬上呼叫，跟 adapter 同時記零點
     dropper     (hold: bool) → 物件，介面同 zero；呼叫 /ball_dropper/set_hold
+    dropper_cmd (hold: bool) → None；在 /ball_dropper/command 發一次（DropBall confirm: false 用）
     interactive 是否要人確認檢查清單（模擬時 false）
     start_delay 不要人確認時，檢查清單改成倒數幾秒（Jetson：拔掉網路線、放船下水的時間）；0 是不等
     kill_switch 有 kill switch（Jetson）：WaitReady 要等到磁鐵在，Arm 在 kill 中不解鎖
@@ -40,9 +41,9 @@ class Context:
     """
 
     def __init__(self, runner=None, snapshot=None, zero=None, zero_here=None, dropper=None,
-                 interactive=False, start_delay=0.0, kill_switch=False, log=print):
+                 interactive=False, start_delay=0.0, kill_switch=False, log=print, dropper_cmd=None):
         self.runner, self.snapshot, self.zero, self.zero_here = runner, snapshot, zero, zero_here
-        self.dropper = dropper
+        self.dropper, self.dropper_cmd = dropper, dropper_cmd
         self.interactive, self.start_delay, self.log = interactive, start_delay, log
         self.kill_switch = kill_switch
         self.memory = {}
@@ -277,19 +278,43 @@ class Seen(Leaf):
 
 
 class DropBall(Leaf):
-    """放球：呼叫 /ball_dropper/set_hold false，確認回報放開之後原地停 wait_s 秒（讓球掉下去）。
+    """放球，之後原地停 wait_s 秒（讓球掉下去）。這段時間 TaskRunner 維持最後的目標深度、航向，推力 0。
 
-    這段時間 TaskRunner 維持最後的目標深度、航向，推力 0。
-    服務沒回覆、回覆失敗、/ball_dropper/holding 在 confirm_s 秒內沒變成放開：失敗。
+    confirm: true：呼叫 /ball_dropper/set_hold false，確認回報放開才算放了。
+      服務沒回覆、回覆失敗、/ball_dropper/holding 在 confirm_s 秒內沒變成放開：失敗。
+    confirm: false：在 /ball_dropper/command 發 false（放開），停 wait_s 秒的期間每次 tick 都再發一次，
+      發完就當成放了，不等任何回報（實機 ball_dropper、模擬 sim_dropper 都聽這個 topic）。
+      /ball_dropper/set_hold 也順便呼叫，結果只記在 log：服務不在、沒回覆都不影響任務。
     """
-    PARAMS = {'wait_s': 2.0, 'confirm_s': 2.0}
+    PARAMS = {'wait_s': 2.0, 'confirm_s': 2.0, 'confirm': True}
 
     def initialise(self):
-        self.call = self.ctx.dropper(False)
+        self.call = self.ctx.dropper(False) if self.ctx.dropper else None
         self.t_ok = None
+        if not self.params['confirm']:
+            self.reported = False
+            self.release()
+            self.t_ok = self.ctx.snapshot().now
+            self.ctx.log('--- 放球：已發 /ball_dropper/command false（不等回報，當成放了）')
+
+    def release(self):
+        if self.ctx.dropper_cmd:
+            self.ctx.dropper_cmd(False)
 
     def update(self):
         snap, p = self.ctx.snapshot(), self.params
+        if not p['confirm']:
+            self.release()
+            if self.call is not None and not self.reported and self.call.done():
+                self.reported = True
+                ok, message = self.call.result()
+                self.ctx.log(f'--- /ball_dropper/set_hold：{message}' if ok else
+                             f'--- /ball_dropper/set_hold 沒做到（不影響任務）：{message}')
+            waited = snap.now - self.t_ok
+            if waited < p['wait_s']:
+                self.feedback_message = f'已送出放球，停 {p["wait_s"] - waited:.1f} s'
+                return BtStatus.RUNNING
+            return BtStatus.SUCCESS
         if self.t_ok is None:
             if not self.call.done():
                 self.feedback_message = '等 /ball_dropper/set_hold'

@@ -92,7 +92,7 @@ def test_lost_in_bottom_camera_does_not_drop():
 
 def test_waits_for_dropper_ready():
     """沒收到 /ball_dropper/holding（None）：等就緒逾時，不解鎖。"""
-    h = Harness(World(has_gate=False), read(DROP_TEST, {'ready_timeout': 3}))
+    h = Harness(World(has_gate=False), read(DROP_TEST, {'ready_timeout': 3, 'confirm_drop': True}))
     h.dropper_holding = None
     h.run(max_s=20)
     assert h.status == Status.FAILURE
@@ -109,8 +109,8 @@ def test_drop_test_tree():
 
 
 def test_drop_failure_fails_tree():
-    """放球服務回覆失敗：DropBall 失敗，樹失敗、上鎖。"""
-    h = Harness(World(has_gate=False), read(DROP_TEST))
+    """confirm_drop: true，放球服務回覆失敗：DropBall 失敗，樹失敗、上鎖。"""
+    h = Harness(World(has_gate=False), read(DROP_TEST, {'confirm_drop': True}))
     calls = []
 
     def refuse(hold):
@@ -125,6 +125,31 @@ def test_drop_failure_fails_tree():
     assert h.status == Status.FAILURE
     assert any('放球失敗：GPIO 寫不進去' in line for line in h.logs), h.logs
     assert h.runner.mode == Mode.FINISH and not h.armed
+
+
+def test_drop_without_dropper_feedback():
+    """預設 confirm_drop: false：沒有 ball_dropper（沒回報、服務不在）也照跑，發了放開就當成放了。"""
+    h = Harness(World(has_gate=False), read(DROP_TEST))
+    h.dropper_holding = None                                       # 沒有 /ball_dropper/holding
+    for node in h.root.iterate():
+        if type(node).__name__ == 'DropBall':
+            node.ctx.dropper = lambda hold: Done((False, '找不到 /ball_dropper/set_hold'))
+    h.run()
+    assert h.status == Status.SUCCESS, h.logs
+    assert h.task_order() == ['Dive', 'Hold'], h.task_order()
+    assert h.dropper_cmds and set(h.dropper_cmds) == {False}       # 只發放開，而且停的期間一直發
+    assert any('不等回報' in line for line in h.logs), h.logs
+    assert any('不影響任務' in line for line in h.logs), h.logs
+    assert h.world.depth > 0.4 and h.runner.mode == Mode.FINISH and not h.armed
+
+
+def test_drop_ball_confirmed():
+    """confirm_drop: true：照舊等吸住、確認放開，放的位置一樣準。"""
+    w = DrumWorld(drum_xy=(6.0, 1.0))
+    h = run(w, confirm_drop=True)
+    assert h.status == Status.SUCCESS, h.logs
+    assert h.drop_xy is not None and not h.dropper_holding and not h.dropper_cmds
+    assert math.dist(h.drop_xy, w.drum_xy) < 0.06
 
 
 def test_trees_load_with_overrides():

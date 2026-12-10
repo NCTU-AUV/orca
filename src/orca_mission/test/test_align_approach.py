@@ -1,0 +1,179 @@
+"""AlignTo（時間窗內的幀數＋方位中位數）與 ApproachFlare（跟丟要重新看到才衝）的單元測試。
+
+用假的 Snapshot：每 0.1 s 一個 tick（偵測約 10 幀/秒，跟模擬的前視相機差不多），
+每個 tick 給這一幀看到的東西（或沒看到）。
+"""
+import math
+from types import SimpleNamespace
+
+from orca_mission.tasks import Status
+from orca_mission.tasks.flare import ApproachFlare
+from orca_mission.tasks.gate import AlignTo
+from orca_mission.vehicle import Command
+
+DT = 0.1
+DEPTH = 1.0                  # 撞柱的深度讀數；相機實際 1.2 m（cam_offset 0.2），池深 2 m
+
+
+class FakeSnap:
+    def __init__(self, now, found, heading=0.0, depth=DEPTH):
+        self.now, self.heading, self.depth, self.found = now, heading, depth, found
+
+    def sightings(self, labels, camera=None, max_age=0.5, min_score=0.0):
+        labels = [labels] if isinstance(labels, str) else labels
+        return [s for s in self.found if s.label in labels and (camera is None or s.camera == camera)
+                and self.now - s.t <= max_age and s.score >= min_score]
+
+    def best(self, labels, camera=None, max_age=0.5, min_score=0.0):
+        found = self.sightings(labels, camera, max_age, min_score)
+        return found[0] if found else None
+
+
+def sighting(t, frame, label='red_flare', bearing=0.0, heading=0.0, score=0.6, dist=None):
+    """dist：flare（高 0.8 m、立在池底）的水平距離，給框的上下緣仰角；None 是不給（估不出距離）。"""
+    below = 2.0 - (DEPTH + 0.2)
+    elev_bottom = -math.degrees(math.atan2(below, dist)) if dist else math.nan
+    return SimpleNamespace(label=label, score=score, camera='front', t=t, frame=frame, bearing=bearing,
+                           heading=heading, abs_bearing=heading + bearing, offset_x=0.0, height=0.3,
+                           elev_bottom=elev_bottom, elev_top=0.0 if dist else math.nan,
+                           clipped=False, clip_bottom=False, clip_top=False)
+
+
+def run(task, frames, seconds):
+    """frames(i, t) → 這一幀看到的 sighting 或 None。回傳 (結束時間或 None, 每個 tick 的指令)。"""
+    task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
+    cmds = []
+    shown = []
+    for i in range(int(seconds / DT)):
+        t = round(i * DT, 6)
+        s = frames(i, t)
+        if s is not None:
+            shown = [s]
+        cmds.append(task.tick(FakeSnap(t, shown)))
+        if task.status != Status.RUNNING:
+            return t, cmds
+    return None, cmds
+
+
+# ---------- AlignTo ----------
+
+def test_align_tolerates_flickering_detection():
+    """2026-12-10 模擬：每 3 幀只看到 1 幀、方位在 ±3° 內。舊的「連續 1.5 s」每掉一幀就重算、
+    40 秒都沒對準；現在 1.5 s 內有 5 幀、中位數在 tol 內就算對準。"""
+    task = AlignTo(labels=['red_flare'], tol=3.0)
+    done, _ = run(task, lambda i, t: sighting(t, i, bearing=-2.6) if i % 3 == 0 else None, 45)
+    assert task.status == Status.SUCCEEDED, task.feedback
+    assert done < 3.0 and '對準' in task.message and '照樣往前' not in task.message
+
+
+def test_align_ignores_one_or_two_stray_frames():
+    """只有一兩幀（誤判）：不算對準；之後都沒看到，find_timeout 後失敗。"""
+    task = AlignTo(labels=['red_flare'], tol=3.0, find_timeout=5.0)
+    done, _ = run(task, lambda i, t: sighting(t, i, bearing=0.5) if i in (3, 4) else None, 20)
+    assert task.status == Status.FAILED and done > 5.0
+
+
+def test_align_needs_median_within_tol():
+    """幀數夠，但大部分的方位在 tol 外（只有少數幾幀剛好在中央）：不算對準。"""
+    task = AlignTo(labels=['red_flare'], tol=3.0, give_up_s=100.0)
+    # 目標一直在右邊 8°（船轉不過去，例如飛控卡住）；每 4 幀有 1 幀方位 0
+    done, cmds = run(task, lambda i, t: sighting(t, i, bearing=0.0 if i % 4 == 0 else 8.0), 10)
+    assert done is None and task.status == Status.RUNNING
+    assert cmds[-1].target_yaw > 0                     # 還在往右轉
+
+
+def test_align_give_up_succeeds_only_if_recently_seen():
+    """give_up_s 到了：最近 stable_s 秒內有看到就照樣往前；沒有就失敗。"""
+    task = AlignTo(labels=['red_flare'], tol=3.0, give_up_s=5.0)
+    run(task, lambda i, t: sighting(t, i, bearing=10.0), 10)
+    assert task.status == Status.SUCCEEDED and '照樣往前' in task.message
+    task = AlignTo(labels=['red_flare'], tol=3.0, give_up_s=5.0, find_timeout=20.0)
+    run(task, lambda i, t: sighting(t, i, bearing=10.0) if t < 2.0 else None, 10)
+    assert task.status == Status.FAILED
+
+
+# ---------- ApproachFlare ----------
+
+def test_approach_lost_near_does_not_ram():
+    """估到約 2.3 m 之後跟丟：以前直接當作夠近、衝出去；現在停下來等，等不到就失敗（行為樹再找一次）。"""
+    task = ApproachFlare(labels=['red_flare'], near_dist=2.0, lost_timeout=5.0)
+    done, cmds = run(task, lambda i, t: sighting(t, i, dist=3.0 - 0.05 * i) if i < 14 else None, 20)
+    assert task.status == Status.FAILED and '不衝' in task.message
+    lost = cmds[30:]                                   # 最後一幀 1.3 s，max_age 0.5 s → 1.8 s 起跟丟，lost_grace_s 1 s 之後停
+    assert lost and all(c.surge == 0.0 and c.sway == 0.0 for c in lost)
+    assert done > 1.3 + 5.0
+
+
+def test_approach_rams_only_after_seeing_it_again():
+    """跟丟、停下來，重新看到而且估的距離 ≤ near_dist 持續 near_s 才成功；重新看到後 surge 從 0 再 ramp。"""
+    task = ApproachFlare(labels=['red_flare'], near_dist=2.0, lost_timeout=5.0)
+
+    def frames(i, t):
+        if i < 10:
+            return sighting(t, i, dist=2.6)            # 還遠：往前
+        if i < 30:
+            return None                                # 跟丟 2 s
+        return sighting(t, i, dist=1.9)                # 重新看到、夠近
+    done, cmds = run(task, frames, 20)
+    assert task.status == Status.SUCCEEDED and '夠近了' in task.message
+    assert 3.0 + task.p.near_s - 1e-6 <= done < 4.0
+    # 最後一幀 0.9 s，max_age 0.5 s 內還算看得到（最後一次 1.4 s）；之後 lost_grace_s 1 秒內照原來的 surge 往前，之後停著
+    assert all(c.surge == cmds[14].surge > 0 for c in cmds[15:24])
+    assert all(c.surge == 0.0 for c in cmds[26:30])
+    assert cmds[30].surge < task.p.surge               # 重新看到：從 0 再 ramp，不是直接全速
+
+
+def test_approach_single_near_frame_is_not_enough():
+    """只有一幀估得很近（誤判），下一幀又在 2.6 m：不成功。"""
+    task = ApproachFlare(labels=['red_flare'], near_dist=2.0)
+    done, _ = run(task, lambda i, t: sighting(t, i, dist=1.5 if i == 20 else 2.6), 4)
+    assert done is None and task.status == Status.RUNNING
+
+
+def test_approach_brief_dropouts_keep_moving():
+    """2026-12-10 模擬 seed 8：2～3 m 時偵測時有時無，每掉一幀就停、surge 重新 ramp，surge 卡在死區不動。
+    現在掉幀不到 lost_grace_s：照原來的 surge 往前、不重新 ramp，surge 照樣加到全速。"""
+    task = ApproachFlare(labels=['red_flare'], near_dist=2.0)
+    # 看到 3 幀、斷 0.8 s（max_age 0.5 s → 跟丟約 0.3 s），一直重複；距離維持 2.6 m（還不夠近）
+    done, cmds = run(task, lambda i, t: sighting(t, i, dist=2.6) if i % 11 < 3 else None, 8)
+    assert done is None and task.status == Status.RUNNING
+    assert all(c.surge > 0 for c in cmds[1:])
+    assert max(c.surge for c in cmds) == task.p.surge
+
+
+# ---------- 鎖定之後放寬門檻（base.tracked） ----------
+
+def test_align_track_accepts_low_score_near_locked_bearing():
+    """分數 0.45（< min_score 0.5）：沒放寬時看不到、find_timeout 後失敗；放寬到 0.4 時，
+    在鎖定方位（開始時的目標航向 0°）± 5° 內就收，照樣對準。"""
+    frames = lambda i, t: sighting(t, i, bearing=1.0, score=0.45)  # noqa: E731
+    task = AlignTo(labels=['red_flare'], find_timeout=5.0)
+    run(task, frames, 10)
+    assert task.status == Status.FAILED
+    task = AlignTo(labels=['red_flare'], track_min_score=0.4, track_gate=5.0)
+    done, _ = run(task, frames, 10)
+    assert task.status == Status.SUCCEEDED and done < 2.0
+
+
+def test_track_ignores_low_score_off_bearing():
+    """低分的框在鎖定方位 ± track_gate 外（畫面別處的誤判）：不收；高分的照收。"""
+    task = AlignTo(labels=['red_flare'], track_min_score=0.4, track_gate=5.0, find_timeout=5.0)
+    run(task, lambda i, t: sighting(t, i, bearing=20.0, score=0.45), 10)
+    assert task.status == Status.FAILED
+    task = ApproachFlare(labels=['red_flare'], track_min_score=0.4, track_gate=5.0, find_timeout=5.0)
+    run(task, lambda i, t: sighting(t, i, bearing=15.0, score=0.45, dist=4.0), 10)
+    assert task.status == Status.FAILED and '沒看到' in task.message
+    task = ApproachFlare(labels=['red_flare'], track_min_score=0.4, track_gate=5.0)
+    done, cmds = run(task, lambda i, t: sighting(t, i, bearing=2.0, score=0.45, dist=4.0), 3)
+    assert done is None and task.status == Status.RUNNING and cmds[-1].surge > 0
+
+
+def test_track_skip_keeps_strict_threshold():
+    """track_skip 裡的 label（flare_hit 給 yellow_flare：0.4～0.5 的黃框多半是橘色 flare）不放寬。"""
+    frames = lambda i, t: sighting(t, i, label='yellow_flare', bearing=1.0, score=0.45)  # noqa: E731
+    task = AlignTo(labels=['yellow_flare'], track_min_score=0.4, track_skip=['yellow_flare'], find_timeout=5.0)
+    run(task, frames, 10)
+    assert task.status == Status.FAILED
+    task = AlignTo(labels=['yellow_flare'], track_min_score=0.4, track_skip=['red_flare'])
+    run(task, frames, 10)
+    assert task.status == Status.SUCCEEDED

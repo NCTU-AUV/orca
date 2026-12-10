@@ -16,6 +16,7 @@
 | `aim_y` | `0` |
 | `align_tol` | `1.5` |
 | `center_tol` | `0.08` |
+| `confirm_drop` | `False` |
 | `ready_timeout` | `60` |
 
 ```mermaid
@@ -23,7 +24,7 @@ flowchart TD
   n0["→ 投球"]:::seq
   n1{{"⏱ 60 s"}}:::dec
   n0 -->|1| n1
-  n2["<b>等就緒（WaitReady）</b><br/>cameras = front/bottom<br/>detections = True<br/>dropper = True"]:::mission
+  n2["<b>等就緒（WaitReady）</b><br/>cameras = front/bottom<br/>detections = True"]:::mission
   n1 --> n2
   n3["<b>檢查清單（Confirm）</b><br/>檢查清單 4 項"]:::mission
   n0 -->|2| n3
@@ -47,7 +48,7 @@ flowchart TD
   n11 --> n12
   n13(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
   n7 -->|4| n13
-  n14["<b>放球（DropBall）</b><br/>wait_s = 3"]:::mission
+  n14["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
   n7 -->|5| n14
   n15(["<b>停（Hold）</b>"]):::task
   n7 -->|6| n15

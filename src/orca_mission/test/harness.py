@@ -204,6 +204,7 @@ class Harness:
         self.perception.on_camera_info('bottom', W, H, [FXB, 0, CX, 0, FXB, CY, 0, 0, 1])
         self.dropper_holding = True
         self.drop_xy = None             # 放球時船（電磁鐵）的位置
+        self.dropper_cmds = []          # /ball_dropper/command 發過的值（DropBall confirm: false）
         self.flare_order = ''           # 「水下通訊」收到的 flare 順序
         self.logs = []
         # 推算位置的參數跟這個平面模型一致（推力 1.0 → SPEED m/s、一階延遲 1.5 秒、沒有死區），
@@ -217,7 +218,7 @@ class Harness:
         self.snap = self.snapshot()
         ctx = Context(runner=self.runner, snapshot=lambda: self.snap,
                       zero=lambda: Done((True, '歸零')), zero_here=self.vehicle.zero_here,
-                      dropper=self.set_hold,
+                      dropper=self.set_hold, dropper_cmd=self.dropper_cmds.append,
                       interactive=False, log=self.logs.append)
         self.root = build(spec if isinstance(spec, dict) else read(spec), ctx)
         self.status = None

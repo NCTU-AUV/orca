@@ -151,6 +151,8 @@ class MissionNode(Node):
         self.status_pub = self.create_publisher(String, '/mission/status', 10)
         self.zero_client = self.create_client(Trigger, '/auv_adapter/zero')
         self.dropper_client = self.create_client(SetBool, '/ball_dropper/set_hold')
+        # 放球指令（DropBall confirm: false）：false 放開、true 吸住；volatile，晚起來的節點收不到舊的放開
+        self.dropper_cmd_pub = self.create_publisher(Bool, '/ball_dropper/command', 10)
         self.create_subscription(Bool, '/ball_dropper/holding', self.on_dropper, QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         order_topic = (comms or {}).get('flare_order_topic', '/comms/flare_order')
@@ -176,6 +178,7 @@ class MissionNode(Node):
                       zero_here=self.vehicle.zero_here,
                       dropper=lambda hold: ServiceCall(self.dropper_client, SetBool.Request(data=hold),
                                                        '放球機構（實機 ball_dropper、模擬 sim_dropper）'),
+                      dropper_cmd=lambda hold: self.dropper_cmd_pub.publish(Bool(data=hold)),
                       interactive=interactive, start_delay=start_delay, kill_switch=kill_switch,
                       log=self.say)
         self.tree = py_trees_ros.trees.BehaviourTree(build(spec, ctx))
