@@ -1,0 +1,125 @@
+# RPi 5（暫時的主電腦）：飛控直接插在 RPi 上，所有 ROS 節點在這台，ROS_LOCALHOST_ONLY=1，DDS 不出網路。
+# 只做鍵盤遙控、水池測試（定深、轉向、系統辨識）和全程紀錄；沒有相機、偵測、行為樹。
+# 筆電經網路線 ssh 進來下指令、開遙控視窗、看遙測（Foxglove）、拉紀錄。說明見 docs/rpi.md。
+#
+#   AET-H743 ─USB if00─> mavproxy.service（RPi 主機上，不在容器裡）─┬─ udp 127.0.0.1:14551 ─> fc_adapter（mavros）
+#                                                                 └─ bcast-relay ─> QGC（筆電，UDP 14550）
+#            ─USB if02─> fc_logs.py（在 fc_adapter 容器裡，拉 .BIN）
+# QGC 跟 mavros 同時連得上；QGC 的 joystick 要關掉，否則跟 mavros 的搖桿指令打架。
+#
+# 在 RPi 上（筆電：ssh -t rpi，再 cd ~/workspace/orca/deploy/rpi）：
+#   ./up.sh                    # 開場次（或沿用）、起服務、開始全程錄影，等飛控就緒
+#   ./pool_test.sh water_depth # 水池測試
+#   ./down.sh                  # 收工：場次收尾再全部關掉，不要直接 docker compose down
+# 鍵盤遙控從筆電：ssh -X -t rpi workspace/orca/deploy/rpi/teleop.sh
+#
+# 服務：
+#   fc_adapter   飛控介面：mavros（經 mavproxy 的 UDP 14551）+ auv_adapter
+#   kill_switch  霍爾感測器（GPIO17）：磁鐵移開就讓飛控上鎖 → /kill_switch。感測器接好前 up.sh 不起它（KILL_SWITCH）
+#   recorder     全程把所有 topic 錄成 rosbag（MCAP），錄進目前場次
+#   marker_log   把標記（/session/marker）寫進目前場次的 markers.csv
+#   foxglove     foxglove_bridge（只聽 127.0.0.1:8765），筆電用 ./view.sh（ssh 轉埠）連進來看
+#   gui_tools    遙控視窗（經 ssh -X 顯示在筆電上）、切片、回放等臨時工具
+# 紀錄：logs/session/<場次>/，結構同 deploy/jetson（見 deploy/common.sh 檔頭）。
+name: orca
+
+x-ros: &ros
+  network_mode: host
+  # Fast DDS 在同一台機器上走共享記憶體（/dev/shm）；容器各自有 /dev/shm 時
+  # 互相看得到 topic 卻收不到資料，所以全部共用主機的 IPC
+  ipc: host
+  init: true
+  environment: &ros-env
+    ROS_LOCALHOST_ONLY: "1"
+    ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+
+x-base: &base
+  image: orca-base
+  build:
+    context: ../..
+    dockerfile: docker/base.Dockerfile
+    labels:
+      orca.build-hash: ${ORCA_BASE_HASH:-}
+
+services:
+  # mavros + auv_adapter（/auv_control）。飛控的 if00 由主機上的 mavproxy.service 開著（QGC 也要用），
+  # mavros 綁 127.0.0.1:14551 收 mavproxy 轉來的封包：設定沿用 mavros_serial.yaml，只用 FCU_URL 蓋過 fcu_url（bridge.sh）。
+  # 拉 .BIN 在這個容器裡開飛控的 if02（路徑從 .env 的 FCU_DEVICE 推），所以 /dev 整個掛進來加上
+  # ttyACM（major 166）的權限：飛控重開機、USB 重新列舉後 ttyACM 的編號可能會變
+  fc_adapter:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    environment:
+      <<: *ros-env
+      FCU_URL: udp://127.0.0.1:14551@
+    device_cgroup_rules:
+      - 'c 166:* rmw'
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /dev:/dev
+      - ../../src:/opt/orca_ws/src:ro
+      - ../../tools:/orca/tools:ro
+      - ./logs/session:/sessions
+      - ./logs/no_session:/logs
+    stop_grace_period: 20s
+    command: [bash, /opt/orca_ws/install/orca_bridge/share/orca_bridge/bridge.sh, serial]
+
+  # 霍爾感測器接在 GPIO17（40-pin 的實體 Pin 11）= /dev/gpiochip4（RP1）line 17。接線同 Jetson
+  # （docs/hardware/kill-switch-hall.md）：有磁鐵 = 0 = 正常運行，沒磁鐵 = kill，飛控解鎖著就經 mavros 上鎖。
+  # GPIO17 預設下拉，感測器沒接時讀 0（= 正常），所以接好之前不起（up.sh 的 KILL_SWITCH）
+  kill_switch:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    devices:
+      - /dev/gpiochip4
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+    command: [ros2, run, orca_safety, kill_switch, --ros-args, -p, chip:=gpiochip4, -p, line:=17]
+
+  # 全程錄影，同 deploy/jetson。沒有影像，bag 只有遙測、指令、標記、/rosout，很小
+  recorder:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./logs/session:/sessions
+    command:
+      - bash
+      - -c
+      - >-
+        until s=$$(cat /sessions/current 2>/dev/null) && [ -n "$$s" ]; do
+        echo '還沒有場次（logs/session/current），等 ./up.sh 建立'; sleep 5; done;
+        exec ros2 bag record -a -s mcap --max-bag-duration 300
+        -o "/sessions/$$s/bag_$$(date +%Y%m%d_%H%M%S)"
+
+  marker_log:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+      - ./logs/session:/sessions
+    command: [ros2, run, orca_session, marker_log]
+
+  # 筆電看遙測：deploy/rpi/view.sh（在筆電上跑，ssh 轉埠），Foxglove 開 ws://localhost:8765。只聽 127.0.0.1
+  foxglove:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    command: [ros2, launch, foxglove_bridge, foxglove_bridge_launch.xml, address:=127.0.0.1, port:=8765]
+
+  # 遙控視窗（./teleop.sh，經 ssh -X 顯示在筆電上）、切片（./slice.sh）、回放、ros2 topic 等臨時工具：
+  #   docker compose run --rm gui_tools ros2 topic hz /mavros/imu/data
+  # seccomp 讓 shmget 失敗：pygame（SDL）才不會試著用 X11 的共享記憶體而當掉，理由見 deploy/jetson/compose.yaml
+  gui_tools:
+    <<: [*ros, *base]
+    profiles: [tools]
+    security_opt:
+      - seccomp=../jetson/no-shmget.json
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+      - ../../tools:/orca/tools:ro
+      - ./logs/session:/sessions

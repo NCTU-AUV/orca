@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# RPi 鍵盤遙控：開遙控就開始錄 rosbag，關掉遙控就停止錄影、場次收尾。
+# 在 RPi 上跑，視窗經 ssh 的 X11 轉發顯示在筆電上：
+#
+#   ssh -X -t rpi workspace/orca/deploy/rpi/teleop.sh                  # 在筆電上跑；-X 轉視窗
+#   ssh -X -t rpi workspace/orca/deploy/rpi/teleop.sh --gain 0.4       # 參數直接傳給 keyboard.py
+#   ssh -X -t rpi workspace/orca/deploy/rpi/teleop.sh --draw-hz 10     # 畫面更新頻率，預設 5
+#
+# 流程：
+#   1. ./up.sh：開場次（或沿用進行中的）、起服務、開始全程錄影、等就緒。錄影確定開始了才開遙控視窗；
+#      up.sh 失敗就不開（它剛開的場次也一起收尾），不會有沒錄到的遙控
+#   2. 遙控視窗（keyboard.py）。關視窗、Ctrl+Q、終端機 Ctrl-C 都會先送 MANUAL、全 0、上鎖
+#   3. 場次收尾（../common.sh 的 session_end）：停止錄影、確認 bag 收尾、存容器輸出、拍結束時的參數快照。
+#      遙控前場次就在錄（先跑了 ./up.sh）的話，那個場次一樣在這裡結束。容器不關，下一次 ./teleop.sh 很快
+#   4. 拉這個場次的飛控 .BIN 到 <場次>/fc_logs/、算飛控時間對照，再轉成帶 ROS 時間的 CSV、估每顆推進器的推力、
+#      電流、轉速（fc_logs/<編號>/thrusters.csv）（session_fc_logs_finish）。
+#      上鎖後飛控還會寫 15 秒，會先等檔案不再變大；每解鎖 1 小時的 .BIN 約 170 MB，下載約 7 分鐘
+#
+# - 按鍵、安全機制見 tools/teleop/keyboard.py 檔頭。畫面右上 REC（綠）表示 recorder 在錄。
+# - ROS 全部在 RPi 上（ROS_LOCALHOST_ONLY=1），筆電只負責顯示視窗、送按鍵。網路線要接著。
+# - QGC 可以同時開著看（經 mavproxy），joystick 要關掉。
+# - 畫面每次更新都要經 ssh 傳整張圖，所以預設只更新 5 次／秒（--draw-hz）；/auv_control 照樣 20 Hz。
+# - ssh 斷線：遙控程式跟著結束，這個腳本照樣把場次收尾（輸出看不到，結果在場次的 info/closed.txt）。
+#   遙控來不及送上鎖的話，adapter 0.5 秒收不到指令改送中位、5 秒後上鎖。
+# - 水池測試（./pool_test.sh）在跑時不要開：同一時間只能有一個程式發 /auv_control。
+# - 一次遙控一個場次（logs/session/<場次>/），開始、結束、M 鍵都有標記。紀錄拉回筆電：deploy/rpi/pull.sh。
+# - 收工（關掉所有容器）：./down.sh。
+set -euo pipefail
+cd "$(dirname "$0")"
+source ../common.sh
+
+XAUTH=${XAUTHORITY:-$HOME/.Xauthority}
+
+if [[ -z ${DISPLAY:-} ]]; then
+  echo '沒有 DISPLAY，開不了遙控視窗。從筆電用 ssh -X 連進來：' \
+    'ssh -X -t rpi workspace/orca/deploy/rpi/teleop.sh' >&2
+  exit 1
+fi
+if [[ ! -f $XAUTH ]]; then
+  echo "找不到 $XAUTH（X11 轉發的授權）。RPi 有裝 xauth 嗎（sudo apt install xauth）" >&2
+  exit 1
+fi
+RUN=teleop_$(date +%Y%m%d_%H%M%S)    # 標記裡的名稱
+
+BEFORE=$(session_current)
+if ! ./up.sh < /dev/null; then
+  # up.sh 開了新場次、起了 recorder 才失敗（例如飛控沒連上）：沒有遙控，這個場次也收掉
+  if [[ -n $(session_current) && $(session_current) != "$BEFORE" ]]; then
+    echo '沒有開遙控，剛開的場次收尾' >&2
+    session_end teleop.sh 'up.sh 失敗，沒有開遙控（teleop.sh）' < /dev/null || true
+  fi
+  exit 1
+fi
+
+# Ctrl-C、ssh 斷線（SIGHUP）時這個腳本不能跟著結束：要等遙控收尾（上鎖）完，接著停止錄影。
+# trap 成指令（不是 ''）：子程式的訊號處理會回到預設，遙控照樣收到 Ctrl-C。
+# 斷線後印不出東西，不讓 set -e 因此中斷收尾
+trap ':' INT TERM HUP
+# 後面的 "$@" 可以覆寫 --draw-hz（argparse 取最後一個）。
+# network_mode: host，容器跟 RPi 同一個 hostname，ssh 給的 DISPLAY（localhost:10.0）與授權直接能用
+status=0
+docker compose --profile tools run --rm --no-deps \
+  -e ORCA_GIT="$(session_git_version)" -e DISPLAY -e XAUTHORITY=/tmp/.Xauthority \
+  -v "$XAUTH:/tmp/.Xauthority:ro" \
+  gui_tools python3 /orca/tools/teleop/keyboard.py --run-name "$RUN" --draw-hz 5 "$@" \
+  || status=$?
+set +e
+
+echo
+echo '遙控結束，停止錄影'
+if session_end teleop.sh "遙控結束（teleop.sh，$RUN）" < /dev/null; then
+  session_fc_logs_finish "$SESSION" < /dev/null
+  echo "場次 $SESSION 結束。紀錄拉回筆電：deploy/rpi/pull.sh；收工（關掉所有容器）：./down.sh"
+fi
+exit "$status"

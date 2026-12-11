@@ -48,6 +48,30 @@ deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/je
 
 拔線後沒辦法中止，只能靠樹的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會上鎖，船浮上來。
 
+### RPi（暫時：遙控與水池測試）
+
+飛控插在 RPi 上，只做鍵盤遙控、水池測試和紀錄，沒有相機、偵測、行為樹。QGC 照舊經 RPi 的 mavproxy 連飛控，可以同時開著。第一次設定見 [docs/rpi.md](docs/rpi.md)。
+
+```bash
+deploy/rpi/sync.sh                       # 筆電：程式同步到 RPi、順便對時（改了程式就要跑）
+deploy/rpi/sync.sh --time                # 筆電：只對時（RPi 重開機後，開場次前）
+ssh -t rpi                               # 進 RPi，以下在 RPi 上
+cd ~/workspace/orca/deploy/rpi
+./up.sh                                  # 開工：開場次、起服務、開始全程錄影，等飛控就緒
+./pool_test.sh water_depth               # 定深測試；其他測試見 docs/rpi.md
+./pool_test.sh water_heading             # 轉向測試
+./mark.sh 第2趟                           # 插一筆標記
+./down.sh                                # 收工：場次收尾（拉飛控 .BIN、轉 CSV）再全部關掉
+```
+
+在筆電上（repo 根目錄），另開終端機：
+
+```bash
+ssh -X -t rpi workspace/orca/deploy/rpi/teleop.sh       # 鍵盤遙控：開遙控就開始錄影、關掉就收尾場次並拉飛控 .BIN；網路線要接著
+deploy/rpi/view.sh                       # 轉埠，Foxglove 開 ws://localhost:8765 看即時遙測
+deploy/rpi/pull.sh                       # 場次紀錄拉回筆電的 deploy/rpi/logs/session/
+```
+
 ### 實機（筆電＋RPi）
 
 舊機體用：ROS 跑在筆電，RPi 轉接相機和飛控。
@@ -116,6 +140,7 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 | 要看什麼 | 文件 |
 |---|---|
 | Jetson：第一次設定、TensorRT、任務怎麼在背景跑、實測數字、踩過的坑 | [docs/jetson.md](docs/jetson.md) |
+| RPi（暫時：遙控與水池測試）：第一次設定、水池測試、時鐘、kill switch、跟 QGC 共用飛控 | [docs/rpi.md](docs/rpi.md) |
 | 實機（筆電＋RPi）：RPi 端的設定、啟動與收工流程、紀錄，以及不常用的指令（水池測試、切片、飛控 `.BIN`） | [docs/laptop-rpi-relay.md](docs/laptop-rpi-relay.md) |
 | 模擬：需求、世界、服務，不常用的指令（隨機佈局、水下效果、水池測試）、驗收、排錯 | [docs/sim/README.md](docs/sim/README.md) |
 | SAUVC 2027 的場地、道具、計分、偵測驗證的結果 | [docs/sim/world-2027.md](docs/sim/world-2027.md) |

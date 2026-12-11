@@ -2,7 +2,7 @@
 #   source ../common.sh
 #
 # 場次（session）= 一次下水的全部紀錄，從 ./up.sh 開始到 ./down.sh 結束（或 ./teleop.sh 關掉遙控時結束）。
-# deploy/laptop、deploy/jetson 用
+# deploy/laptop、deploy/jetson、deploy/rpi 用
 #（模擬還是一次任務錄一個 bag，見 docs/sim/README.md），寫成跟跑法無關，之後模擬也能直接用。
 # 用到這些函式的 compose 要有 fc_adapter、recorder、marker_log 服務，並把 ./logs/session 掛在 /sessions。
 #
@@ -282,12 +282,12 @@ session_end() {
 # ---------- 飛控的 DataFlash（.BIN）----------
 # .BIN 在飛控的 SD 卡上，用 tools/fc_logs/fc_logs.py（MAVFTP）列出、下載。依跑法有兩種走法（FC_LOGS_VIA）：
 #   rpi    deploy/laptop：在 RPi 上跑（經 mavproxy 的 14551），下載到 RPi 的暫存資料夾，再 scp 回 <場次>/fc_logs/
-#   local  deploy/jetson：在 fc_adapter 容器裡跑，直接開飛控 USB 的第二個序列埠（if02；mavros 佔著 if00），
+#   local  deploy/jetson、deploy/rpi：在 fc_adapter 容器裡跑，直接開飛控 USB 的第二個序列埠（if02；if00 被 mavros 或 mavproxy 佔著），
 #          直接寫進 <場次>/fc_logs/
 # 做法與實測數字見 docs/laptop-rpi-relay.md 的「紀錄」、docs/jetson.md 的「紀錄」。
 
 case ${PWD##*/} in
-  jetson) FC_LOGS_VIA=local ;;
+  jetson|rpi) FC_LOGS_VIA=local ;;
   *) FC_LOGS_VIA=rpi ;;
 esac
 RPI_HOST=${RPI_HOST:-rpi}
@@ -297,12 +297,14 @@ FC_LOG_RATE=400     # KiB/s，2026-11-19 經 RPi 實測約 420，估時間用
 # rpi_ssh <指令>：在 RPi 上執行。-n：不讀標準輸入（不然在 while read 迴圈裡會吃掉迴圈的輸入）
 rpi_ssh() { ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$RPI_HOST" "$@"; }
 
-# fc_logs_device：Jetson 上拉 .BIN 用的序列埠。mavros_serial.yaml 的 fcu_url（…-if00）換成 …-if02，
-# 飛控換了（序號不同）只要改那一個地方
+# fc_logs_device：Jetson、RPi 上拉 .BIN 用的序列埠。飛控的 if00（mavros 用的）換成 …-if02，
+# 飛控換了（序號不同）只要改一個地方：這個資料夾的 .env 有 FCU_DEVICE 就用它（deploy/rpi），
+# 沒有的話用 mavros_serial.yaml 的 fcu_url（deploy/jetson）
 fc_logs_device() {
   local dev
-  dev=$(sed -n 's|^ *fcu_url: *"serial://\([^:"]*\).*|\1|p' ../../src/orca_bridge/config/mavros_serial.yaml)
-  [[ $dev == *-if00 ]] || { echo "mavros_serial.yaml 的 fcu_url 不是 …-if00（${dev:-讀不到}），不知道 if02 在哪" >&2; return 1; }
+  dev=$(sed -n 's|^FCU_DEVICE=||p' .env 2> /dev/null)
+  [[ -n $dev ]] || dev=$(sed -n 's|^ *fcu_url: *"serial://\([^:"]*\).*|\1|p' ../../src/orca_bridge/config/mavros_serial.yaml)
+  [[ $dev == *-if00 ]] || { echo "飛控的序列埠不是 …-if00（${dev:-讀不到}），不知道 if02 在哪" >&2; return 1; }
   echo "${dev%-if00}-if02"
 }
 
