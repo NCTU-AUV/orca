@@ -5,6 +5,11 @@
 #
 #   ./up.sh            # 自動判斷要不要 build
 #   ./up.sh --build    # 不管指紋，全部重 build
+#   ./up.sh --no-camera
+#                      # 沒有相機時：不起 camera、bottom_camera、object_detector（在跑的也停掉），不等相機和偵測，
+#                      # 不 build 偵測的映像、不轉 TensorRT 引擎。只測飛控、kill switch、遙控時用。
+#                      # 也可以用環境變數 NO_CAMERA=1，teleop.sh、mission.sh 會帶給它們呼叫的 up.sh：
+#                      #   NO_CAMERA=1 ./teleop.sh
 #
 # - 場次的規則（沿用、補救沒收尾的上一個場次）同 deploy/laptop/up.sh，寫在 ../common.sh 的 session_begin。
 # - 偵測模型：要有 ml/rfdetr/weights/rfdetr-large.onnx（筆電上 ml/rfdetr/export_onnx.sh 匯出，sync.sh 帶過來）。
@@ -18,22 +23,29 @@ cd "$(dirname "$0")"
 source ../../docker/build-hash.sh
 source ../common.sh
 
-SERVICES=(camera bottom_camera object_detector fc_adapter kill_switch recorder marker_log foxglove)
+CAMERA_SERVICES=(camera bottom_camera object_detector)
+SERVICES=(fc_adapter kill_switch recorder marker_log foxglove)
 WEIGHTS=../../ml/rfdetr/weights
 
 FORCE=0
-case "${1:-}" in
-  '') ;;
-  --build) FORCE=1 ;;
-  *) echo "用法：$0 [--build]" >&2; exit 2 ;;
-esac
-
-for f in rfdetr-large.onnx rfdetr-large.json check_reference.json; do
-  if [[ ! -f $WEIGHTS/$f ]]; then
-    echo "沒有 ml/rfdetr/weights/$f：在筆電上跑 ml/rfdetr/export_onnx.sh，再 deploy/jetson/sync.sh" >&2
-    exit 1
-  fi
+NO_CAMERA=${NO_CAMERA:-0}
+for arg in "$@"; do
+  case $arg in
+    --build) FORCE=1 ;;
+    --no-camera) NO_CAMERA=1 ;;
+    *) echo "用法：$0 [--build] [--no-camera]" >&2; exit 2 ;;
+  esac
 done
+[[ $NO_CAMERA == 1 ]] || SERVICES=("${CAMERA_SERVICES[@]}" "${SERVICES[@]}")
+
+if [[ $NO_CAMERA != 1 ]]; then
+  for f in rfdetr-large.onnx rfdetr-large.json check_reference.json; do
+    if [[ ! -f $WEIGHTS/$f ]]; then
+      echo "沒有 ml/rfdetr/weights/$f：在筆電上跑 ml/rfdetr/export_onnx.sh，再 deploy/jetson/sync.sh" >&2
+      exit 1
+    fi
+  done
+fi
 
 # ---------- 映像 ----------
 
@@ -45,7 +57,7 @@ fi
 if need_build orca-mission "$ORCA_MISSION_HASH"; then
   docker compose --profile mission build mission
 fi
-if need_build orca-perception-jetson "$ORCA_PERCEPTION_JETSON_HASH"; then
+if [[ $NO_CAMERA != 1 ]] && need_build orca-perception-jetson "$ORCA_PERCEPTION_JETSON_HASH"; then
   docker compose build object_detector
   RECREATE=1
 fi
@@ -55,23 +67,30 @@ fi
 # in_detector_image <指令...>：在偵測的映像裡跑一次性的指令（不影響在跑的 object_detector）
 in_detector_image() { docker compose run --rm --no-deps -T object_detector "$@" < /dev/null; }
 
-# build_engine 的進度照樣印出來（tee 到 stderr），最後一行是引擎路徑
-ENGINE=$(in_detector_image ros2 run orca_perception build_engine /model/rfdetr-large.onnx | tee /dev/stderr | tail -n 1)
-CHECKED=$WEIGHTS/$(basename "$ENGINE").checked
-if [[ ! -f $CHECKED ]]; then
-  echo "驗證 TensorRT 引擎（跟筆電上 PyTorch 版的結果比對）"
-  if ! in_detector_image python3 /rfdetr/check_export.py trt "$ENGINE" --ref /model/check_reference.json; then
-    echo "TensorRT 引擎的結果跟 PyTorch 版對不上（見上面）。不要用這個引擎下水；" \
-      "刪掉 ml/rfdetr/weights/$(basename "$ENGINE") 重轉，或回報問題" >&2
-    exit 1
+if [[ $NO_CAMERA != 1 ]]; then
+  # build_engine 的進度照樣印出來（tee 到 stderr），最後一行是引擎路徑
+  ENGINE=$(in_detector_image ros2 run orca_perception build_engine /model/rfdetr-large.onnx | tee /dev/stderr | tail -n 1)
+  CHECKED=$WEIGHTS/$(basename "$ENGINE").checked
+  if [[ ! -f $CHECKED ]]; then
+    echo "驗證 TensorRT 引擎（跟筆電上 PyTorch 版的結果比對）"
+    if ! in_detector_image python3 /rfdetr/check_export.py trt "$ENGINE" --ref /model/check_reference.json; then
+      echo "TensorRT 引擎的結果跟 PyTorch 版對不上（見上面）。不要用這個引擎下水；" \
+        "刪掉 ml/rfdetr/weights/$(basename "$ENGINE") 重轉，或回報問題" >&2
+      exit 1
+    fi
+    date '+%Y-%m-%d %H:%M:%S 驗證通過' > "$CHECKED"
   fi
-  date '+%Y-%m-%d %H:%M:%S 驗證通過' > "$CHECKED"
 fi
 
 # ---------- 場次 ----------
 
 session_begin
 
+if [[ $NO_CAMERA == 1 ]]; then
+  # 開機自啟或上一次 up.sh 起的相機容器：相機不在時只會一直重啟，在的話也讓出來給別的程式用
+  echo "--no-camera：不起相機與偵測（${CAMERA_SERVICES[*]}），已在跑的停掉"
+  docker compose stop "${CAMERA_SERVICES[@]}" > /dev/null 2>&1 || true
+fi
 if (( RECREATE )); then
   docker compose up -d "${SERVICES[@]}"             # 映像或設定換了的容器重開，其他不動
 else
@@ -80,9 +99,11 @@ fi
 
 wait_for '飛控連線' 60 '飛控的 USB 插好了嗎（ls /dev/serial/by-id/）？看 docker compose logs fc_adapter' fcu_connected
 wait_for 'kill switch' 30 '看 docker compose logs kill_switch' has_topic /kill_switch
-wait_for '相機' 60 'D435i 插好了嗎？有沒有別的程式佔著（hw_check 的面板、~/rfdetr_jetson）？看 docker compose logs camera' \
-  has_topic /camera/camera/color/camera_info
-wait_for '偵測' 120 '看 docker compose logs object_detector' has_topic /detections
+if [[ $NO_CAMERA != 1 ]]; then
+  wait_for '相機' 60 'D435i 插好了嗎？有沒有別的程式佔著（hw_check 的面板、~/rfdetr_jetson）？沒有相機時用 ./up.sh --no-camera。看 docker compose logs camera' \
+    has_topic /camera/camera/color/camera_info
+  wait_for '偵測' 120 '看 docker compose logs object_detector' has_topic /detections
+fi
 wait_for '開始錄影' 30 '看 docker compose logs recorder' session_recording "$SESSION"
 
 session_after_ready
@@ -93,7 +114,7 @@ if (( NEW )); then
     echo '列不出飛控 SD 卡上的 .BIN，收尾時不會自動拉。飛控 USB 的 if02 在嗎（ls /dev/serial/by-id/）？' \
       '有別的程式開著它嗎？' >&2
   fi
-  session_mark up.sh "場次 $SESSION 開始（$(session_git_version)）" > /dev/null \
+  session_mark up.sh "場次 $SESSION 開始（$(session_git_version)$([[ $NO_CAMERA == 1 ]] && echo '，沒有相機')）" > /dev/null \
     || echo '「場次開始」的標記沒發出去，看 docker compose logs marker_log' >&2
 fi
 echo "場次 $SESSION 錄影中。任務用 ./mission.sh，收工用 ./down.sh"

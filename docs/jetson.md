@@ -34,9 +34,10 @@ cd ~/workspace/orca/deploy/jetson
 |---|---|
 | `setup.sh` | 裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks` |
 | `sync.sh` | 筆電 → Jetson，`rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine` 不動 |
-| `up.sh`、`mission.sh`、`stop.sh`、`down.sh` | 開工、任務、中止、收工 |
+| `up.sh`、`mission.sh`、`stop.sh`、`down.sh` | 開工、任務、中止、收工。沒接相機時用 `./up.sh --no-camera`（或 `NO_CAMERA=1 ./teleop.sh`）：不起相機與偵測、不等它們，其他照舊 |
 | `teleop.sh` | 鍵盤遙控：開遙控就開始錄影、關掉就停止錄影並收尾場次，視窗經 `ssh -X` 轉回筆電，見下面「遙控」 |
 | `autostart.sh` | systemd 使用者服務 `orca.service`，開機起服務（要 linger，`setup.sh` 前就開了） |
+| `qgc.sh`、`qgc_relay.py` | 岸上的 QGC 經 Wi-Fi 連飛控（每台各自開），見下面「QGC」 |
 | `view.sh`、`pull.sh` | 筆電上跑：Foxglove 轉埠、拉場次紀錄 |
 | `mark.sh`、`slice.sh`、`pool_test.sh`、`fc_logs.sh` | 連到 `deploy/laptop` 的同名腳本，跟跑法無關（`fc_logs.sh` 在 Jetson 上改走飛控 USB 的 if02，見「紀錄」） |
 
@@ -73,6 +74,28 @@ cd ~/workspace/orca/deploy/jetson
 
 出事時讓船上鎖、浮上來的三層保護見 [architecture.md 的「分層」](architecture.md#分層)。
 
+## QGC
+
+岸上的 QGroundControl 經 Wi-Fi（`ORCA_AUV_FR7`）連飛控，跟 mavros 同時開著，做法同 RPi（[rpi.md](rpi.md)）：主機上的 mavproxy 佔著飛控的 if00，分給 mavros 和 QGC。每台 Jetson 各自決定要不要開，在 Jetson 上：
+
+```bash
+./qgc.sh enable      # 裝 MAVProxy、裝兩個使用者服務並開機自啟；fc_adapter 在跑的話會重開（會上鎖）
+./qgc.sh status
+./qgc.sh disable     # 改回 mavros 直接開 if00
+```
+
+```
+飛控 USB if00 ─> orca-mavproxy ─┬─ udp 127.0.0.1:14551 ─> fc_adapter（mavros）
+                                └─ udp 127.0.0.1:14570 ─> orca-qgc-relay ─> Wi-Fi 廣播 :14550 ─> 筆電的 QGC
+```
+
+- 筆電連 `ORCA_AUV_FR7`、開 QGC 就會自動連上，不用設定。筆電的 ufw 要讓 `192.168.0.0/24` 進 UDP 14550。
+- `qgc_relay.py` 先廣播（筆電的 IP 是 DHCP 配的），收到 QGC 回的封包就改成直接送給它，5 秒沒消息再回到廣播。
+- 開關記在這台的 `deploy/jetson/.env`（`FCU_URL=udp://127.0.0.1:14551@`，`fc_adapter` 讀它）。`mavproxy` 和 mavros 不能同時開 if00，所以 `enable`、`disable` 會先切 `fc_adapter` 再開關 mavproxy。
+- 飛控路徑照舊讀 `mavros_serial.yaml` 的 `fcu_url`：換飛控改那裡，同步後 `systemctl --user restart orca-mavproxy`。
+- `.BIN` 照舊走 if02，不經 mavproxy。遙測頻率不受 mavproxy、QGC 影響（`--streamrate=-1`，飛控也設了 `MAV1_OPTIONS 4`）。
+- QGC 的 joystick 要關掉，否則跟 mavros 的搖桿指令打架。RPi 和 Jetson 同時在 Wi-Fi 上廣播時，QGC 會收到兩台 system id 都是 1 的飛控，一次只開一台。
+
 ## 紀錄
 
 場次的規則、目錄結構跟筆電一樣（`deploy/common.sh` 檔頭、[laptop-rpi-relay.md 的「紀錄」](laptop-rpi-relay.md#紀錄)），在 Jetson 的 `deploy/jetson/logs/session/`，筆電用 `deploy/jetson/pull.sh` 拉回同一個路徑。差別：
@@ -90,7 +113,7 @@ cd ~/workspace/orca/deploy/jetson
 - 拉完、算完對時後接著自動做：`.BIN` 轉成帶 ROS 時間的 CSV（`fc_logs/<編號>/<類型>.csv`），以及估每顆推進器的推力、電流、轉速（`fc_logs/<編號>/thrusters.csv`，做法和限制見 [laptop-rpi-relay.md 的「每顆推進器」](laptop-rpi-relay.md#飛控的-dataflashbin)）。在 `orca-base` 映像裡跑。
 - 手動：`./fc_logs.sh list`、`./fc_logs.sh fetch [場次] [編號...]`、`./fc_logs.sh csv [場次]`、`./fc_logs.sh est [場次]`（在 Jetson 上跑；list、fetch 要 `fc_adapter` 在跑）。
 - 用 SITL 驗證過（2026-12-05）：UDP 和序列埠（pty 接 SITL）兩種連法都能列出、下載，檔案跟 SITL 寫的逐位元組相同；`session_fc_logs_fetch` 的「只拉新增、變大的檔」也驗證過；解鎖中會拒絕下載。**實機的 if02 還沒試過**，速度也還沒量（經 RPi 時約 420 KiB/s，解鎖 1 小時約 7 分鐘）。
-- if02 同一時間只能有一個程式開。之後要接岸上的 QGC 也打算用 if02，到時候兩者不能同時用。
+- if02 同一時間只能有一個程式開。
 
 ## 實測數字（2026-11-26，Orin NX 16 GB、MAXN＋`jetson_clocks`）
 
@@ -120,7 +143,6 @@ cd ~/workspace/orca/deploy/jetson
 ## 還沒做
 
 - DVL（Nortek DVL1000，192.168.50.2）、底部相機。
-- 岸上用 QGC 看飛控（mavros 的 `gcs_url` 轉到筆電；飛控的第二個 USB 序列埠已經拿來拉 `.BIN`）。
 - 每顆推進器的轉速、電流、溫度錄不到：電變是 Blue Robotics Basic ESC，只吃 PWM（`MOT_PWM_TYPE 0`），沒有回傳的線，原廠韌體也不支援雙向 DShot（2026-12-05 查的，Blue Robotics 論壇的官方回覆）。錄得到的是送出去的 PWM（bag 的 `/mavros/rc/out` 20 Hz、`.BIN` 的 `RCOU` 10 Hz、`MOTB`）和整台的電池電壓、電流（`BAT`）。
   - 刷第三方韌體（Bluejay、JESC）最多只多轉速，電流、溫度一樣沒有；原廠說大概不能用，換掉韌體也可能失去原廠的支援，不做。
   - 要每顆的電流、轉速：換成有回傳的電變（BLHeli32／AM32 加回傳線，或支援雙向 DShot 的），或每顆推進器的電源線加電流感測。

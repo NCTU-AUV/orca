@@ -12,7 +12,7 @@
 # 服務：
 #   camera           realsense2_camera 直接讀 D435i → /camera/camera/color/*（跟筆電轉接時的 topic 一樣）
 #   object_detector  RF-DETR（TensorRT FP16）：影像 → /detections
-#   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml）+ auv_adapter
+#   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml；開了 QGC 時經主機的 mavproxy，見 qgc.sh）+ auv_adapter
 #   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
 #   recorder         全程把所有 topic 錄成 rosbag（MCAP），錄進目前場次
 #   marker_log       把標記（/session/marker）寫進目前場次的 markers.csv
@@ -114,6 +114,11 @@ services:
   fc_adapter:
     <<: [*ros, *base]
     restart: unless-stopped
+    # 開了 QGC 的 Jetson（./qgc.sh enable）在 deploy/jetson/.env 寫 FCU_URL=udp://127.0.0.1:14551@，
+    # mavros 改經主機上的 mavproxy 連飛控；沒寫就照 mavros_serial.yaml 直接開 if00
+    environment:
+      <<: *ros-env
+      FCU_URL: ${FCU_URL:-}
     device_cgroup_rules:
       - 'c 166:* rmw'
     volumes:
@@ -126,9 +131,11 @@ services:
     stop_grace_period: 20s
     command: [bash, /opt/orca_ws/install/orca_bridge/share/orca_bridge/bridge.sh, serial]
 
-  # 霍爾感測器接在 J401 排針 Pin 29（gpiochip0 line 105）：有磁鐵 = 正常運行，沒磁鐵 = kill，
-  # 飛控解鎖著就直接經 mavros 上鎖。說明見 src/orca_safety/orca_safety/kill_switch.py、
-  # 接線見 docs/hardware/kill-switch-hall.md
+  # 霍爾感測器：有磁鐵 = 正常運行，沒磁鐵 = kill，飛控解鎖著就直接經 mavros 上鎖。
+  # 說明見 src/orca_safety/orca_safety/kill_switch.py、接線見 docs/hardware/kill-switch-hall.md
+  # 腳位（gpiochip0 的 line）每台 Jetson 可以不同：預設 105（J401 排針 Pin 29，orin1），
+  # 接在別的腳就在那台 Jetson 的 deploy/jetson/.env 寫 KILL_SWITCH_LINE=<line>（orin2：Pin 11 = 112）。
+  # 這個 .env 只放在 Jetson 上，不進 git、sync.sh 也不會蓋掉或刪掉
   kill_switch:
     <<: [*ros, *base]
     restart: unless-stopped
@@ -137,7 +144,7 @@ services:
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro
-    command: [ros2, run, orca_safety, kill_switch]
+    command: [ros2, run, orca_safety, kill_switch, --ros-args, -p, "line:=${KILL_SWITCH_LINE:-105}"]
 
   # 全程錄影，同 deploy/laptop（說明見那邊）。不錄沒壓縮的影像
   recorder:

@@ -7,6 +7,7 @@
 - **感測器**：Keyes KY-003。霍爾元件是 A3144，開集極輸出，板上有接到 VCC 的 10 kΩ 上拉電阻。低電位有效（active low）：有磁鐵時輸出 0。只對南極有反應。
 - **主機**：Orin NX，載板 Seeed reComputer J401 v1.0。
 - **訊號腳**：J401 排針 Pin 29（`GPIO01`，`PQ.05`）＝ `gpiochip0` line 105。
+  - orin2 從 2026-12-10 起接在 Pin 11（`UART1_RTS`，`PR.04`）＝ line 112，已用 `gpiomon` 實測，移動磁鐵時有邊緣。腳位寫在 orin2 的 `deploy/jetson/.env`（`KILL_SWITCH_LINE=112`），見 [`compose.yaml`](../../deploy/jetson/compose.yaml) 的 `kill_switch`。
 
 ## 接線
 
@@ -100,6 +101,6 @@ docker compose exec kill_switch bash -ic 'ros2 topic echo /kill_switch'         
 `kill_switch` 沒在跑時（`docker compose stop kill_switch`）直接讀 GPIO：
 
 ```bash
-gpioget gpiochip0 105    # 讀目前的值
+gpioget gpiochip0 105    # 讀目前的值（orin2 是 112）
 gpiomon gpiochip0 105    # 即時看邊緣：FALLING = 磁鐵靠近，RISING = 磁鐵移開
 ```
