@@ -53,7 +53,7 @@ from orca_msgs.msg import AuvControl
 from orca_session.session import Marker, git_version
 
 RATE_HZ = 20
-GAIN_STEP, GAIN_MIN, GAIN_MAX = 0.1, 0.1, 1.0
+GAIN_STEP, GAIN_MIN, GAIN_MAX = 0.05, 0.1, 1.0
 TARGET_RATE = 0.05      # 定深時按住 R/F，目標深度每秒移動幾公尺
 ADAPTER_TIMEOUT = 0.5   # 這麼久沒看到 adapter 送的 MANUAL_CONTROL 就當它沒在跑
 RECORDER_NODE = 'rosbag2_recorder'     # ros2 bag record 的節點名稱
