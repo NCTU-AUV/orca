@@ -2,6 +2,7 @@
 """放球機構的模擬：提供跟實機 ball_dropper（src/orca_actuators）一樣的 ROS 介面，放球時叫 Gazebo 放開球。
 
     ROS  /ball_dropper/set_hold   std_srvs/SetBool   false = 放開 → gz /orca/ball_dropper/release
+    ROS  /ball_dropper/command    std_msgs/Bool      同上，不回覆（行為樹 DropBall confirm: false 用）
     ROS  /ball_dropper/holding    std_msgs/Bool      是不是還吸著（transient local，每秒一次）
 
 球掛在船上、放開的機制在世界檔（sim/worlds/sauvc_final.sdf 的 DetachableJoint）與
@@ -35,28 +36,34 @@ class DropperBridge(Node):
         self.holding = True
         self.pub = self.create_publisher(Bool, '/ball_dropper/holding', HOLDING_QOS)
         self.create_service(SetBool, '/ball_dropper/set_hold', self.on_set_hold)
+        self.create_subscription(Bool, '/ball_dropper/command', self.on_command, 10)
         self.create_timer(1.0, self.publish)
-        self.get_logger().info(f'/ball_dropper/set_hold（ROS）→ {GZ_TOPIC}（gz）')
+        self.get_logger().info(f'/ball_dropper/set_hold、/ball_dropper/command（ROS）→ {GZ_TOPIC}（gz）')
         self.publish()
 
     def publish(self):
         self.pub.publish(Bool(data=self.holding))
 
+    def apply(self, want, source):
+        """回傳 (成功與否, 訊息)。"""
+        if want:
+            return self.holding, '本來就是吸住' if self.holding else '模擬裡球放掉就吸不回去（重開模擬）'
+        if not self.holding:
+            return True, '本來就是放開'
+        self.gz_pub.publish(GzEmpty())
+        self.holding = False
+        self.publish()
+        self.get_logger().info(f'放球（{source}）')
+        return True, '放開'
+
     def on_set_hold(self, req, res):
-        if req.data:
-            res.success = self.holding
-            res.message = '本來就是吸住' if self.holding else '模擬裡球放掉就吸不回去（重開模擬）'
-            return res
-        if self.holding:
-            self.gz_pub.publish(GzEmpty())
-            self.holding = False
-            self.publish()
-            self.get_logger().info('放球')
-            res.message = '放開'
-        else:
-            res.message = '本來就是放開'
-        res.success = True
+        res.success, res.message = self.apply(bool(req.data), '/ball_dropper/set_hold')
         return res
+
+    def on_command(self, msg):
+        ok, message = self.apply(bool(msg.data), '/ball_dropper/command')
+        if not ok:
+            self.get_logger().warning(message, throttle_duration_sec=5.0)
 
 
 def main():

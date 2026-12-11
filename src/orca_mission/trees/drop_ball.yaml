@@ -6,7 +6,10 @@
 #   ros2 run orca_mission mission drop_ball                    # 實機（會列檢查清單、等 Enter）
 #   ros2 run orca_mission mission drop_ball --no-checklist     # 模擬
 #   ros2 run orca_mission mission drop_ball -p labels=[red_drum] -p depth=1.2
+#   ros2 run orca_mission mission drop_ball -p confirm_drop=true   # 有 ball_dropper 回報時：先等吸住、放球要確認放開
 #
+# 預設（confirm_drop: false）不等放球機構回報：放球時在 /ball_dropper/command 發 false，發完就當成放了
+# （實機 ball_dropper、模擬 sim_dropper 都聽這個 topic；/ball_dropper/set_hold 也會順便呼叫，結果只記 log）。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 # 沒對準就不放球：CenterOver 失敗時整棵樹失敗，球還在船上。
 name: drop_ball
@@ -27,6 +30,7 @@ vars:
   aim_y: 0.0
   align_tol: 1.5        # 轉向對準的門檻 [deg]（drum 在前方 5 m 時約 13 cm）；接近時 sway 會再修
   center_tol: 0.08      # 正上方的門檻：drum 中心到 aim 的距離 [drum 直徑]，0.08 × 60 cm ≈ 5 cm
+  confirm_drop: false   # true：開始前等 /ball_dropper/holding 回報吸住、放球要確認放開（要有 ball_dropper）
   ready_timeout: 60
 
 root:
@@ -37,13 +41,13 @@ root:
       name: 等就緒
       cameras: [front, bottom]
       detections: true
-      dropper: true
+      dropper: $confirm_drop
       timeout: $ready_timeout
 
     - type: Confirm
       name: 檢查清單
       checklist:
-        - 球裝在電磁鐵上、吸住了（/ball_dropper/holding 是 true）
+        - 球裝在電磁鐵上、吸住了
         - 船浮在水面、靜止，船頭大致朝向 drum，前視相機看得到要投的 drum
         - 繩子綁好，kill switch 在手邊
         - QGC 的 joystick 關閉
@@ -85,6 +89,6 @@ root:
           aim_y: $aim_y
           tol: $center_tol
 
-        - {type: DropBall, name: 放球, wait_s: 3.0}
+        - {type: DropBall, name: 放球, wait_s: 3.0, confirm: $confirm_drop}
         - {type: Hold, name: 停, seconds: 2.0}
         - {type: Finish, name: 上鎖}

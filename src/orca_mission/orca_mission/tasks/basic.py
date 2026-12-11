@@ -90,3 +90,34 @@ class Cruise(Task):
         if left <= 0:
             return self.succeed(f'走了 {self.p.seconds:.1f} s', cmd)
         return cmd
+
+
+class CruiseDistance(Task):
+    """以固定的 surge／sway 走到推算的距離 distance 公尺就停（開迴路），航向鎖住。最多走 max_s 秒。
+
+    距離用推算位置（Snapshot.pose，推力 × 時間，比例在 config/orca.yaml 的 odometry），
+    準不準看那裡有沒有校正過。yaw 不給時鎖在目前的目標航向。"""
+
+    @dataclasses.dataclass
+    class Params:
+        distance: float             # 推算位置離開始的地方多遠就停 [m]
+        max_s: float = 60.0         # 走不到也最多走幾秒（到了一樣算成功，訊息會寫推算走了多遠）
+        surge: float = 0.2
+        sway: float = 0.0
+        yaw: float = math.nan
+
+    def on_start(self, snap):
+        self.start_pose = snap.pose
+
+    def step(self, snap):
+        yaw = self.p.yaw if math.isfinite(self.p.yaw) else self.hold.target_yaw
+        cmd = Command(self.p.surge, self.p.sway, self.hold.target_depth, yaw)
+        t = self.elapsed(snap)
+        moved = math.dist(snap.pose, self.start_pose)
+        self.feedback = (f'surge {self.p.surge:+.2f} sway {self.p.sway:+.2f}，'
+                         f'{moved:.1f} / {self.p.distance:.1f} m，剩 {max(self.p.max_s - t, 0):.1f} s')
+        if moved >= self.p.distance:
+            return self.succeed(f'走了 {moved:.1f} m（{t:.1f} s）', cmd)
+        if t >= self.p.max_s:
+            return self.succeed(f'時間到 {t:.1f} s，推算只走了 {moved:.1f} m', cmd)
+        return cmd

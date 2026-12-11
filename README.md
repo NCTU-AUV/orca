@@ -32,6 +32,10 @@ cd ~/workspace/orca/deploy/jetson
 ./mission.sh                             # 過門（gate_pass）：列檢查清單、按 Enter，背景倒數 60 秒後開始；倒數時拔線放船下水
 ./mission.sh gate_pass_yaw --delay 90    # 換一棵樹、倒數 90 秒
 ./mission.sh gate_pass -p depth=0.5      # -p 覆寫樹的參數
+./mission.sh qual_video                  # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
+./mission.sh drop_ball                   # 投球：從看得到藍 drum 的地方出發（4～5 m 內），對準後放球
+./mission.sh drop_test                   # 水下放球測試：下潛、停、放球，不用相機
+./mission.sh flare_hit                   # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
 ./stop.sh                                # 中止任務：上鎖，船浮上來
 docker logs -f orca-mission              # 看任務的輸出（重新連上之後）
 ./mark.sh 第2趟                           # 插一筆標記
@@ -47,6 +51,10 @@ deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/je
 ```
 
 拔線後沒辦法中止，只能靠樹的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會上鎖，船浮上來。
+
+- 投球（`drop_ball`、`drop_test`）預設不等放球機構回報：放球時在 `/ball_dropper/command` 發 `false`，發完就當成放了。有 `ball_dropper` 回報時加 `-p confirm_drop=true`，開始前會等它回報吸住、放球後確認放開。
+- 撞柱的搜尋路線、範圍（`legs_first`、`arena_origin`、`arena_bounds`）照決賽場地寫的。在自己的水池單獨跑要改，例如 `-p arena_origin=[0,0] -p arena_bounds=[-2,2,-0.5,7] -p "legs_first=[[0,5],[90,4],[-90,8]]"`（船頭朝 +y、右舷 +x，單位 m），見 [flare_hit.yaml](src/orca_mission/trees/flare_hit.yaml)。
+- 拍影片的距離是推算的，實機還沒校正，下水量過再調 `-p out_m=… -p back_m=…`。按完 kill switch 先 `./stop.sh`，再把 kill switch 恢復。
 
 ### RPi（暫時：遙控與水池測試）
 
@@ -93,7 +101,14 @@ docker compose exec fc_adapter bash -ic 'ros2 topic echo --once --qos-durability
 電磁鐵吸放的岸上測試（在 Jetson 上、repo 根目錄，不經 ROS，步驟見 [檔頭](tools/hw_tests/magnet.py)）：
 
 ```bash
-python3 tools/hw_tests/magnet.py --pin 29
+python3 tools/hw_tests/magnet.py --pin 31
+```
+
+推進器逐顆測試（在 RPi 或 Jetson 上、repo 根目錄，不經 ROS）：[motor_test.py](tools/hw_tests/motor_test.py) 走飛控 USB 的 if02，別跟 `fc_logs` 同時跑；轉馬達期間會暫停 `kill_switch`、`fc_adapter`。不帶參數只檢查、不解鎖，說明見 [檔頭](tools/hw_tests/motor_test.sh)：
+
+```bash
+tools/hw_tests/motor_test.sh                     # 唯讀：馬達→輸出對應、解鎖狀態、電壓
+tools/hw_tests/motor_test.sh --motors 1-8        # 解鎖，M1→M8 依序以 1550 µs 轉 2 秒，再上鎖
 ```
 
 ### 模擬
@@ -104,7 +119,7 @@ cd deploy/sim
 ./mission.sh gate_pass_yaw               # 過門：下潛後先轉 yaw 對準門，再鎖航向
 ./mission.sh gate_pass -p depth=0.5 -p pass_s=6   # -p 覆寫樹的參數
 WORLD=sauvc_final.sdf ./mission.sh       # 決賽主場地
-WORLD=sauvc_final.sdf ./mission.sh drop_ball   # 投球：要從看得到 drum 的地方出發（見 src/orca_mission/README.md）
+START=drum WORLD=sauvc_final.sdf ./mission.sh drop_ball   # 投球：從藍 drum 前方 4 m 出發
 START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit   # 撞柱：從投完球的位置（藍 drum 正上方）出發
 GUI=0 ./mission.sh                       # 不開 Gazebo 視窗
 ./run.sh                                 # 只起模擬（空池），手動操控用；前景執行，Ctrl-C 結束

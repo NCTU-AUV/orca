@@ -15,7 +15,7 @@
 - 組合：Sequence、Selector（memory 預設 true）、Parallel（policy: all | one）→ children
 - 裝飾：Timeout（seconds）、Retry（times）、Inverter、ForceSuccess → child
 - 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall、WaitOrder、PickFlare、MarkHit（bt/behaviours.py）
-- 執行器：Hold、Dive、TurnTo、Cruise、AlignTo、CenterGate、ApproachGate、ApproachTarget、CenterOver、
+- 執行器：Hold、Dive、TurnTo、Cruise、CruiseDistance、AlignTo、CenterGate、ApproachGate、ApproachTarget、CenterOver、
   ScanFor、Search、ApproachFlare（tasks/）
 任何節點都可以加：
 - name：顯示的名字（預設是 type）

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Jetson：開場次（或沿用）、起服務、開始全程錄影，等飛控、相機、偵測、錄影就緒。在 Jetson 上跑。
-# 起的服務：camera、bottom_camera、object_detector、fc_adapter、kill_switch、recorder（全程 rosbag）、marker_log（標記）、foxglove。
+# 起的服務：camera、bottom_camera、object_detector、fc_adapter、kill_switch、ball_dropper（放球的電磁鐵）、recorder（全程 rosbag）、
+# marker_log（標記）、foxglove。
 # 映像不存在或過期才 build；沒重 build 的話，已經在跑的容器不動（不重開，mavros 的連線不會斷）。
 #
 #   ./up.sh            # 自動判斷要不要 build
@@ -24,7 +25,7 @@ source ../../docker/build-hash.sh
 source ../common.sh
 
 CAMERA_SERVICES=(camera bottom_camera object_detector)
-SERVICES=(fc_adapter kill_switch recorder marker_log foxglove)
+SERVICES=(fc_adapter kill_switch ball_dropper recorder marker_log foxglove)
 WEIGHTS=../../ml/rfdetr/weights
 
 FORCE=0
@@ -99,6 +100,8 @@ fi
 
 wait_for '飛控連線' 60 '飛控的 USB 插好了嗎（ls /dev/serial/by-id/）？看 docker compose logs fc_adapter' fcu_connected
 wait_for 'kill switch' 30 '看 docker compose logs kill_switch' has_topic /kill_switch
+# 放球機構沒起來只警告、不擋：過門這類任務用不到它；投球（drop_ball、drop_test）會放不了球
+( wait_for '放球機構' 20 '投球會放不了球。看 docker compose logs ball_dropper（腳位、pinmux）' has_topic /ball_dropper/holding ) || true
 if [[ $NO_CAMERA != 1 ]]; then
   wait_for '相機' 60 'D435i 插好了嗎？有沒有別的程式佔著（hw_check 的面板、~/rfdetr_jetson）？沒有相機時用 ./up.sh --no-camera。看 docker compose logs camera' \
     has_topic /camera/camera/color/camera_info

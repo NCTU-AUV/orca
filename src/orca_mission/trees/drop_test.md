@@ -8,6 +8,7 @@
 |---|---|
 | `depth` | `0.5` |
 | `hold_s` | `3` |
+| `confirm_drop` | `False` |
 | `ready_timeout` | `60` |
 
 ```mermaid
@@ -15,7 +16,7 @@ flowchart TD
   n0["→ 水下放球測試"]:::seq
   n1{{"⏱ 60 s"}}:::dec
   n0 -->|1| n1
-  n2["<b>等就緒（WaitReady）</b><br/>dropper = True"]:::mission
+  n2["<b>等就緒（WaitReady）</b>"]:::mission
   n1 --> n2
   n3["<b>檢查清單（Confirm）</b><br/>檢查清單 4 項"]:::mission
   n0 -->|2| n3
@@ -33,7 +34,7 @@ flowchart TD
   n8 --> n9
   n10(["<b>停（Hold）</b><br/>seconds = 3"]):::task
   n7 -->|2| n10
-  n11["<b>放球（DropBall）</b><br/>wait_s = 3"]:::mission
+  n11["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
   n7 -->|3| n11
   n12(["<b>放球後停（Hold）</b>"]):::task
   n7 -->|4| n12

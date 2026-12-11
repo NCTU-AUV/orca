@@ -15,6 +15,7 @@
 | 名稱 | 型別 | 內容 |
 |---|---|---|
 | `/ball_dropper/set_hold` | `std_srvs/SetBool` | `true` 吸住、`false` 放開。腳位設好才回覆；`success: false` 表示沒做到 |
+| `/ball_dropper/command` | `std_msgs/Bool` | 同 `set_hold`，不回覆。行為樹 `DropBall`（`confirm: false`，預設）放球的那幾秒一直重發 `false`；volatile，節點晚起來收不到之前發的 |
 | `/ball_dropper/holding` | `std_msgs/Bool` | 目前是不是吸住。變化時馬上發、之後每秒一次，transient local |
 
 每次改變都插一筆標記（`/session/marker`）。模擬的 `sim_dropper`（[sim/gz_dropper_bridge.py](../../sim/gz_dropper_bridge.py)）
@@ -24,12 +25,14 @@
 
 ```bash
 ros2 service call /ball_dropper/set_hold std_srvs/srv/SetBool "{data: false}"   # 放開
+ros2 topic pub --once /ball_dropper/command std_msgs/msg/Bool "{data: true}"     # 吸住（不等回覆）
 ros2 topic echo --once /ball_dropper/holding
 ```
 
 ## 腳位
 
-建議用 **pin 29（PQ.05）**，備用 pin 31（PQ.06）：這兩支在開發套件的腳位圖上就是一般 GPIO，沒有跟
+電磁鐵接 **pin 31（PQ.06）**。pin 29（PQ.05）是 kill switch 的霍爾感測器（[接線](../../docs/hardware/kill-switch-hall.md)），
+不能共用。這兩支在開發套件的腳位圖上就是一般 GPIO，沒有跟
 UART、SPI、I2S、PWM 共用。`python3 tools/hw_tests/magnet.py pins` 列出全部可用的腳和目前狀態。
 
 - Jetson 的 GPIO 是 3.3 V、只能推幾 mA，一定要經過驅動模組，模組的輸入要吃得下 3.3 V 邏輯；線圈要有飛輪二極體。
@@ -42,21 +45,8 @@ UART、SPI、I2S、PWM 共用。`python3 tools/hw_tests/magnet.py pins` 列出�
 
 ## 在 Jetson 上跑
 
-`ball_dropper` 要在 Jetson 的 compose 裡當常駐服務（`restart: unless-stopped`，任務中別重開：節點結束時只放掉腳位，
-放掉之後的電位沒有保證）。容器要看得到 `/dev/gpiochip0`：
-
-```yaml
-  ball_dropper:
-    <<: [*ros, *base]
-    restart: unless-stopped
-    devices:
-      - /dev/gpiochip0
-    group_add: ["999"]            # 主機 gpio 群組的 GID（getent group gpio），容器以 root 跑時可省略
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - ../../src:/opt/orca_ws/src:ro
-    command: [ros2, run, orca_actuators, ball_dropper, --ros-args, --params-file,
-              /opt/orca_ws/src/orca_actuators/config/ball_dropper.yaml]
-```
+`ball_dropper` 是 [deploy/jetson/compose.yaml](../../deploy/jetson/compose.yaml) 的常駐服務（`restart: unless-stopped`），
+`./up.sh` 會把它跟其他服務一起起來，開機自動起（`./autostart.sh`）也有它。任務中別重開：節點結束時只放掉腳位，
+放掉之後的電位沒有保證。
 
 `magnet.py` 和 `ball_dropper` 不能同時用同一支腳（第二個會拿到 EBUSY）：岸上測試前先 `docker compose stop ball_dropper`。

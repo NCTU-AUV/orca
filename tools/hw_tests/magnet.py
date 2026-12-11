@@ -3,9 +3,9 @@
 
     cd ~/workspace/orca
     python3 tools/hw_tests/magnet.py pins                  # 列出 40-pin 可用的 GPIO 腳和目前狀態（不動腳位）
-    python3 tools/hw_tests/magnet.py --pin 29              # 互動測試（預設 HIGH = 通電吸住）
-    python3 tools/hw_tests/magnet.py --pin 29 --active-low # 驅動模組是 LOW 觸發時
-    python3 tools/hw_tests/magnet.py --pin 29 cycle -n 20 --on 3 --off 1   # 自動吸放 20 次
+    python3 tools/hw_tests/magnet.py --pin 31              # 互動測試（預設 HIGH = 通電吸住）
+    python3 tools/hw_tests/magnet.py --pin 31 --active-low # 驅動模組是 LOW 觸發時
+    python3 tools/hw_tests/magnet.py --pin 31 cycle -n 20 --on 3 --off 1   # 自動吸放 20 次
 
 互動指令：
     h  吸住（電磁鐵通電）        r  放開（斷電）           t  切換
@@ -92,7 +92,7 @@ def main():
     ap = argparse.ArgumentParser(description='電磁鐵吸放的實機測試（Jetson 40-pin GPIO）',
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument('action', nargs='?', default='interactive', choices=['interactive', 'cycle', 'pins'])
-    ap.add_argument('--pin', type=int, help='40-pin 的實體腳號（建議 29 或 31）')
+    ap.add_argument('--pin', type=int, help='40-pin 的實體腳號（電磁鐵接 31；29 是 kill switch）')
     ap.add_argument('--active-low', action='store_true', help='驅動模組是 LOW 觸發（腳位 LOW = 通電吸住）')
     ap.add_argument('-n', type=int, default=10, help='cycle 的次數')
     ap.add_argument('--on', type=float, default=2.0, help='cycle 每次吸住幾秒')

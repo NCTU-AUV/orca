@@ -21,7 +21,7 @@ import math
 import statistics
 
 from ..vehicle import Command, wrap
-from .base import Status, Task
+from .base import Status, Task, tracked
 from .basic import Cruise, TurnTo
 
 FLARE_LABELS = ['red_flare', 'yellow_flare', 'blue_flare']
@@ -409,9 +409,17 @@ class ApproachFlare(Task):
     之後由行為樹用 Cruise 盲衝過去。相機比 flare 頂端高時，下半截出畫面後改用頂端的俯角估距離；
     相機跟頂端差不多高（深度固定在撞的深度時）近處估不出距離：下半截出畫面、而且上一次估的已經
     ≤ lost_near_dist，就當作夠近了。框高在相機高於頂端時會先變大再變小，不拿來判斷遠近。
+    「夠近」要在看得到目標的時候連續成立 near_s 秒才成功，一兩幀的誤判不會讓船衝出去。
     左右修正跟 ApproachTarget 一樣看「絕對方位相對鎖住的航向」，不看畫面上的 offset_x。
-    看過、而且最後估的距離 ≤ lost_near_dist 時跟丟：當作夠近了，成功。
-    還遠的時候跟丟 lost_timeout 秒：失敗。一開始 find_timeout 秒都沒看到：失敗。
+    跟丟（不管估的距離多近）：lost_grace_s 秒內照原來的 surge 往前（不重新 ramp）；更久就停下來等，
+    重新看到才繼續（要再確認一次夠近才衝）；lost_timeout 秒都沒重新看到就失敗，由行為樹「再找一次」。
+    以前跟丟時估的已經 ≤ lost_near_dist 就直接當作夠近、衝出去，2026-12-10 模擬兩趟的紅 flare 都是
+    這樣衝的（估約 2.1～2.3 m），沒有確認目標還在前面。改成停下來等之後，同一天 seed 8 在 2～3 m
+    偵測時有時無，每掉一幀就停、surge 從 0 重新 ramp，surge 一直在 0.01～0.06（推進器死區）不動，
+    90 秒逾時，所以加了 lost_grace_s。
+    track_min_score ≥ 0：鎖住的航向 ± track_gate 度內，分數 track_min_score 以上的框也收（base.tracked），
+    track_skip 裡的 label 除外。
+    一開始 find_timeout 秒都沒看到：失敗。
 
     障礙物（碰到就 abort 的橘色 flare）：avoid 的 label，或估出來實際高度 > pole_max 的目標 label
     （橘色被認成黃的），在前進方向 ± avoid_bearing 度內、而且比目標近（框高 / 實際高度比較大）：停下來、失敗。
@@ -432,8 +440,13 @@ class ApproachFlare(Task):
         forward_bearing_max: float = 10.0   # 方位差超過這個 [deg] 先停下來平移
         near_dist: float = 2.0          # 估的距離 ≤ 這個 [m] 算夠近
         near_s: float = 0.3
-        lost_near_dist: float = 3.0
-        lost_timeout: float = 3.0
+        lost_near_dist: float = 3.0     # 下半截出畫面（估不出距離）時，上一次估的在這以內就算夠近
+        lost_timeout: float = 5.0       # 跟丟後最多等幾秒重新看到（2026-12-10 模擬：紅 flare 在 2～3 m 時偵測
+                                        # 時有時無，中間斷 2～3.5 s 是常有的）
+        lost_grace_s: float = 1.0       # 跟丟這麼久以內照原來的 surge 往前（偵測偶爾掉幾幀）
+        track_min_score: float = -1.0   # 鎖住的航向附近放寬到這個分數；< 0 不放寬
+        track_gate: float = 5.0         # 放寬的範圍：鎖住的航向 ± 這個 [deg]
+        track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         find_timeout: float = 10.0
         target_size: float = 0.8        # 目標的實際高度 [m]
         floor: float = 2.0
@@ -447,30 +460,36 @@ class ApproachFlare(Task):
         self.yaw = self.hold.target_yaw
         self.seen_t = None
         self.last_dist = math.inf
+        self.go_t = None                # 這次開始往前（一開始、或跟丟後重新看到）的時間，surge 從這裡重新 ramp
+        self.last_surge = 0.0
 
     def step(self, snap):
         p = self.p
         depth = self.hold.target_depth
         stop = Command(0.0, 0.0, depth, self.yaw)
         labels = _labels(p.labels)
-        cands = [s for s in snap.sightings(labels, p.camera, p.max_age, p.min_score)
-                 if not too_tall(s, snap, p.floor, p.pole_max, p.cam_offset)]
-        s = cands[0] if cands else None
+        s = tracked(snap, labels, p.camera, p.max_age, p.min_score, p.track_min_score, p.track_gate, self.yaw,
+                    keep=lambda s: not too_tall(s, snap, p.floor, p.pole_max, p.cam_offset),
+                    skip=_labels(p.track_skip))
         if s is None:
             self.held(False, snap.now, 0)
+            if self.seen_t is not None and snap.now - self.seen_t <= p.lost_grace_s:
+                self.feedback = f'掉幀 {snap.now - self.seen_t:.1f} s（上次估約 {self.last_dist:.1f} m），照樣往前'
+                return Command(self.last_surge, 0.0, depth, self.yaw)
+            self.go_t = None
+            self.last_surge = 0.0
             if self.seen_t is None:
                 self.feedback = f'找 {"/".join(labels)}（{self.elapsed(snap):.1f} s 沒看到）'
                 if self.elapsed(snap) > p.find_timeout:
                     return self.fail('前視沒看到目標', stop)
                 return stop
             lost = snap.now - self.seen_t
-            if self.last_dist <= p.lost_near_dist:
-                return self.succeed(f'跟丟時估約 {self.last_dist:.1f} m，當作夠近了', stop)
-            self.feedback = f'跟丟 {lost:.1f} s（估約 {self.last_dist:.1f} m）'
+            self.feedback = f'跟丟 {lost:.1f} s（上次估約 {self.last_dist:.1f} m），停下來等重新看到'
             if lost > p.lost_timeout:
-                return self.fail(f'還遠（估約 {self.last_dist:.1f} m）就跟丟了', stop)
+                return self.fail(f'跟丟 {p.lost_timeout:g} 秒沒重新看到（上次估約 {self.last_dist:.1f} m），不衝', stop)
             return stop
         self.seen_t = snap.now
+        self.go_t = snap.now if self.go_t is None else self.go_t
         dist = flare_distance(s, snap.depth + p.cam_offset, p.floor, p.target_size)
         if math.isfinite(dist):
             self.last_dist = dist
@@ -480,16 +499,19 @@ class ApproachFlare(Task):
         if blocker is not None:
             return self.fail(f'{blocker.label} 擋在前面（方位 {blocker.bearing:+.1f}°、框高 {blocker.height:.2f}），'
                              '可能是橘色 flare', stop)
-        if not math.isfinite(dist) and s.clip_bottom and self.last_dist <= p.lost_near_dist:
-            return self.succeed(f'下半截出畫面，上次估約 {self.last_dist:.1f} m，當作夠近了', stop)
-        if self.held(math.isfinite(dist) and dist <= p.near_dist, snap.now, p.near_s):
+        clipped_near = not math.isfinite(dist) and s.clip_bottom and self.last_dist <= p.lost_near_dist
+        if self.held((math.isfinite(dist) and dist <= p.near_dist) or clipped_near, snap.now, p.near_s):
+            if clipped_near:
+                return self.succeed(f'下半截出畫面，上次估約 {self.last_dist:.1f} m，當作夠近了', stop)
             return self.succeed(f'夠近了：估約 {dist:.1f} m、方位差 {rel:+.1f}°', stop)
-        surge = p.surge * min(1.0, self.elapsed(snap) / p.surge_ramp_s) if p.surge_ramp_s > 0 else p.surge
+        ramp = (snap.now - self.go_t) / p.surge_ramp_s if p.surge_ramp_s > 0 else 1.0
+        surge = p.surge * min(1.0, ramp)
         sway = 0.0
         if abs(rel) >= p.sway_deadband:
             sway = math.copysign(min(max(p.sway_gain * abs(rel), p.sway_min), p.sway_max), rel)
         if abs(rel) > p.forward_bearing_max:
             surge = 0.0
+        self.last_surge = surge
         return Command(surge, sway, depth, self.yaw)
 
     def blocking(self, snap, target):
