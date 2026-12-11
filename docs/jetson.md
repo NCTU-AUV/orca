@@ -35,7 +35,7 @@ cd ~/workspace/orca/deploy/jetson
 |---|---|
 | `setup.sh` | 裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks` |
 | `sync.sh` | 筆電 → Jetson，`rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine` 不動 |
-| `up.sh`、`mission.sh`、`stop.sh`、`down.sh` | 開工、任務、中止、收工。沒接相機時用 `./up.sh --no-camera`（或 `NO_CAMERA=1 ./teleop.sh`）：不起相機與偵測、不等它們，其他照舊 |
+| `up.sh`、`mission.sh`、`stop.sh`、`down.sh` | 開工、任務、中止、收工。沒接相機時用 `./up.sh --no-camera`（或 `NO_CAMERA=1 ./teleop.sh`）：不起相機與偵測、不等它們，其他照舊。暫時要遙控不受 kill switch 影響時用 `NO_KILL_SWITCH=1 ./teleop.sh`（停掉 kill_switch，任務不接受） |
 | `teleop.sh` | 鍵盤遙控：開遙控就開始錄影、關掉就停止錄影並收尾場次，視窗經 `ssh -X` 轉回筆電，見下面「遙控」 |
 | `autostart.sh` | systemd 使用者服務 `orca.service`，開機起服務（要 linger，`setup.sh` 前就開了） |
 | `qgc.sh`、`qgc_relay.py` | 岸上的 QGC 經 Wi-Fi 連飛控（每台各自開），見下面「QGC」 |

@@ -37,6 +37,10 @@ if ! [[ $DELAY =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
+if [[ ${NO_KILL_SWITCH:-0} == 1 ]]; then
+  echo 'NO_KILL_SWITCH=1 只給遙控用，任務一定要有 kill switch' >&2
+  exit 2
+fi
 if [[ $(docker inspect -f '{{.State.Running}}' "$NAME" 2> /dev/null) == true ]]; then
   echo "已經有任務在跑（docker logs -f $NAME 看輸出，./stop.sh 中止）" >&2
   exit 1

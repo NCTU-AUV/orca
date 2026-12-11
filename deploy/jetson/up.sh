@@ -11,6 +11,10 @@
 #                      # 不 build 偵測的映像、不轉 TensorRT 引擎。只測飛控、kill switch、遙控時用。
 #                      # 也可以用環境變數 NO_CAMERA=1，teleop.sh、mission.sh 會帶給它們呼叫的 up.sh：
 #                      #   NO_CAMERA=1 ./teleop.sh
+#   ./up.sh --no-kill-switch
+#                      # 暫時：不起 kill_switch（在跑的也停掉）、不等 /kill_switch，飛控不會被它鎖住。只給遙控用：
+#                      #   NO_KILL_SWITCH=1 ./teleop.sh
+#                      # 下一次不加這個選項的 up.sh（mission.sh 呼叫的也是）會再把它起來；mission.sh 不接受 NO_KILL_SWITCH=1。
 #
 # - 場次的規則（沿用、補救沒收尾的上一個場次）同 deploy/laptop/up.sh，寫在 ../common.sh 的 session_begin。
 # - 偵測模型：要有 ml/rfdetr/weights/rfdetr-large.onnx（筆電上 ml/rfdetr/export_onnx.sh 匯出，sync.sh 帶過來）。
@@ -25,19 +29,22 @@ source ../../docker/build-hash.sh
 source ../common.sh
 
 CAMERA_SERVICES=(camera bottom_camera object_detector)
-SERVICES=(fc_adapter kill_switch ball_dropper recorder marker_log foxglove)
+SERVICES=(fc_adapter ball_dropper recorder marker_log foxglove)
 WEIGHTS=../../ml/rfdetr/weights
 
 FORCE=0
 NO_CAMERA=${NO_CAMERA:-0}
+NO_KILL_SWITCH=${NO_KILL_SWITCH:-0}
 for arg in "$@"; do
   case $arg in
     --build) FORCE=1 ;;
     --no-camera) NO_CAMERA=1 ;;
-    *) echo "用法：$0 [--build] [--no-camera]" >&2; exit 2 ;;
+    --no-kill-switch) NO_KILL_SWITCH=1 ;;
+    *) echo "用法：$0 [--build] [--no-camera] [--no-kill-switch]" >&2; exit 2 ;;
   esac
 done
 [[ $NO_CAMERA == 1 ]] || SERVICES=("${CAMERA_SERVICES[@]}" "${SERVICES[@]}")
+[[ $NO_KILL_SWITCH == 1 ]] || SERVICES=(kill_switch "${SERVICES[@]}")
 
 if [[ $NO_CAMERA != 1 ]]; then
   for f in rfdetr-large.onnx rfdetr-large.json check_reference.json; do
@@ -92,6 +99,11 @@ if [[ $NO_CAMERA == 1 ]]; then
   echo "--no-camera：不起相機與偵測（${CAMERA_SERVICES[*]}），已在跑的停掉"
   docker compose stop "${CAMERA_SERVICES[@]}" > /dev/null 2>&1 || true
 fi
+if [[ $NO_KILL_SWITCH == 1 ]]; then
+  # 開機自啟或上一次 up.sh 起的：磁鐵不在時它會一直把飛控鎖回去
+  echo '--no-kill-switch：不起 kill_switch，已在跑的停掉。磁鐵移開不會上鎖，中止只能靠遙控的上鎖、QGC'
+  docker compose stop kill_switch > /dev/null 2>&1 || true
+fi
 if (( RECREATE )); then
   docker compose up -d "${SERVICES[@]}"             # 映像或設定換了的容器重開，其他不動
 else
@@ -99,7 +111,7 @@ else
 fi
 
 wait_for '飛控連線' 60 '飛控的 USB 插好了嗎（ls /dev/serial/by-id/）？看 docker compose logs fc_adapter' fcu_connected
-wait_for 'kill switch' 30 '看 docker compose logs kill_switch' has_topic /kill_switch
+[[ $NO_KILL_SWITCH == 1 ]] || wait_for 'kill switch' 30 '看 docker compose logs kill_switch' has_topic /kill_switch
 # 放球機構沒起來只警告、不擋：過門這類任務用不到它；投球（drop_ball、drop_test）會放不了球
 ( wait_for '放球機構' 20 '投球會放不了球。看 docker compose logs ball_dropper（腳位、pinmux）' has_topic /ball_dropper/holding ) || true
 if [[ $NO_CAMERA != 1 ]]; then
@@ -117,7 +129,7 @@ if (( NEW )); then
     echo '列不出飛控 SD 卡上的 .BIN，收尾時不會自動拉。飛控 USB 的 if02 在嗎（ls /dev/serial/by-id/）？' \
       '有別的程式開著它嗎？' >&2
   fi
-  session_mark up.sh "場次 $SESSION 開始（$(session_git_version)$([[ $NO_CAMERA == 1 ]] && echo '，沒有相機')）" > /dev/null \
+  session_mark up.sh "場次 $SESSION 開始（$(session_git_version)$([[ $NO_CAMERA == 1 ]] && echo '，沒有相機')$([[ $NO_KILL_SWITCH == 1 ]] && echo '，沒有 kill switch')）" > /dev/null \
     || echo '「場次開始」的標記沒發出去，看 docker compose logs marker_log' >&2
 fi
 echo "場次 $SESSION 錄影中。任務用 ./mission.sh，收工用 ./down.sh"
