@@ -24,6 +24,7 @@
 - 收尾一定要做：樹結束（成功或失敗）、飛控在流程中上鎖、程式出錯、Ctrl-C、Ctrl-Z、SIGTERM
   → MANUAL、全 0、DISARM，等飛控上鎖。adapter 的看門狗在 0.5 秒沒收到指令時只會送中位，
   不切模式、不上鎖，船會停在水裡維持深度。
+- 訊號的 handler 只記旗標，由迴圈在兩次 spin_once 之間檢查（見 on_signal），不在 handler 裡丟例外。
 - 上鎖之後等船浮上水面（深度 ≤ SURFACE_DEPTH 持續 SURFACE_HOLD_S 秒，最多 SURFACE_TIMEOUT 秒，
   再按一次 Ctrl-C 跳過）才結束：CSV 和 rosbag 都錄到上浮的過程。
 - 狀態：/mission/status（std_msgs/String，JSON，2 Hz）；py_trees_ros 的樹快照
@@ -47,6 +48,7 @@ import py_trees_ros
 import rclpy
 import yaml
 from mavros_msgs.msg import ManualControl, State
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -158,10 +160,15 @@ class MissionNode(Node):
         order_topic = (comms or {}).get('flare_order_topic', '/comms/flare_order')
         self.create_subscription(String, order_topic, self.on_flare_order, QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
+        # 收尾要用的（送 DISARM 的 timer、上鎖狀態、深度）不放在預設的 callback group：rclpy 取訊息時出錯的話，
+        # 那個 MutuallyExclusiveCallbackGroup 會一直算在忙，裡面的 timer、訂閱都不再執行，DISARM 就送不出去。
+        # Reentrant 沒有「忙」的狀態；只有一條執行緒，callback 還是一次跑一個
+        finishing = ReentrantCallbackGroup()
+        self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data,
+                                 callback_group=finishing)
         self.create_subscription(Float64, '/mavros/global_position/rel_alt',
                                  lambda m: self.vehicle.on_rel_alt(self.now(), m.data),
-                                 qos_profile_sensor_data)
+                                 qos_profile_sensor_data, callback_group=finishing)
         self.create_subscription(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: self.vehicle.on_adapter(self.now()), 10)
@@ -188,7 +195,7 @@ class MissionNode(Node):
         self.csv = csv.writer(self.f)
         self.csv.writerow(['unix_time', 'node', 'feedback', 'fc_mode', 'armed', 'depth_m', 'heading_deg',
                            'target_depth', 'target_yaw', 'surge', 'sway', 'sightings', 'ball_holding'])
-        self.create_timer(1.0 / CONTROL_HZ, self.on_control)
+        self.create_timer(1.0 / CONTROL_HZ, self.on_control, callback_group=finishing)
         self.tick_timer = self.create_timer(1.0 / TICK_HZ, self.on_tick)
         self.create_timer(0.5, self.on_status)
 
@@ -342,11 +349,11 @@ def wait_surface(node, executor):
     watch = SurfaceWatch(SURFACE_DEPTH, SURFACE_HOLD_S)
     deadline = time.monotonic() + SURFACE_TIMEOUT
     while time.monotonic() < deadline:
-        try:
-            executor.spin_once(timeout_sec=0.05)
-        except KeyboardInterrupt:
+        if interrupted():
             print('\n不等上浮了', flush=True)
             return
+        try:
+            executor.spin_once(timeout_sec=0.05)
         except Exception:
             traceback.print_exc()
         now = node.now()
@@ -369,15 +376,27 @@ def checklist_items(node):
 
 
 TERMINATED = False      # 收到 SIGTERM（docker stop）：收尾不等上浮
+INTERRUPTED = False     # 收到 Ctrl-C、Ctrl-Z、SIGTERM，迴圈還沒處理
 
 
 def on_signal(signum, frame):
     # Ctrl-Z 預設會把程式暫停在背景、SIGTERM（docker stop）預設直接結束，
-    # 兩者都不會上鎖（adapter 的看門狗只送中位）。改成跟 Ctrl-C 一樣走收尾
-    global TERMINATED
+    # 兩者都不會上鎖（adapter 的看門狗只送中位）。改成跟 Ctrl-C 一樣走收尾。
+    # 只記旗標，不能 raise KeyboardInterrupt：handler 可能在 rclpy 取訊息的途中執行，例外從那裡丟出來會變成
+    # RuntimeError，node 的 callback group 從此卡住，收尾的 DISARM 送不出去（2026-12-25 模擬，4 次遇到 1 次）
+    global TERMINATED, INTERRUPTED
     if signum == signal.SIGTERM:
         TERMINATED = True
-    raise KeyboardInterrupt
+    INTERRUPTED = True
+
+
+def interrupted():
+    """上次檢查之後有沒有收到中斷。看過就清掉：再按一次 Ctrl-C 才會又是 True。"""
+    global INTERRUPTED
+    if not INTERRUPTED:
+        return False
+    INTERRUPTED = False
+    return True
 
 
 def main(argv=None):
@@ -415,8 +434,8 @@ def main(argv=None):
         print('--start-delay 不能是負的', file=sys.stderr)
         return 2
 
-    signal.signal(signal.SIGTSTP, on_signal)
-    signal.signal(signal.SIGTERM, on_signal)
+    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGTERM):
+        signal.signal(sig, on_signal)
     # 不讓 rclpy 處理 Ctrl-C：它預設會先關掉 ROS，收尾的 DISARM 就送不出去
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     folder = args.log_dir or session_log_dir('mission')
@@ -434,28 +453,30 @@ def main(argv=None):
 
     try:
         while node.done is None:
+            if interrupted():
+                print()
+                node.end(False, 'SIGTERM（./stop.sh、docker stop）' if TERMINATED else 'Ctrl-C')
+                break
             executor.spin_once(timeout_sec=0.1)
-    except KeyboardInterrupt:
-        print()
-        node.end(False, 'SIGTERM（./stop.sh、docker stop）' if TERMINATED else 'Ctrl-C')
     except Exception as e:
         traceback.print_exc()
         node.end(False, f'程式出錯：{type(e).__name__}: {e}')
     finally:
-        # 收尾：TaskRunner 繼續送 MANUAL＋DISARM，等飛控上鎖（最多 5 秒）
+        # 收尾：TaskRunner 繼續送 MANUAL＋DISARM，等飛控上鎖（最多 5 秒）。
+        # 再按 Ctrl-C 就不等上鎖，但至少送 0.5 秒：連按兩次時 DISARM 也一定送得出去
         if node.done is None:
             node.end(False, '結束')
         finishing = node.runner.mode == Mode.FINISH
         deadline = time.monotonic() + 5.0
         settle = time.monotonic() + 0.5
+        skip = False
         while finishing and time.monotonic() < deadline:
             try:
                 executor.spin_once(timeout_sec=0.05)
-            except KeyboardInterrupt:
-                break
             except Exception:
                 traceback.print_exc()
-            if time.monotonic() > settle and not node.vehicle.armed:
+            skip = interrupted() or skip
+            if time.monotonic() > settle and (skip or not node.vehicle.armed):
                 break
         if finishing:
             print('飛控已上鎖，船會浮上來' if not node.vehicle.armed
