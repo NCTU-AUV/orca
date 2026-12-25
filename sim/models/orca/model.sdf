@@ -31,6 +31,18 @@
         <geometry><cylinder><radius>0.1953125</radius><length>0.200263</length></cylinder></geometry>
       </collision>
 
+      <!-- 浮力體的接觸也要回報：它比 orca_cam 的碰撞外框（bumper_link）高出約 7 cm，細的橫桿（資格賽門的浮桿、
+           起始區與 Surfacing Square 的浮框、導航門的橫桿）可能只碰到這一段，船被擋住但外框沒有接觸。
+           跟 bumper_link 發到同一個 topic，sim/referee.py 不用改，事件的 vehicle_part 會是 main_body_buoyancy。
+           contact sensor 只能列同一個 link 的 collision，所以寫在這裡。沒有 Contact 系統的世界（orca_pool.sdf）不受影響。 -->
+      <sensor name="buoyancy_contact" type="contact">
+        <always_on>1</always_on>
+        <contact>
+          <collision>main_body_buoyancy</collision>
+          <topic>/orca/contacts</topic>
+        </contact>
+      </sensor>
+
       <!-- 外觀：CAD 的網格，pose 由 tools/cad/sldasm_mesh.py 印出。推進器的外殼也放在 base_link
            （thruster_N link 會隨螺旋槳轉，不放 visual）。 -->
       <visual name="side_panel_left">
