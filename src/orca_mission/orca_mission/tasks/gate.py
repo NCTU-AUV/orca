@@ -14,11 +14,7 @@ import math
 import statistics
 
 from ..vehicle import Command, clamp, wrap
-from .base import Task, tracked
-
-
-def _labels(v):
-    return [v] if isinstance(v, str) else list(v)
+from .base import Task, _labels, finite_or, tracked
 
 
 class AlignTo(Task):
@@ -78,11 +74,12 @@ class AlignTo(Task):
             # 每筆偵測只用一次：同一筆配上更新後的航向重算，目標會越推越遠
             if s.frame != self.last_frame:
                 self.last_frame = s.frame
-                base = s.heading if math.isfinite(s.heading) else snap.heading
+                base = finite_or(s.heading, snap.heading)
                 step = clamp(p.yaw_gain * s.bearing, p.yaw_step_max)
                 if abs(s.bearing) > p.tol and p.yaw_step_min > 0:
                     step = math.copysign(min(max(abs(step), p.yaw_step_min), p.yaw_step_max), s.bearing)
-                self.target = wrap(base + step)
+                if math.isfinite(base):         # 遙測斷了一下、航向不明：目標留在原來的
+                    self.target = wrap(base + step)
                 self.recent.append((s.t, s.abs_bearing, s.bearing))
         self.recent = [r for r in self.recent if snap.now - r[0] <= p.stable_s]
         hold = Command(0.0, 0.0, self.hold.target_depth, self.target)
@@ -98,10 +95,11 @@ class AlignTo(Task):
                          + (f'，現在 {s.label} {s.bearing:+.1f}°（{s.score:.2f}）' if s else '，現在沒看到'))
         aligned = n >= p.min_frames and abs(med) <= p.tol
         if aligned or timed_out:
-            lock = Command(0.0, 0.0, self.hold.target_depth, snap.heading)
+            # 剛好在遙測中斷時對準：鎖在正在轉過去的目標，不能鎖成 NaN（之後的執行器都從它開始）
+            lock = Command(0.0, 0.0, self.hold.target_depth, finite_or(snap.heading, self.target))
             if aligned:
                 return self.succeed(f'對準（{p.stable_s:g} s 內 {n} 幀、方位中位數 {med:+.1f}°），'
-                                    f'鎖航向 {snap.heading:+.1f}°', lock)
+                                    f'鎖航向 {lock.target_yaw:+.1f}°', lock)
             return self.succeed(f'{p.give_up_s:.0f} 秒內沒對準（{p.stable_s:g} s 內 {n} 幀、方位中位數 {med:+.1f}°），'
                                 '照樣往前', lock)
         return hold

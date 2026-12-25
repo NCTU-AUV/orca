@@ -64,7 +64,7 @@
 ## M4：adapter（mavros + auv_adapter.py）
 
 - **adapter 程式、`mavros.yaml`、Dockerfile 都不用改**：實機的 `fcu_url` 本來就是 `udp://127.0.0.1:14551@`，模擬的 mavproxy 往同一個埠送。唯一的差別是部署方式，記在 `adapter/CHANGES.md`。
-- **遙測約 4 Hz**（姿態、深度、PWM），adapter 送搖桿 20 Hz，與實機相同。
+- **遙測約 4 Hz**（姿態、深度、PWM），adapter 送搖桿 20 Hz，與實機相同。（2026-11-19 起實機、模擬都是 20 Hz，見 [laptop-rpi-relay.md 的「遙測頻率」](../laptop-rpi-relay.md#遙測頻率)）
 - **mavros 的 `CMD: Unexpected command 410, result 4`、`GP: No GPS fix`**：沒有 GPS 就沒有 home 位置，可忽略。
 - **深度以約 1 cm 為單位跳動**（例如 0.143 ↔ 0.154 m），看起來是飛控回報高度的解析度。實機紀錄裡約 1 cm 的「波動」可能也是同一個原因。
 - **結果與實機比較**：每一段都在約 2 秒內到達，轉 90° 約 1.5 秒（被 `ATC_RATE_WPY_MAX` 60°/s 限住，與實機相符）。但模擬的過衝小很多（轉向約 1.4°，實機 9～13°；定深最多 0.8 cm，實機最多 6.2 cm），抵銷浮力的垂直出力約 −13 µs（實機約 −50 µs）。原因是船的物理參數是估計值、模型也沒有推進器的反應延遲。**模擬適合驗證流程與方向，不適合調 PID。**
@@ -101,7 +101,7 @@
 
 ## CAD 船體、推力死區（2026-11-20）
 
-- **過門的平移對準（CenterGate）推不動船（已知問題，還沒修）**：`gate_pass` 的 CenterGate 送 `sway = sway_gain × offset_x`（`sway_gain` 0.8）。資格賽出發時船偏離門中線約 20 cm，`offset_x` 約 0.04，所以 sway 只有約 0.03。ArduSub 換成水平推進器的 PWM 是 sway × 400 µs，rosbag 的 `/mavros/rc/out` 實測通道 1～4 只偏離 1500 約 12 µs，落在 T200 的死區裡（16 V 時偏離 < 約 28 µs 推力為 0）。四顆水平推進器推力都是 0，船完全不動。鎖航向的修正也卡在死區，航向會慢慢漂，偏離量偶爾因為航向漂掉而變小。結果 CenterGate 大多 40 秒逾時照樣往前（`give_up_s`），ApproachGate 前進時的 sway 修正（約 ±0.025）也沒有作用，過門靠的是盲走。
+- **過門的平移對準（CenterGate）推不動船（`a25b087` 起有最小推力 `sway_min`，模擬裡已解決，實機還沒確認；以下是修之前的紀錄）**：`gate_pass` 的 CenterGate 送 `sway = sway_gain × offset_x`（`sway_gain` 0.8）。資格賽出發時船偏離門中線約 20 cm，`offset_x` 約 0.04，所以 sway 只有約 0.03。ArduSub 換成水平推進器的 PWM 是 sway × 400 µs，rosbag 的 `/mavros/rc/out` 實測通道 1～4 只偏離 1500 約 12 µs，落在 T200 的死區裡（16 V 時偏離 < 約 28 µs 推力為 0）。四顆水平推進器推力都是 0，船完全不動。鎖航向的修正也卡在死區，航向會慢慢漂，偏離量偶爾因為航向漂掉而變小。結果 CenterGate 大多 40 秒逾時照樣往前（`give_up_s`），ApproachGate 前進時的 sway 修正（約 ±0.025）也沒有作用，過門靠的是盲走。
   - sway 與四顆水平推進器合起來的橫向推力（16 V）：
 
     | sway | PWM 偏離 | 橫向推力 |

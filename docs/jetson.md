@@ -34,7 +34,7 @@ cd ~/workspace/orca/deploy/jetson
 | 檔案 | 內容 |
 |---|---|
 | `setup.sh` | 裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks` |
-| `sync.sh` | 筆電 → Jetson，`rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine` 不動 |
+| `sync.sh` | 筆電 → Jetson，`rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine` 不動，`ml/rfdetr/weights/` 只更新、不刪 |
 | `up.sh`、`mission.sh`、`stop.sh`、`down.sh` | 開工、任務、中止、收工 |
 | `teleop.sh` | 鍵盤遙控：開遙控就開始錄影、關掉就停止錄影並收尾場次，視窗經 `ssh -X` 轉回筆電，見下面「遙控」 |
 | `autostart.sh` | systemd 使用者服務 `orca.service`，開機起服務（要 linger，`setup.sh` 前就開了） |
@@ -44,11 +44,11 @@ cd ~/workspace/orca/deploy/jetson
 ## 偵測：TensorRT
 
 - 筆電上 `ml/rfdetr/export_onnx.sh` 把 `checkpoint_best_total.pth` 匯出成 `rfdetr-large.onnx`（輸入 704×704），同時產生 `rfdetr-large.json`（類別名稱）和 `check_reference.json`（PyTorch 版在 `docs/sim/reference/` 14 張圖上的結果）。
-- Jetson 上 `up.sh` 第一次跑時用 `build_engine` 轉成 FP16 引擎 `rfdetr-large.sm87.trt10.3.0.fp16.engine`，再跟 `check_reference.json` 比對（`ml/rfdetr/check_export.py`），對不上就停下來。引擎只能在同一種 GPU、同一版 TensorRT 上用，檔名帶這兩個，換了會自動重轉。
+- Jetson 上 `up.sh` 第一次跑時用 `build_engine` 轉成 FP16 引擎 `rfdetr-large.sm87.trt10.3.0.fp16.engine`，再跟 `check_reference.json` 比對（`ml/rfdetr/check_export.py`），對不上就停下來。引擎只能在同一種 GPU、同一版 TensorRT 上用，檔名帶這兩個，換了會自動重轉。驗證通過時把上面三個檔的指紋記在 `*.engine.checked`，之後指紋不同就是模型換過了，會自動重轉、重驗證。
 - 前後處理用 numpy 寫在 `src/orca_perception/orca_perception/rfdetr_trt.py`，照 rfdetr 1.12 的 `predict()`，Jetson 的映像不裝 torch。偵測節點看權重的副檔名選後端：`.pth` 是 PyTorch（筆電、模擬），`.onnx` 是 TensorRT（Jetson）。
 - 映像 `docker/perception-jetson.Dockerfile`：NVIDIA 的 `l4t-tensorrt:r10.3.0-runtime`（CUDA 12.6、TensorRT 10.3，跟 JetPack 6.2 同版）加 ROS 2 Humble。JetPack 6 的 nvidia runtime 只把驅動掛進容器，CUDA、TensorRT 要在映像裡。
 
-換了權重：筆電上 `ml/rfdetr/export_onnx.sh`、`deploy/jetson/sync.sh`，Jetson 上刪掉舊的 `*.engine`、`*.checked` 再 `./up.sh`。
+換了權重：筆電上 `ml/rfdetr/export_onnx.sh`、`deploy/jetson/sync.sh`，Jetson 上 `./up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `./up.sh`。
 
 ## 任務怎麼跑
 
@@ -58,6 +58,7 @@ cd ~/workspace/orca/deploy/jetson
 - ssh 斷線（拔網路線）不影響任務。重新連上後 `docker logs -f orca-mission` 接著看。
 - 任務結束後容器留著，下一次 `./mission.sh` 才刪，`./down.sh` 會把它的輸出存進場次的 `containers.log`。
 - `./stop.sh` 送 SIGTERM，mission 收尾（MANUAL、全 0、上鎖），結束的標記寫「SIGTERM」。
+- 水池測試（`./pool_test.sh`）在前景跑，不像任務在背景：ssh 連線結束就中止、上鎖。但網路線直接拔掉時，`sshd` 可能很久才發現斷線，這段時間測試照樣繼續；要停就用 kill switch，或重新連上後送 SIGTERM（指令在 [`pool_test.sh`](../deploy/laptop/pool_test.sh) 檔頭）。
 
 ## 遙控
 
@@ -103,7 +104,7 @@ cd ~/workspace/orca/deploy/jetson
 | 整機功耗 | 約 14 W | 約 18 W |
 
 - 前視相機固定 15 fps 的理由見 [architecture.md 的「幀率」](architecture.md#幀率)。
-- 推論 39 ms 裡 GPU 約 22～24 ms，其餘是 numpy 的縮放與正規化（CPU）。要更快可以把前處理搬到 GPU。
+- 推論 39 ms 裡 GPU 約 22～24 ms，其餘是縮放與正規化（CPU）。這是改寫前處理之前量的；新的寫法在 Mac 的 arm64 容器裡快約 3 倍、結果一樣，Orin 上還沒重量。
 - 25W 模式 GPU 被鎖在 408 MHz，會慢很多（[ml/rfdetr/README.md](../ml/rfdetr/README.md#jetson-orin-nx-實測2026-11-26)），所以 `setup.sh` 設 MAXN、開機跑 `jetson_clocks`。
 - 飛控遙測：`imu/data`、`rel_alt`、`rc/out` 都是 20 Hz。
 - 引擎：轉檔 146 秒、62 MB，載入不到 1 秒。記憶體用約 3.5／15.6 GB。
@@ -120,7 +121,7 @@ cd ~/workspace/orca/deploy/jetson
 
 ## 還沒做
 
-- DVL（Nortek DVL1000，192.168.50.2）、底部相機。
+- DVL（Nortek DVL1000，192.168.50.2）、底部相機的校正（`camera_info` 還是空的，`orca_mission` 先用標稱視角 120° 換算）。
 - 岸上用 QGC 看飛控（mavros 的 `gcs_url` 轉到筆電；飛控的第二個 USB 序列埠已經拿來拉 `.BIN`）。
 - 每顆推進器的轉速、電流、溫度錄不到：電變是 Blue Robotics Basic ESC，只吃 PWM（`MOT_PWM_TYPE 0`），沒有回傳的線，原廠韌體也不支援雙向 DShot（2026-12-05 查的，Blue Robotics 論壇的官方回覆）。錄得到的是送出去的 PWM（bag 的 `/mavros/rc/out` 20 Hz、`.BIN` 的 `RCOU` 10 Hz、`MOTB`）和整台的電池電壓、電流（`BAT`）。
   - 刷第三方韌體（Bluejay、JESC）最多只多轉速，電流、溫度一樣沒有；原廠說大概不能用，換掉韌體也可能失去原廠的支援，不做。

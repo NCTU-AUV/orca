@@ -14,11 +14,14 @@
 
 - 改了實機參數（不管是用 QGC 還是 mavros），就重新讀一次存成 `real.parm`，commit 訊息寫改了什麼、為什麼。
 - 影響控制行為的修改（`ATC_*`、`PSC_*`、`MOT_*`、`JS_*`、`FS_*` 等）也要同步到 `sitl.parm`，模擬才會跟實機一致。
+- 失聯上鎖（`FS_*`）、推力大小（`JS_GAIN_DEFAULT`）這幾個程式依賴的參數，實機的 `./up.sh` 開新場次時會檢查，不對會印警告。清單在 [`fc_params.py`](../../src/orca_session/orca_session/fc_params.py) 的 `CRITICAL`，要改這些參數時一起改。
 - 感測器校正值（羅盤、加速度計的 offset）只屬於那一塊飛控，不要帶進 `sitl.parm`。
 
 ## AET-H743-Basic
 
 2026-11-26 換上的新飛控，USB 接在 Jetson Orin 上。USB 有兩個序列埠（`…-if00`、`…-if02`）都是 MAVLink，mavros 用 `if00`（`SERIAL0`，對應 `MAV1_*`）。
+
+**2026-12-05 又換回 CUAV V5**（[測試紀錄](../../docs/test-logs/2026-12-05-jetson.md)，`mavros_serial.yaml` 的 `fcu_url` 也指它），repo 裡沒有之後重讀的參數：`real.parm` 還是 AET-H743 的，CUAV V5 最後一份是 `archive/cuav-v5.parm`（2026-11-19）。下次接上船時確認是哪一塊，重讀一份。
 
 ### 我們改過的參數
 

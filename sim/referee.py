@@ -277,6 +277,9 @@ class Referee(Node):
             if self.sim_t is not None and t < self.sim_t - 1.0:
                 self.reset_reason = '模擬重開（模擬時間倒退）'
                 self.scene_ok = False
+                # 上一次的位姿不能留：上次掉過球的 flare，球在這次開始時就算「已經掉了」，再掉也不算分
+                for cache in (self.links, self.models, self.static_pose, self.model_pose, self.link_rel):
+                    cache.clear()
             self.sim_t = t
             for p in msg.pose:
                 if p.id in self.models:
@@ -583,7 +586,7 @@ class Referee(Node):
                     in_opening = abs(lx) < GATE_HALF_WIDTH and -Q_GATE_DEPTH < lz < 0
                 else:
                     in_opening = abs(lx) < GATE_HALF_WIDTH and 0 < lz < GATE_HEIGHT
-                direction = 1 if ly > 0 else -1
+                direction = 1 if prev < 0 else -1               # 不看 ly 的正負：取樣點可能剛好在平面上（ly = 0）
                 if in_opening:
                     tr['crossing'] = {'dir': direction, 'offset': round(lx, 3), 'z': round(lz, 3)}
                 else:

@@ -10,11 +10,7 @@ import dataclasses
 import math
 
 from ..vehicle import Command, clamp, wrap
-from .base import Task
-
-
-def _labels(v):
-    return [v] if isinstance(v, str) else list(v)
+from .base import Task, _labels
 
 
 class ApproachTarget(Task):
@@ -28,7 +24,8 @@ class ApproachTarget(Task):
     船頭被推歪時目標在畫面上會跑掉，但絕對方位不變，sway 不會跟著亂修。2026-11-26 模擬：
     surge 從 0 跳到 0.15 的瞬間船頭被推偏約 3.4°（飛控拉回來很慢，小誤差落在推進器死區），
     用 offset_x 時 sway 把這當成左右偏移、往反方向修，看起來就是往前的瞬間左右晃一下。
-    surge 也改成 surge_ramp_s 秒內慢慢加上去，減少這一下的偏航。
+    surge 也改成 surge_ramp_s 秒內慢慢加上去，減少這一下的偏航。從真的開始往前的那一刻算起：等目標出現、
+    方位差太大只平移的時候推力是 0，不能算進去，不然一往前就是全速。
     sway 至少 sway_min（約 2 N），小於這個 T200 不出力。
     """
 
@@ -38,7 +35,9 @@ class ApproachTarget(Task):
         camera: str = 'front'           # 接近時看的相機
         stop_camera: str = 'bottom'     # 這台看到目標就成功
         min_score: float = 0.5
-        stop_min_score: float = 0.35    # stop_camera（俯視）的門檻，分數比前視低
+        stop_min_score: float = 0.35    # stop_camera（俯視）的門檻，分數比前視低。RF-DETR 只發分數超過 threshold
+                                        # （orca_perception 的 detector.py，預設 0.4）的框，用它時這裡低於 0.4 沒有
+                                        # 作用；tools/cv/drum_cv.py 會發到 0.35
         max_age: float = 0.5
         surge: float = 0.15
         surge_ramp_s: float = 2.0       # surge 從 0 加到 surge 花幾秒
@@ -55,13 +54,19 @@ class ApproachTarget(Task):
     def on_start(self, snap):
         self.yaw = self.hold.target_yaw
         self.seen_t = None              # 前視最後一次看到
+        self.go_t = None                # 這次開始往前的時間，surge 從這裡 ramp；停下來不往前就重來
+
+    def ramped_surge(self, snap):
+        if self.go_t is None:
+            self.go_t = snap.now
+        if self.p.surge_ramp_s <= 0:
+            return self.p.surge
+        return self.p.surge * min(1.0, (snap.now - self.go_t) / self.p.surge_ramp_s)
 
     def step(self, snap):
         p = self.p
         depth = self.hold.target_depth
         stop = Command(0.0, 0.0, depth, self.yaw)
-        surge = p.surge * min(1.0, self.elapsed(snap) / p.surge_ramp_s) if p.surge_ramp_s > 0 else p.surge
-        ahead = Command(surge, 0.0, depth, self.yaw)
         labels = _labels(p.labels)
         below = snap.best(labels, p.stop_camera, p.max_age, p.stop_min_score)
         if below is not None:
@@ -78,7 +83,7 @@ class ApproachTarget(Task):
             self.feedback = f'前視看不到 {blind:.1f} s，直走等 {p.stop_camera} 看到'
             if blind > p.blind_s:
                 return self.fail(f'前視看不到之後走了 {p.blind_s:g} 秒，{p.stop_camera} 還是沒看到', stop)
-            return ahead
+            return Command(self.ramped_surge(snap), 0.0, depth, self.yaw)
         self.seen_t = snap.now
         # 目標相對鎖住航向的方位：右邊為正。拍攝當下的航向不知道時退回只用畫面上的方位角
         rel = wrap(s.abs_bearing - self.yaw) if math.isfinite(s.abs_bearing) else s.bearing
@@ -87,7 +92,10 @@ class ApproachTarget(Task):
         if self.held(abs(rel) >= p.sway_deadband, snap.now, p.sway_hold_s):
             sway = math.copysign(min(max(p.sway_gain * abs(rel), p.sway_min), p.sway_max), rel)
         if abs(rel) > p.forward_bearing_max:
+            self.go_t = None
             surge = 0.0
+        else:
+            surge = self.ramped_surge(snap)
         return Command(surge, sway, depth, self.yaw)
 
 
@@ -111,7 +119,7 @@ class CenterOver(Task):
     class Params:
         labels: list = dataclasses.field(default_factory=lambda: ['blue_drum'])
         camera: str = 'bottom'
-        min_score: float = 0.35         # 俯視的 drum 分數比前視低
+        min_score: float = 0.35         # 俯視的 drum 分數比前視低（RF-DETR 時低於 0.4 沒有作用，見 stop_min_score）
         max_age: float = 0.5
         aim_x: float = 0.0
         aim_y: float = 0.0

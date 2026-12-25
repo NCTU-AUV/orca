@@ -1,9 +1,12 @@
-"""中斷（Ctrl-C、Ctrl-Z、SIGTERM）和程式出錯時，mission 一定要送出 MANUAL＋DISARM。
+"""中斷（Ctrl-C、Ctrl-Z、Ctrl-\\、終端機關掉、SIGTERM）、程式出錯、飛控自己上鎖時，mission 一定要送出 MANUAL＋DISARM；
+stdout 或 CSV 寫不出去、別的程式也在送 /auv_control 時該怎樣，也在這裡測。
 
 跑真的 mission（子行程，mission_child.py）對一個假的飛控＋adapter，經過真的 ROS，所以要在 mission 容器裡跑；
-缺套件的環境（例如 CI）整個檔案跳過。用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
+缺套件的環境整個檔案跳過，但 ORCA_REQUIRE_ROS_TESTS=1（CI 有設）時缺套件就是錯誤：上鎖的路徑只有這裡在測，
+不能沒跑到還顯示通過。用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
 """
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -22,11 +25,13 @@ try:
     from orca_msgs.msg import AuvControl
     from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
     from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import Imu
-    from std_msgs.msg import Float64
+    from sensor_msgs.msg import CameraInfo, Imu
+    from std_msgs.msg import Bool, Float64, String
     from std_srvs.srv import Trigger
     MISSING = ''
 except ImportError as e:
+    if os.environ.get('ORCA_REQUIRE_ROS_TESTS') == '1':
+        raise
     MISSING = str(e)
 
 # 不用 pytest.importorskip：它在 import 時就丟 Skipped，裝了 ROS 的 launch_testing 外掛時會讓整個 test/ 都收集不到
@@ -40,7 +45,7 @@ root:
   type: Sequence
   name: 中斷測試
   children:
-    - {type: WaitReady, name: 等就緒, timeout: 20}
+    - {type: WaitReady, name: 等就緒, cameras: [bottom], timeout: 20}
     - {type: Confirm, name: 檢查清單, checklist: [測試]}
     - {type: Zero, name: 歸零}
     - {type: Arm, name: 解鎖, depth: 0.5}
@@ -53,14 +58,16 @@ class FakeVehicle:
     （floats=False：留在水下）。
 
     state_period：/mavros/state 隔多久發一次。真的 mavros 收到飛控心跳才發，是 1 Hz；剛解鎖時一定是剛發過，
-    也就是狀態最舊的情形。on_disarm：收到 DISARM 時怎樣，'ok' 上鎖、'ignore' 沒有上鎖、'lost' 跟飛控斷線。"""
+    也就是狀態最舊的情形。on_disarm：收到 DISARM 時怎樣，'ok' 上鎖、'ignore' 沒有上鎖、'lost' 跟飛控斷線。
+    底部相機跟 Jetson 上一樣還沒校正，camera_info 全是 0。telemetry=False：不發深度、姿態。
+    kill：/kill_switch 發的值（None 不發）。status：最後一筆 /mission/status。"""
 
     def __init__(self):
         self.armed, self.mode, self.depth, self.floats = False, 'MANUAL', 0.0, True
         self.connected, self.on_disarm = True, 'ok'
         self.state_period, self.state_t = 0.0, 0.0
-        self.arm_events = []
-        self.matched_t = None
+        self.telemetry, self.kill = True, None
+        self.arm_events, self.status = [], {}
         self.context = rclpy.Context()
         rclpy.init(context=self.context, domain_id=DOMAIN)
         self.node = n = rclpy.create_node('fake_vehicle', context=self.context)
@@ -68,7 +75,10 @@ class FakeVehicle:
         self.alt_pub = n.create_publisher(Float64, '/mavros/global_position/rel_alt', qos_profile_sensor_data)
         self.imu_pub = n.create_publisher(Imu, '/mavros/imu/data', qos_profile_sensor_data)
         self.stick_pub = n.create_publisher(ManualControl, '/mavros/manual_control/send', 10)
+        self.kill_pub = n.create_publisher(Bool, '/kill_switch', 10)
+        self.camera_pub = n.create_publisher(CameraInfo, '/bottom_camera/camera_info', qos_profile_sensor_data)
         n.create_subscription(AuvControl, '/auv_control', self.on_cmd, 10)
+        n.create_subscription(String, '/mission/status', lambda m: setattr(self, 'status', json.loads(m.data)), 10)
         n.create_service(Trigger, '/auv_adapter/zero', self.on_zero)
         n.create_timer(0.05, self.on_timer)
         self.executor = SingleThreadedExecutor(context=self.context)
@@ -104,15 +114,15 @@ class FakeVehicle:
         if time.monotonic() - self.state_t >= self.state_period:
             self.state_t = time.monotonic()
             self.state_pub.publish(State(connected=self.connected, armed=self.armed, mode=self.mode))
-        self.alt_pub.publish(Float64(data=-self.depth))
-        imu = Imu()
-        imu.orientation.w = 1.0
-        self.imu_pub.publish(imu)
-        # WaitReady 看到 MANUAL_CONTROL 就往下走，所以等 mission 收得到深度、姿態之後才開始送
-        if self.alt_pub.get_subscription_count() and self.imu_pub.get_subscription_count():
-            self.matched_t = self.matched_t or time.monotonic()
-            if time.monotonic() - self.matched_t > 0.5:
-                self.stick_pub.publish(ManualControl(z=500.0))
+        if self.telemetry:
+            self.alt_pub.publish(Float64(data=-self.depth))
+            imu = Imu()
+            imu.orientation.w = 1.0
+            self.imu_pub.publish(imu)
+        if self.kill is not None:
+            self.kill_pub.publish(Bool(data=self.kill))
+        self.camera_pub.publish(CameraInfo())
+        self.stick_pub.publish(ManualControl(z=500.0))
 
     def close(self):
         self.executor.shutdown()
@@ -122,14 +132,15 @@ class FakeVehicle:
 
 
 class Mission:
-    """子行程裡的 mission。tty=True：接在終端機上（檢查清單等 Enter、Ctrl-C 是打字元進去）。"""
+    """子行程裡的 mission。tty=True：接在終端機上（檢查清單等 Enter、Ctrl-C 是打字元進去）。
+    nohup=True：像 nohup 那樣啟動（不理 SIGHUP）。args：另外給 mission 的參數。"""
 
-    def __init__(self, folder, action='none', seconds=60, tty=False):
+    def __init__(self, folder, action='none', seconds=60, tty=False, nohup=False, args=()):
         self.trigger = folder / 'trigger'
         tree = folder / 'interrupt_test.yaml'
         tree.write_text(TREE.replace('SECONDS', str(seconds)), encoding='utf-8')
-        cmd = [sys.executable, '-u', CHILD, action, str(self.trigger), str(tree), '--log-dir', str(folder)]
-        self.text, self.master = '', None
+        cmd = [sys.executable, '-u', CHILD, action, str(self.trigger), str(tree), '--log-dir', str(folder), *args]
+        self.text, self.master, self.hung_up = '', None, False
         if tty:
             self.master, slave = os.openpty()
             self.proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
@@ -138,14 +149,16 @@ class Mission:
             self.fd = self.master
         else:
             self.proc = subprocess.Popen(cmd + ['--no-checklist'], stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         preexec_fn=(lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+                                         if nohup else None)
             self.fd = self.proc.stdout.fileno()
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
 
     def read(self):
         data = b''
-        while True:
+        while not self.hung_up:
             try:
                 chunk = os.read(self.fd, 4096)
             except OSError:         # 終端機的另一端關了
@@ -154,6 +167,17 @@ class Mission:
                 return
             data += chunk
             self.text = data.decode('utf-8', 'ignore')
+
+    def hang_up(self):
+        """讀輸出的這一端不見了：mission 之後寫 stdout、stderr 都會失敗；終端機的話還會收到 SIGHUP。"""
+        self.hung_up = True
+        self.thread.join(5.0)       # mission 每 0.5 秒印一行，讀到下一行就停
+        assert not self.thread.is_alive()
+        if self.master is not None:
+            os.close(self.master)
+            self.master = None
+        else:
+            self.proc.stdout.close()
 
     def wait_for(self, text, timeout=20.0):
         assert wait_until(lambda: text in self.text or self.proc.poll() is not None, timeout) \
@@ -171,7 +195,7 @@ class Mission:
         self.thread.join(2.0)
         if self.master is not None:
             os.close(self.master)
-        else:
+        elif self.proc.stdout is not None:
             self.proc.stdout.close()
 
 
@@ -223,9 +247,11 @@ def test_normal_finish(vehicle, start):
     assert m.finish(40.0) == 0, m.text
     check_disarmed(vehicle, m)
     assert '已浮上水面' in m.text
+    assert m.text.count('相機 bottom 沒校正') == 1 and '標稱視角 120°' in m.text, m.text
 
 
-@pytest.mark.parametrize('sig, why', [('SIGINT', 'Ctrl-C'), ('SIGTSTP', 'Ctrl-C'), ('SIGTERM', 'SIGTERM')])
+@pytest.mark.parametrize('sig, why', [('SIGINT', 'Ctrl-C'), ('SIGTSTP', 'Ctrl-C'), ('SIGTERM', 'SIGTERM'),
+                                      ('SIGHUP', 'Ctrl-C'), ('SIGQUIT', 'Ctrl-C')])
 def test_signal_while_rclpy_takes_a_message(vehicle, start, sig, why):
     """訊號落在 rclpy 取訊息的時候：handler 丟例外的話，node 的 callback group 會一直算在忙，
     之後 timer、訂閱都不再執行，DISARM 送不出去。"""
@@ -249,13 +275,103 @@ def test_error_while_rclpy_takes_a_message(vehicle, start):
     check_disarmed(vehicle, m)
 
 
+def test_nohup_ignores_hangup(vehicle, start):
+    """nohup 啟動的：終端機關了照樣跑完。"""
+    m = start(seconds=1, nohup=True)
+    m.wait_for('--- Hold 開始')
+    m.proc.send_signal(signal.SIGHUP)
+    assert m.finish() == 0, m.text
+    check_disarmed(vehicle, m)
+
+
+def test_dead_stdout_does_not_stop_disarm(vehicle, start):
+    """終端機關了（或接的 tee、head 結束了）：任務照跑，之後中斷照樣上鎖。print 在收尾途中丟例外的話，
+    mission 會沒送 DISARM 就結束。"""
+    m = start()
+    dive(vehicle, m)
+    m.hang_up()
+    assert not wait_until(lambda: m.proc.poll() is not None, 1.5)       # 這段時間至少印過兩行
+    assert vehicle.armed
+    m.proc.send_signal(signal.SIGTERM)
+    m.finish()
+    assert vehicle.arm_events == ['ARM', 'DISARM'] and vehicle.mode == 'MANUAL' and not vehicle.armed
+
+
+def test_terminal_closed(vehicle, start):
+    """任務中把終端機視窗關掉、ssh 斷線：收到 SIGHUP，同時 stdout、stderr 都寫不出去，照樣上鎖。"""
+    m = start(tty=True)
+    m.wait_for('>>> 都確認了按 Enter')
+    os.write(m.master, b'\n')
+    dive(vehicle, m)
+    m.hang_up()
+    assert m.finish() == 1
+    assert vehicle.arm_events == ['ARM', 'DISARM'] and vehicle.mode == 'MANUAL' and not vehicle.armed
+
+
+def test_full_disk_does_not_stop_mission(vehicle, start, tmp_path):
+    """CSV 寫不進去（磁碟滿了）：說一次，任務照跑，收尾照常等上浮。"""
+    (tmp_path / 'full.csv').symlink_to('/dev/full')
+    m = start(args=['--run-name', 'full'])
+    dive(vehicle, m)
+    m.wait_for('CSV 寫不進去')          # 約 4 秒後 8 KB 的緩衝滿了才真的寫
+    assert not wait_until(lambda: m.proc.poll() is not None, 0.5) and vehicle.armed, m.text
+    m.proc.send_signal(signal.SIGINT)
+    assert m.finish() == 1, m.text
+    check_disarmed(vehicle, m)
+    assert '已浮上水面' in m.text and 'Traceback' not in m.text and m.text.count('CSV 寫不進去') == 1, m.text
+
+
+def test_waits_for_telemetry_and_sole_control(vehicle, start):
+    """收不到深度、航向，或還有別的程式（遙控、水池測試）在送 /auv_control：說出原因、不解鎖，都好了才開始。"""
+    vehicle.telemetry = False
+    other = vehicle.node.create_publisher(AuvControl, '/auv_control', 10)
+    m = start()
+    missing = lambda: vehicle.status.get('feedback', '')    # noqa: E731
+    assert wait_until(lambda: '收不到深度或航向' in missing() and '還有別的程式在送 /auv_control' in missing(), 20.0), \
+        (missing(), m.text)
+    vehicle.telemetry = True
+    assert wait_until(lambda: '收不到深度或航向' not in missing(), 5.0) and '還有別的程式' in missing(), missing()
+    assert vehicle.arm_events == [], m.text
+    vehicle.node.destroy_publisher(other)
+    dive(vehicle, m)
+    m.proc.send_signal(signal.SIGTERM)
+    assert m.finish() == 1, m.text
+    check_disarmed(vehicle, m)
+
+
+def test_vehicle_disarmed_midway(vehicle, start):
+    """飛控在流程中自己上鎖（failsafe）：整個任務結束，不會再解鎖、也不會繼續送指令。"""
+    m = start()
+    dive(vehicle, m)
+    vehicle.armed = False
+    assert m.finish(10.0) == 1, m.text
+    assert '飛控在流程中上鎖了' in m.text, m.text
+    check_disarmed(vehicle, m)
+
+
+def test_kill_switch_midway(vehicle, start, monkeypatch):
+    """磁鐵移開：/kill_switch 變 True，飛控接著被 kill_switch 節點上鎖。"""
+    monkeypatch.setenv('ORCA_KILL_SWITCH', '1')
+    vehicle.kill = False
+    m = start()
+    dive(vehicle, m)
+    vehicle.kill = True
+    time.sleep(0.3)                     # 讓 mission 先收到 kill，再收到上鎖
+    vehicle.armed = False
+    assert m.finish(10.0) == 1, m.text
+    assert 'kill switch 觸發' in m.text, m.text
+    check_disarmed(vehicle, m)
+
+
 def test_second_ctrl_c_skips_surfacing(vehicle, start):
     vehicle.floats = False
     m = start()
     dive(vehicle, m)
     m.proc.send_signal(signal.SIGINT)
     m.wait_for('等船浮上水面')
-    time.sleep(0.5)
+    # 等的時候 /mission/status 也要跟著更新，不能停在上鎖之前（那時決定要不要靠近船就是看它）
+    assert wait_until(lambda: vehicle.status['runner'] == 'FINISH' and not vehicle.status['armed']
+                      and vehicle.status['fc_mode'] == 'MANUAL', 3.0), vehicle.status
     assert m.proc.poll() is None        # 第一次 Ctrl-C 不會連等上浮也跳過
     t0 = time.monotonic()
     m.proc.send_signal(signal.SIGINT)
@@ -273,6 +389,13 @@ def test_repeated_ctrl_c_still_disarms(vehicle, start):
     m.proc.send_signal(signal.SIGINT)
     assert m.finish() == 1, m.text
     check_disarmed(vehicle, m)
+
+
+def test_broken_yaml_param_is_reported(vehicle, capsys):
+    """-p 的值不是合法的 YAML：說載入失敗，不是一串 traceback。"""
+    from orca_mission.node import main
+    assert main(['gate_pass', '-p', 'depth=[1']) == 2
+    assert '載入失敗' in capsys.readouterr().err
 
 
 def test_ctrl_c_at_checklist(vehicle, start):

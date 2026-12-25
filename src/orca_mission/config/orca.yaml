@@ -16,8 +16,11 @@ odometry:
   speed_sway: 2.5
   deadband: 0.09        # |推力| ≤ 這個當作 0（T200 死區）
   tau: 1.5              # 速度跟上推力的時間常數 [s]
-  floor: 2.0            # 池深 [m]（估 flare 距離）
+  # 以下三個 flare 的執行器（tasks/flare.py）也用：池子不是 2 m 深時只改這裡，樹的 depth 要跟著改
+  # （depth 1.0 是照池深 2 m 訂的，見 trees/flare_hit.yaml）
+  floor: 2.0            # 池深 [m]（估 flare 的距離、實際高度）
   cam_offset: 0.2       # 相機實際深度 = 深度讀數 + 這個（歸零時船浮在水面，模擬 0.21 m）
+  pole_max: 1.15        # 估出來的實際高度超過這個 [m] 就當成橘色 flare（橘色 1.5 m、紅黃藍 0.8 m）
 
 # 所有送出的指令最後都經過這些上限（vehicle.py 的 Shaper）
 limits:
@@ -28,6 +31,9 @@ limits:
 
 # /detections 的 header.frame_id 決定偵測來自哪一台相機，所以每台的 frame_id 要不一樣。
 # 內參從 info_topic 讀（相機或轉接節點發布的 camera_info）。
+#   hfov、width、height：相機還沒校正時 camera_info 的內參是 0，改用標稱的水平視角 [deg]、影像大小 [px]；
+#     收到有校正的內參就用那份。只給底部相機：CenterOver 只看目標在畫面上的位置和大小，標稱值就夠；
+#     前視要算航向和 flare 的距離，內參不對會偏，所以不給，沒校正就不開始（WaitReady）
 #   mount_yaw：光軸相對船頭，往右為正 [deg]
 #   mount_pitch：光軸仰角，0 = 前視、-90 = 朝下 [deg]；朝下的相機不算絕對方位
 #   朝下相機的影像：上方 = 船頭、右方 = 右舷（sim/models/orca_cam 照這個方向裝）
@@ -42,3 +48,6 @@ cameras:
     info_topic: /bottom_camera/camera_info
     mount_yaw: 0.0
     mount_pitch: -90.0
+    hfov: 120.0         # 實機的 USB 相機（deploy/jetson/compose.yaml 的 bottom_camera），640x480
+    width: 640
+    height: 480

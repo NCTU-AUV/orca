@@ -60,11 +60,12 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `SEED=<數字>`／`SEED=random` | 隨機佈局（門、flare 的位置、藍 drum 與 pinger 在哪、flare 順序）。同一個 SEED 佈局一樣；`random` 隨機挑一個並印出來。由 `seed.sh` 產生世界檔 |
 | `START=drop` | 從投完球的位置出發：藍 drum 正上方的水面，球已經拿掉，當作導航已經完成（一開始就發 `/comms/flare_order`）。給 `flare_hit` |
 | `START=drum` | 從投球前的位置出發：藍 drum 前方 4 m 的水面、船頭正對 drum，球還吸在船上，導航一樣當作已經完成。給 `drop_ball` |
+| `START=before_drop` | 同 `drum`，但在更後面：綠墊前方 5.5 m。給 `drop_ball_mat`，也可以拿來跟 `drop_ball` 比較 |
 
 產生的世界檔在 `sim/worlds/generated/`（不進 git），由 [`tools/sim/start_at.py`](../../tools/sim/start_at.py)、[`tools/sim/layout.py`](../../tools/sim/layout.py) 產生。換了出發位置時，樹有 `arena_origin` 變數的話 `mission.sh` 會自動帶上這次的位置。
 
 - 每個世界的原點都是船的出發位置（水面 z = 0，往下為負，船頭 +x）。道具的擺放、尺寸、計分事件見 [world-2027.md](world-2027.md)。
-- 有道具的世界，船都是 `models/orca_cam`：`models/orca` 原封不動併入，多一顆前視相機（640×480、15 Hz、水平視角 55.7°，跟實機 D435i 彩色的 `camera_info` 一致）、一顆朝下的底部相機（640×480、10 Hz、水平視角 70°，影像上方 = 船頭；實機規格還沒定），以及碰撞外框（只用來判斷碰撞，不算浮力）。腳本看世界檔有沒有 `model://orca_cam` 決定要不要起相機和偵測。
+- 有道具的世界，船都是 `models/orca_cam`：`models/orca` 原封不動併入，多一顆前視相機（640×480、15 Hz、水平視角 55.7°，跟實機 D435i 彩色的 `camera_info` 一致）、一顆朝下的底部相機（640×480、10 Hz、水平視角 120°，跟實機底部相機的規格一樣；影像上方 = 船頭），以及碰撞外框（只用來判斷碰撞，不算浮力）。腳本看世界檔有沒有 `model://orca_cam` 決定要不要起相機和偵測。
 
 ## 服務
 
@@ -103,6 +104,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `smoke_test` | 動作測試：下潛 → 右轉 90° → 往前 → 轉回 0° → 浮上 → 上鎖 | `WORLD=orca_pool.sdf`，不需要相機 |
 | `qual_video` | 資格影片：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等 kill switch。距離用推算位置 | `sauvc_qual.sdf`，不需要相機 |
 | `drop_ball` | 投球：前視對準藍 drum → 接近到底部相機看到 → 停在正上方 → 放球 | `START=drum WORLD=sauvc_final.sdf` |
+| `drop_ball_mat` | 投球：前視先對準綠墊、走到上方，再左右平移用底部相機找 drum。給傳統 CV（`tools/cv/drum_cv.py`）用的，RF-DETR 沒有綠墊（`target_mat`）這一類 | `START=before_drop WORLD=sauvc_final.sdf`。要另開終端機跑 `drum_cv.py`（用法見它的檔頭）。`mission.sh` 會起 RF-DETR，兩個預設都發到 `/detections`、會混在一起，要停掉 `object_detector` |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `WORLD=sauvc_final.sdf`（只有它有球） |
 | `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare | `START=drop WORLD=sauvc_final.sdf` |
 
@@ -148,7 +150,7 @@ WORLD=sauvc_final.sdf ./run.sh -d --force-recreate   # 重開，船回到出發�
 |---|---|---|
 | `WORLD` | `run.sh`：`orca_pool.sdf`；`mission.sh`：`sauvc_qual.sdf` | `sim/worlds/` 底下的世界檔，見[世界](#世界) |
 | `SEED` | 不設 | 決賽主場地的隨機佈局（數字或 `random`） |
-| `START` | 不設 | 出發位置：`drop`（投完球）、`drum`（投球前） |
+| `START` | 不設 | 出發位置：`drop`（投完球）、`drum`（投球前）、`before_drop`（投球前、更遠） |
 | `GUI` | `1` | `0` 不開 Gazebo 視窗 |
 | `UNDERWATER` | `1` | `0` 關掉水下的樣子：世界裡的水面與水體霧、相機影像的後處理（乾淨明亮的畫面） |
 | `UNDERWATER_STRENGTH` | `1.0` | 相機影像水下效果的強度：0.5 更清澈、2 更混 |
@@ -166,14 +168,14 @@ docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_de
 docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_depth.py 0.1 0.2'  # 自訂深度
 docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_heading.py'        # 定深 0.15 m，航向 +90 → 0 → −90 → 0°
 docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_heading.py 45 0'   # 自訂角度
-docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_mission.py'        # 下潛 → 直走 → 轉 180° → 走回來
+docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_mission.py'        # 下潛到 0.30 m、鎖航向停 15 秒、上鎖（直走、轉 180° 在 body() 裡註解掉了）
 docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_sysid.py'          # 校正模擬參數的固定動作（跟實機同一套，兩邊直接比）
 ```
 
 - 程式開頭的檢查清單（繩子、kill switch 等）是給實機的，模擬裡直接按 Enter。auv_adapter 已經在容器裡跑著，不用另開。
 - 程式會歸零（以船浮在水面時的深度、航向為 0），所以每次都在船浮著、上鎖時開始。上一個測試上鎖後，等幾秒讓船浮回水面。
 - 同一時間只跑一支測試程式。兩支同時跑會互相切模式、解鎖、上鎖。
-- 測試程式的深度上限 0.25 m 是實機測試池的深度（`water_common.py` 的 `MAX_DEPTH`）；模擬的泳池深 1.6～2 m。
+- 測試程式的目標深度上限是 0.50 m（`water_common.py` 的 `MAX_DEPTH`），是軟體的限制，不是池深；模擬的泳池深 1.6～2 m。
 - 結果 CSV 在 `deploy/sim/logs/fc_adapter/`。
 - `/auv_control` 的用法與各欄位意思見 [`AuvControl.msg`](../../src/orca_msgs/msg/AuvControl.msg) 的註解。
 
@@ -221,7 +223,7 @@ RUN=名稱 ./detect_sweep.sh                # 結果資料夾的名稱（預設 
 - 比較兩次：`python3 ../../tools/sim_detect/compare.py logs/detect/<A> logs/detect/<B>`
 - 只重算推論、不重拍（例如換了權重）：`docker compose --profile sweep run --rm detect_eval python3 -u /orca/tools/sim_detect/evaluate.py /out/<RUN>`
 
-**其他檢查**（`sim/tests/`）：`test_layout.py`（隨機佈局守規則）、`float_check.py`（浮力、靜置姿態）、`camera_ab_check.py`（水下效果開關的影像差異、`camera_info` 不變）。用法在各檔檔頭，上次的結果見 [world-2027.md 的驗收紀錄](world-2027.md#驗收紀錄)。
+**其他檢查**（`sim/tests/`）：`test_layout.py`（隨機佈局守規則）、`test_referee.py`（裁判的計分規則，Gazebo 的訊息用假的）這兩個不用模擬器，CI 會跑；`float_check.py`（浮力、靜置姿態）、`camera_ab_check.py`（水下效果開關的影像差異、`camera_info` 不變）。用法在各檔檔頭，上次的結果見 [world-2027.md 的驗收紀錄](world-2027.md#驗收紀錄)。
 
 ## 紀錄
 
@@ -260,7 +262,7 @@ RUN=名稱 ./detect_sweep.sh                # 結果資料夾的名稱（預設 
 
 | 改了什麼 | 怎麼生效 |
 |---|---|
-| repo 的 `sim/` 底下的世界、模型、`start.sh`，或 `firmware/ardusub/sitl.parm` | `docker compose up -d --force-recreate simulator`（直接掛進容器，不用重 build） |
+| repo 的 `sim/` 底下的世界、模型、`start.sh`，或 `firmware/ardusub/sitl.parm` | `WORLD=<世界> docker compose up -d --force-recreate simulator sim_referee sim_dropper`（直接掛進容器，不用重 build）。三個要一起重開：球放掉就吸不回去，裁判要重新讀世界檔。不帶 `WORLD` 會換回空池 |
 | `sim/plugins/` 底下的 gz 外掛（例如推力曲線 `thrust_curve`） | 重新 build `simulator` 的 image（外掛在 image 裡編譯）再重開它。`run.sh`、`mission.sh` 每次都會 build，直接重跑就好 |
 | `sim/referee.py`、`sim/gz_camera_bridge.py`、`sim/underwater.py`、`sim/gz_dropper_bridge.py` | `docker compose restart sim_referee`（或 `sim_cameras`、`sim_dropper`） |
 | 道具的尺寸、顏色、池子的貼圖（`tools/sim/gen_assets.py` 產生的那些） | 改 `gen_assets.py`，`python3 tools/sim/gen_assets.py` 重新產生 |
@@ -319,7 +321,7 @@ RUN=名稱 ./detect_sweep.sh                # 結果資料夾的名稱（預設 
 
   不要用 `set_pose` 瞬移來模擬被推：瞬移時陀螺儀量不到轉動，只有磁力計會跳，EKF 的反應跟真的被推不一樣。
 
-**看飛控內部（控制器的目標與出力）**：MAVLink 遙測只有 4 Hz，而且沒有控制器的內部值。飛控的 DataFlash log 在 `logs/sim/ardusub/logs/*.BIN`（容器裡是 `/logs/ardusub/logs/`），用 pymavlink 讀：
+**看飛控內部（控制器的目標與出力）**：MAVLink 遙測只有 20 Hz，而且沒有控制器的內部值。飛控的 DataFlash log 在 `logs/sim/ardusub/logs/*.BIN`（容器裡是 `/logs/ardusub/logs/`），用 pymavlink 讀：
 
 ```python
 from pymavlink import mavutil
@@ -346,7 +348,7 @@ while (m := f.recv_match(type=['ATT', 'RATE', 'CTUN', 'BARO'])) is not None:
 
 - 船的外觀、推進器位置取自 CAD（ORCA AUV 5.0 的「外殼重作版組合件」）；質量、慣量、浮力、阻力仍沿用 [NCTU-AUV/SAUVC-Simulation](https://github.com/NCTU-AUV/SAUVC-Simulation) 的估計值，質心假設在 CAD 外框的中心（都還沒實測），而且模型沒有推進器的反應延遲。結果是模擬比實機「好控」：定深、轉向的過衝比實機小很多（轉 90° 過衝約 1.4°，實機 9～13°），定深時抵銷浮力的垂直出力約 −13 µs（實機約 −50 µs）。**模擬適合驗證流程、方向與邏輯，不適合拿來調 PID。**
 - 推進器的 PWM → 推力查 T200 的公開推力表（自寫的 `orca::ThrustCurve` 外掛，16 V），有跟實機一樣的死區（約 1472～1528 µs 推力為 0）。鎖航向、定深的誤差小時 PWM 會落在死區，收斂比直線換算時慢。電壓要跟實機下水時的電池電壓一致（`model.sdf` 的 `<voltage>`）。細節見 [notes.md](notes.md)。
-- **過門的平移對準（CenterGate）大多推不動船**：sway 只有約 0.03，換成 PWM 只偏離中位約 12 µs，落在 T200 的死區裡，推力是 0；大多 40 秒逾時照樣往前，過門靠盲走。實機很可能一樣，還沒修。細節與修法見 [notes.md](notes.md) 的「CAD 船體、推力死區」。
+- **過門的平移對準（CenterGate）要有最小推力**：偏離只比門檻大一點時，算出來的 sway 只有約 0.03，換成 PWM 只偏離中位約 12 µs，落在 T200 的死區裡，推力是 0，會卡滿 40 秒才往前。`a25b087` 起還沒對準時 sway 至少 `sway_min`（0.08），模擬裡約 4 秒對準；實機還沒下水確認。往前時（ApproachGate）的 sway 修正沒有這個下限，小偏離一樣推不動。細節見 [notes.md](notes.md) 的「CAD 船體、推力死區」。
 - 船的 yaw 阻尼很小：MANUAL 下 r = 300 約 170°/s。受控模式（STABILIZE、DEPTH_HOLD）有 `ATC_RATE_WPY_MAX` 60°/s 限住，跟實機一樣。
 - 飛控讀到的深度比 Gazebo 的真實深度多約 2.5%：SITL 用海水密度算水壓，飛控用淡水換回深度。
 - 飛控回報的深度以約 1 cm 為單位跳動。

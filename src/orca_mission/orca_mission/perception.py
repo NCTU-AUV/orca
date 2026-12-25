@@ -8,11 +8,12 @@
 每一筆偵測換算成 Sighting：
 - bearing／elevation：相對相機光軸的水平、垂直角度 [deg]，用該相機 camera_info 的內參。
   內參是空氣中的；平面視窗在水下會把角度放大約 1.33 倍，閉迴路會收斂，只是等效增益變小。
+  沒校正的相機 camera_info 裡的內參全是 0：config 有給標稱視角（hfov）就用它換算，沒給就不能用。
 - heading：拍攝當下的航向（VehicleState.heading_at 內插）。
 - elev_top／elev_bottom：框上緣、下緣的仰角；clip_top／clip_bottom：框碰到畫面上緣／下緣。
 - abs_bearing：目標的絕對方位 = heading + 相機安裝的 yaw + bearing，只有前視相機有意義
-  （朝下的相機是 NaN）。遙測約 4 Hz，轉向中內插的誤差會變大；要用絕對方位時，
-  先讓船停止轉向再量比較準。
+  （朝下的相機是 NaN）。轉向中內插的誤差會變大（遙測 20 Hz，但 mavros 拉參數時只有約 5 Hz）；
+  要用絕對方位時，先讓船停止轉向再量比較準。
 
 另外保留「各 label 最後一次被看到」的那筆（last_seen），不做任何估測。
 """
@@ -27,10 +28,21 @@ class CameraConfig:
     info_topic: str             # camera_info 的 topic
     mount_yaw: float = 0.0      # 光軸相對船頭，往右為正 [deg]
     mount_pitch: float = 0.0    # 光軸仰角，0 = 前視、-90 = 朝下 [deg]
+    hfov: float = 0.0           # 標稱水平視角 [deg]：camera_info 沒有內參時用；0 = 不用
+    width: int = 0              # 標稱的影像大小 [px]：camera_info 連大小都沒有時用
+    height: int = 0
 
     @property
     def forward_looking(self):
         return abs(self.mount_pitch) < 45.0
+
+    def nominal(self, width, height):
+        """標稱視角換算的內參（針孔、光軸在畫面正中央、沒有畸變）；沒給 hfov 或不知道大小時 None。"""
+        w, h = width or self.width, height or self.height
+        if not (self.hfov > 0 and w and h):
+            return None
+        f = (w / 2) / math.tan(math.radians(self.hfov / 2))
+        return Intrinsics(w, h, f, f, w / 2, h / 2)
 
 
 @dataclass(frozen=True)
@@ -85,24 +97,34 @@ class Perception:
         self.intrinsics = {}                        # name → Intrinsics
         self.frames = {c.name: _Frame() for c in cameras}
         self.last_seen = {}                         # label → Sighting
-        self.unknown_frame_ids = set()
+        self.uncalibrated = set()                   # camera_info 沒有內參、也沒有標稱視角的相機
 
     def on_camera_info(self, camera, width, height, k):
+        """回傳 True：這台相機沒校正，開始用標稱視角（只有第一次）。有校正的內參一律優先。"""
         if width and height and k[0] > 0 and k[4] > 0:
             self.intrinsics[camera] = Intrinsics(width, height, k[0], k[4], k[2], k[5])
+            self.uncalibrated.discard(camera)
+            return False
+        if camera in self.intrinsics:
+            return False
+        nominal = self.cameras[camera].nominal(width, height)
+        if nominal is None:
+            self.uncalibrated.add(camera)
+            return False
+        self.intrinsics[camera] = nominal
+        return True
 
     def on_detections(self, stamp, frame_id, detections, heading_at):
         """detections：[(label, score, 中心 u, 中心 v, 寬, 高)]（像素）。
         heading_at(t) → 航向 [deg] 或 NaN。回傳換算好的 Sighting 列表；不認得的相機回傳 None。"""
         cam = self.by_frame_id.get(frame_id)
         if cam is None:
-            self.unknown_frame_ids.add(frame_id)
             return None
         k = self.intrinsics.get(cam.name)
         frame = self.frames[cam.name]
         frame.seq += 1
         frame.t = stamp
-        if k is None:                   # 還沒收到 camera_info
+        if k is None:                   # 還沒有內參
             frame.sightings = []
             return []
         heading = heading_at(stamp)

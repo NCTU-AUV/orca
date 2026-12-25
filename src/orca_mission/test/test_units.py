@@ -1,8 +1,10 @@
 """vehicle、perception、TaskRunner、YAML 載入與流程圖的單元測試。"""
+import glob
 import math
 import os
 
 import pytest
+import yaml
 from py_trees.common import Status as BtStatus
 
 from orca_mission.bt.behaviours import Context
@@ -17,6 +19,7 @@ from orca_mission.tasks.basic import Hold
 from orca_mission.vehicle import Command, Limits, Shaper, SurfaceWatch, VehicleState
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
+CONFIG = os.path.join(os.path.dirname(__file__), '..', 'config', 'orca.yaml')
 
 
 # ---------- vehicle ----------
@@ -61,6 +64,17 @@ def test_vehicle_zero_and_heading_history():
     assert math.isnan(v.depth(2.5))                  # 超過 1 秒沒更新
 
 
+def test_vehicle_fresh_needs_both_depth_and_heading():
+    v = VehicleState()
+    assert not v.fresh(0.0)
+    v.on_rel_alt(0.0, -0.2)
+    assert not v.fresh(0.0)                          # 還沒有航向
+    v.on_orientation(0.0, *quat(0.0))
+    assert v.fresh(0.5) and not v.zeroed             # 歸零前就看得出來
+    v.on_orientation(1.5, *quat(0.0))
+    assert not v.fresh(1.6)                          # 深度停了
+
+
 def test_surface_watch_needs_shallow_for_hold_time():
     w = SurfaceWatch(depth=0.05, hold_s=1.0)
     assert not w.update(0.0, 0.30)                   # 還在水下
@@ -98,6 +112,40 @@ def test_perception_bearing_and_cameras():
     assert p.last_seen['red_drum'].camera == 'bottom'
 
 
+def test_uncalibrated_camera_uses_nominal_hfov():
+    """Jetson 的底部相機還沒校正，camera_info 的內參全是 0：用 config/orca.yaml 的標稱視角，不然投球開始不了。
+    前視沒給標稱視角（航向、flare 距離不能用猜的內參算），沒校正就是不能用。"""
+    with open(CONFIG, encoding='utf-8') as f:
+        cams = [CameraConfig(name=k, **c) for k, c in yaml.safe_load(f)['cameras'].items()]
+    p = Perception(cams)
+    assert p.on_camera_info('bottom', 0, 0, [0.0] * 9)              # 沒有大小：用 config 的 640x480
+    assert not p.on_camera_info('bottom', 640, 480, [0.0] * 9)      # 只有第一次說
+    k = p.intrinsics['bottom']
+    assert (k.width, k.height, k.cx, k.cy) == (640, 480, 320, 240)
+    assert k.fx == k.fy == pytest.approx(184.75, abs=0.01)          # 320 / tan(60°)
+    center, edge = p.on_detections(1.0, 'bottom_camera_optical_frame',
+                                   [('blue_drum', 0.9, 320, 240, 100, 100), ('blue_drum', 0.8, 640, 240, 100, 100)],
+                                   lambda t: 0.0)
+    assert center.offset_x == 0 and center.offset_y == 0 and edge.bearing == pytest.approx(60.0)
+
+    real = [200.0, 0, 310, 0, 201.0, 250, 0, 0, 1]
+    assert not p.on_camera_info('bottom', 640, 480, real) and p.intrinsics['bottom'].fx == 200.0
+    p.on_camera_info('bottom', 640, 480, [0.0] * 9)
+    assert p.intrinsics['bottom'].fx == 200.0                       # 有校正的不會被標稱的蓋掉
+
+    assert not p.on_camera_info('front', 640, 480, [0.0] * 9)
+    assert 'front' not in p.intrinsics and p.uncalibrated == {'front'}
+    p.on_camera_info('front', 640, 480, real)
+    assert 'front' in p.intrinsics and not p.uncalibrated
+
+
+def test_wait_ready_tells_uncalibrated_from_missing_camera():
+    snap = Snapshot(now=0.0, connected=True, adapter_alive=True, cameras_uncalibrated=frozenset(['front']))
+    root = build(read(bad({'type': 'WaitReady', 'cameras': ['front', 'bottom']})), Context(snapshot=lambda: snap))
+    root.tick_once()
+    assert root.feedback_message == '相機 front 的 camera_info 沒有內參（沒校正）、收不到相機 bottom 的 camera_info'
+
+
 # ---------- TaskRunner ----------
 
 def test_runner_idle_active_finish():
@@ -127,13 +175,28 @@ def test_runner_idle_active_finish():
     assert r.step(snap).arm == '' and r.mode == Mode.FINISH
 
 
+def test_finish_disarms_even_if_logging_fails():
+    """取消執行器時會寫 log；stdout 不見了（OSError）也要排好 DISARM。"""
+    def log(text):
+        if 'CANCELED' in text:
+            raise BrokenPipeError(text)
+    r = TaskRunner(log=log)
+    snap = Snapshot(now=0.0, depth=0.0, heading=0.0)
+    r.activate(Command())
+    r.start(Hold(seconds=5.0), snap)
+    with pytest.raises(BrokenPipeError):
+        r.finish()
+    out = r.step(snap)
+    assert (out.mode, out.arm) == ('MANUAL', 'DISARM')
+
+
 # ---------- YAML ----------
 
-def test_trees_load():
-    for name in ('gate_pass', 'gate_pass_yaw', 'smoke_test', 'drop_ball', 'drop_test'):
-        spec = read(os.path.join(TREES, name + '.yaml'))
-        root = build(spec, Context())
-        assert root.name and spec['name'] == name
+@pytest.mark.parametrize('path', sorted(glob.glob(os.path.join(TREES, '*.yaml'))), ids=os.path.basename)
+def test_trees_load(path):
+    spec = read(path)
+    root = build(spec, Context())
+    assert root.name and spec['name'] == os.path.splitext(os.path.basename(path))[0]
 
 
 def bad(root, **kw):
@@ -153,6 +216,37 @@ def bad(root, **kw):
 def test_tree_errors(spec, message):
     with pytest.raises(TreeError, match=message.replace('[', r'\[').replace('$', r'\$')):
         read(spec)
+
+
+@pytest.mark.parametrize('root, message', [
+    ({'type': 'Dive', 'depth': math.nan}, 'depth 要是數字'),
+    ({'type': 'Dive', 'depth': math.inf}, 'depth 要是數字'),
+    ({'type': 'DropBall', 'confirm': 'flase'}, 'confirm 要是 true 或 false'),
+    ({'type': 'TurnTo', 'yaw': 0, 'relative': 1}, 'relative 要是 true 或 false'),
+    ({'type': 'AlignTo', 'labels': 3}, 'labels 要是列表'),
+    ({'type': 'Seen', 'labels': 3}, 'labels 要是列表'),
+    ({'type': 'WaitReady', 'cameras': 'front'}, 'cameras 要是列表'),
+    ({'type': 'Search', 'legs': '180,12'}, 'legs 要是列表'),
+    ({'type': 'Search', 'legs': [[180, 12], [90]]}, 'legs 的每一段'),
+    ({'type': 'Search', 'legs': [[180, '12s']]}, 'legs 的每一段'),
+    ({'type': 'Search', 'origin': '28.1,22.9'}, 'origin 要是列表'),
+    ({'type': 'Search', 'origin': [28.1]}, 'origin 要是'),
+    ({'type': 'Search', 'bounds': [22.5, 48.0, 13.0]}, 'bounds 要是'),
+    ({'type': 'Search', 'bounds': [48.0, 22.5, 13.0, 23.0]}, 'bounds 要是'),
+])
+def test_bad_params_are_rejected_at_load(root, message):
+    """這些到水裡才會出錯（例如 origin 打錯，下潛完開始找 flare 時才丟例外），要在岸上載入時就擋下來。"""
+    with pytest.raises(TreeError, match=message) as e:
+        read(bad({'type': 'Sequence', 'children': [root]}))
+    assert 'root.children[0]' in str(e.value)       # 說出在樹裡的哪裡
+
+
+def test_valid_params_still_load():
+    for root in ({'type': 'AlignTo', 'labels': 'red_drum', 'track_skip': 'yellow_flare'},     # 一個 label 不用列表
+                 {'type': 'Search', 'labels': '@flare_target', 'ignore': '@flares_hit'},      # 執行時才有值
+                 {'type': 'Search', 'legs': '@legs', 'origin': [], 'bounds': []},
+                 {'type': 'Search', 'legs': [[180, 12]], 'origin': [0, 0], 'bounds': [-5, 5, 0, 10.5]}):
+        read(bad(root))
 
 
 def test_override_unknown_var():
@@ -233,3 +327,15 @@ def test_kill_switch_wait_ready_and_arm():
     root = build(read(bad({'type': 'Arm'})), Context(runner=r, snapshot=snap, log=lambda s: None))
     root.tick_once()
     assert root.status == BtStatus.RUNNING and r.arm_event == 'ARM'
+
+
+def test_arm_refuses_when_another_program_controls():
+    """檢查清單等 Enter 的時候有人開了遙控：WaitReady 已經過了，Arm 自己也要擋。"""
+    said = []
+    r = TaskRunner(log=lambda s: None)
+    ctx = Context(runner=r, log=said.append, control_publishers=lambda: 2,
+                  snapshot=lambda: Snapshot(now=0.0, mode='ALT_HOLD', depth=0.0, heading=0.0))
+    root = build(read(bad({'type': 'Arm'})), ctx)
+    root.tick_once()
+    assert root.status == BtStatus.FAILURE and r.arm_event == ''
+    assert '還有別的程式在送 /auv_control' in said[0]

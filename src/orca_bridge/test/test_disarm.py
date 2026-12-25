@@ -1,7 +1,8 @@
 """上鎖不能漏：auv_adapter 收到 DISARM、被停掉、上層停送指令時，一定要送出上鎖；bridge.sh 要等它上鎖才停 mavros。
 
 跑真的 auv_adapter、bridge.sh（子行程）對一個假的 mavros，經過真的 ROS，所以要在容器裡跑（orca-mission 有 pytest），
-缺套件的環境（例如 CI）整個檔案跳過。用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
+缺套件的環境整個檔案跳過；CI 設 ORCA_REQUIRE_ROS_TESTS=1，缺套件就算失敗，免得這些測試默默沒跑。
+用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
 
     cd src/orca_bridge && python3 -m pytest test
 """
@@ -26,6 +27,8 @@ try:
     ARM, DISARM, NO_CHANGE = AuvControl.ARM, AuvControl.DISARM, AuvControl.ARM_NO_CHANGE
     MISSING = ''
 except ImportError as e:
+    if os.environ.get('ORCA_REQUIRE_ROS_TESTS') == '1':
+        raise
     MISSING = str(e)
 
 # 不用 pytest.importorskip，理由見 src/orca_mission/test/test_interrupt.py

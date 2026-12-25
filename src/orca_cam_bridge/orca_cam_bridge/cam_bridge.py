@@ -4,7 +4,7 @@
     /camera/camera/color/image_raw             sensor_msgs/Image（rgb8）
     /camera/camera/color/image_raw/compressed  sensor_msgs/CompressedImage（RPi 送來的原始 JPEG，
                                                有人訂閱才發；格式同 image_transport 的 compressed。
-                                               recorder 目前不錄它，只錄畫好框的影像）
+                                               筆電的 recorder 錄前視影像就是錄它）
     /camera/camera/color/camera_info           sensor_msgs/CameraInfo
 
 節點名稱 camera、namespace camera，跟 realsense2_camera 預設一樣，下游節點搬到 Jetson
@@ -77,8 +77,8 @@ class CamBridge(Node):
                         header = json.loads(recv_exact(sock, hlen))
                         payload = recv_exact(sock, header['size']) if header['size'] else b''
                         self.on_message(header, payload, time.time())
-            except (OSError, ConnectionError, ValueError) as e:
-                self.get_logger().warn(f'{self.host}:{self.port}: {e}; retry in {backoff:.0f} s')
+            except Exception as e:  # 看不懂的訊息也要重連：這個執行緒結束的話，節點還活著但再也沒有影像
+                self.get_logger().warn(f'{self.host}:{self.port}: {type(e).__name__}: {e}; retry in {backoff:.0f} s')
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 8.0)
 
@@ -134,7 +134,7 @@ class CamBridge(Node):
             cmsg.header = msg.header
             # image_transport 的寫法：「解碼後要還原成的 encoding; jpeg compressed 壓縮時的 encoding」
             cmsg.format = 'rgb8; jpeg compressed bgr8'
-            cmsg.data = jpeg
+            cmsg.data.frombytes(jpeg)
             self.pub_jpeg.publish(cmsg)
         if self.info_msg is not None:
             self.info_msg.header.stamp = stamp

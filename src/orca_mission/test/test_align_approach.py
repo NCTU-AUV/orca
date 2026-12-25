@@ -41,6 +41,11 @@ def sighting(t, frame, label='red_flare', bearing=0.0, heading=0.0, score=0.6, d
                            clipped=False, clip_bottom=False, clip_top=False)
 
 
+def approach(**kw):
+    """池深這幾個值平常由 TaskRunner.start() 從 config/orca.yaml 填，這裡不經 TaskRunner，自己給。"""
+    return ApproachFlare(floor=2.0, cam_offset=0.2, pole_max=1.15, **kw)
+
+
 def run(task, frames, seconds):
     """frames(i, t) → 這一幀看到的 sighting 或 None。回傳 (結束時間或 None, 每個 tick 的指令)。"""
     task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
@@ -110,7 +115,7 @@ def test_align_pushes_past_yaw_deadzone():
 
 def test_approach_lost_near_does_not_ram():
     """估到約 2.3 m 之後跟丟：以前直接當作夠近、衝出去；現在停下來等，等不到就失敗（行為樹再找一次）。"""
-    task = ApproachFlare(labels=['red_flare'], near_dist=2.0, lost_timeout=5.0)
+    task = approach(labels=['red_flare'], near_dist=2.0, lost_timeout=5.0)
     done, cmds = run(task, lambda i, t: sighting(t, i, dist=3.0 - 0.05 * i) if i < 14 else None, 20)
     assert task.status == Status.FAILED and '不衝' in task.message
     lost = cmds[30:]                                   # 最後一幀 1.3 s，max_age 0.5 s → 1.8 s 起跟丟，lost_grace_s 1 s 之後停
@@ -120,7 +125,7 @@ def test_approach_lost_near_does_not_ram():
 
 def test_approach_rams_only_after_seeing_it_again():
     """跟丟、停下來，重新看到而且估的距離 ≤ near_dist 持續 near_s 才成功；重新看到後 surge 從 0 再 ramp。"""
-    task = ApproachFlare(labels=['red_flare'], near_dist=2.0, lost_timeout=5.0)
+    task = approach(labels=['red_flare'], near_dist=2.0, lost_timeout=5.0)
 
     def frames(i, t):
         if i < 10:
@@ -139,7 +144,7 @@ def test_approach_rams_only_after_seeing_it_again():
 
 def test_approach_single_near_frame_is_not_enough():
     """只有一幀估得很近（誤判），下一幀又在 2.6 m：不成功。"""
-    task = ApproachFlare(labels=['red_flare'], near_dist=2.0)
+    task = approach(labels=['red_flare'], near_dist=2.0)
     done, _ = run(task, lambda i, t: sighting(t, i, dist=1.5 if i == 20 else 2.6), 4)
     assert done is None and task.status == Status.RUNNING
 
@@ -147,7 +152,7 @@ def test_approach_single_near_frame_is_not_enough():
 def test_approach_brief_dropouts_keep_moving():
     """2026-12-10 模擬 seed 8：2～3 m 時偵測時有時無，每掉一幀就停、surge 重新 ramp，surge 卡在死區不動。
     現在掉幀不到 lost_grace_s：照原來的 surge 往前、不重新 ramp，surge 照樣加到全速。"""
-    task = ApproachFlare(labels=['red_flare'], near_dist=2.0)
+    task = approach(labels=['red_flare'], near_dist=2.0)
     # 看到 3 幀、斷 0.8 s（max_age 0.5 s → 跟丟約 0.3 s），一直重複；距離維持 2.6 m（還不夠近）
     done, cmds = run(task, lambda i, t: sighting(t, i, dist=2.6) if i % 11 < 3 else None, 8)
     assert done is None and task.status == Status.RUNNING
@@ -174,10 +179,10 @@ def test_track_ignores_low_score_off_bearing():
     task = AlignTo(labels=['red_flare'], track_min_score=0.4, track_gate=5.0, find_timeout=5.0)
     run(task, lambda i, t: sighting(t, i, bearing=20.0, score=0.45), 10)
     assert task.status == Status.FAILED
-    task = ApproachFlare(labels=['red_flare'], track_min_score=0.4, track_gate=5.0, find_timeout=5.0)
+    task = approach(labels=['red_flare'], track_min_score=0.4, track_gate=5.0, find_timeout=5.0)
     run(task, lambda i, t: sighting(t, i, bearing=15.0, score=0.45, dist=4.0), 10)
     assert task.status == Status.FAILED and '沒看到' in task.message
-    task = ApproachFlare(labels=['red_flare'], track_min_score=0.4, track_gate=5.0)
+    task = approach(labels=['red_flare'], track_min_score=0.4, track_gate=5.0)
     done, cmds = run(task, lambda i, t: sighting(t, i, bearing=2.0, score=0.45, dist=4.0), 3)
     assert done is None and task.status == Status.RUNNING and cmds[-1].surge > 0
 

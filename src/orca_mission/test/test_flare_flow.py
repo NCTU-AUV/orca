@@ -11,9 +11,10 @@ import os
 import pytest
 from py_trees.common import Status
 
-from harness import FlareWorld, Harness
+from harness import SPEED, FlareWorld, Harness
 from orca_mission.bt.behaviours import Context, MarkHit, PickFlare, parse_order, resolve
 from orca_mission.bt.loader import read
+from orca_mission.localizer import OdomConfig
 from orca_mission.perception import Sighting
 from orca_mission.snapshot import Snapshot
 from orca_mission.task_runner import Mode
@@ -152,6 +153,17 @@ def test_legs_stay_inside_bounds():
     assert min(ys) > -10.0 - 0.6 and min(w.x for _ in [0]) >= -10.6
 
 
+def test_pool_depth_comes_from_odometry_config():
+    """池深 2.4 m、樹沒改（depth 照池深改成 1.4）：只改 config/orca.yaml 的 odometry.floor，執行器和 flare 地圖
+    都用它，三支都撞到。執行器自己另外有一份 2.0 時，距離、高度都估錯，只撞到兩支。"""
+    w = FlareWorld(LAYOUT, floor=2.4)
+    h = Harness(w, read(TREE, {'depth': 1.4}),
+                odom=OdomConfig(speed_surge=SPEED, speed_sway=SPEED, deadband=0.0, tau=1.5, floor=2.4))
+    h.flare_order = 'R-B-Y'
+    h.run(max_s=900.0)
+    assert w.drops == ['red_flare', 'blue_flare', 'yellow_flare'], (w.drops, h.logs)
+
+
 # ---------- 單元 ----------
 
 def test_hit_flare_lying_ahead_does_not_block():
@@ -162,9 +174,10 @@ def test_hit_flare_lying_ahead_does_not_block():
                     offset_y=0.6, bearing=2.0, elevation=-20, width=0.01, height=0.3, heading=0, abs_bearing=2.0,
                     elev_top=-5.0, elev_bottom=-21.0, clip_top=False, clip_bottom=True)
     snap = Snapshot(now=10.0, depth=1.0, heading=0.0, frames={'front': (1, 10.0, (blue,))})
-    kind, s = Search(labels=['yellow_flare']).ahead(snap)
+    pool = dict(floor=2.0, cam_offset=0.2, pole_max=1.15)       # 平常由 TaskRunner.start() 填
+    kind, s = Search(labels=['yellow_flare'], **pool).ahead(snap)
     assert kind == 'block' and s.label == 'blue_flare'
-    assert Search(labels=['yellow_flare'], ignore=['blue_flare']).ahead(snap) is None
+    assert Search(labels=['yellow_flare'], ignore=['blue_flare'], **pool).ahead(snap) is None
 
 
 @pytest.mark.parametrize('text, expect', [

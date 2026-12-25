@@ -17,6 +17,8 @@
 # 不需要先起模擬；跟 ./run.sh、./mission.sh 可以同時跑（另一個 gz partition），只是會搶 GPU。
 set -euo pipefail
 cd "$(dirname "$0")"
+# 映像的 build 指紋（orca.build-hash label）：跟 deploy/laptop 共用映像，laptop 的 up.sh 靠它判斷要不要重 build
+source ../../docker/build-hash.sh
 export RUN=${RUN:-sweep_$(date +%Y%m%d_%H%M%S)}
 export GIT_REV=${GIT_REV:-$(git -C ../.. describe --always --dirty 2>/dev/null || true)}
 source ./seed.sh
@@ -27,7 +29,7 @@ if [[ ! -f ../../ml/rfdetr/weights/checkpoint_best_total.pth ]]; then
   ../../ml/rfdetr/fetch_weights.sh
 fi
 docker compose build simulator     # sim_sweep 用 orca-sim；Dockerfile 改過才會真的重 build
-docker compose --profile sweep build detect_eval > /dev/null
+docker compose --profile vision build object_detector     # detect_eval 用同一個映像（orca-perception），但它自己沒有 build 設定
 docker compose --profile sweep run --rm sim_sweep
 docker compose --profile sweep run --rm detect_eval python3 -u /orca/tools/sim_detect/evaluate.py "/out/$RUN"
 echo

@@ -68,7 +68,7 @@ def main():
                 print(f'偵測節點離線：{e}', flush=True)
 
     server = socket.create_server(('127.0.0.1', PORT))
-    print(f'infer_server 就緒（{DEVICE}，{'fp16' if HALF else 'fp32'}），127.0.0.1:{PORT}', flush=True)
+    print(f'infer_server 就緒（{DEVICE}，{"fp16" if HALF else "fp32"}），127.0.0.1:{PORT}', flush=True)
     while True:
         conn, _ = server.accept()
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)

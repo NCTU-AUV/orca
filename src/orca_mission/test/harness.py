@@ -3,7 +3,7 @@
 跑的是整套架構：行為樹（YAML）→ TaskRunner → Shaper → 「飛控」，影像經 Perception 換算方位。
 
 - 航向：追目標航向，上限 60°/s；深度、前進、平移都是一階延遲
-- 遙測：深度、航向、模式、解鎖狀態 4 Hz（跟實機經 mavproxy 拿到的差不多）
+- 遙測：深度、航向、模式、解鎖狀態 4 Hz。實機、模擬現在是 20 Hz（mavros 拉參數時約 5 Hz），這裡故意用比較差的情形
 - 相機：640 px 寬、fx 462（HFOV 約 69°），10 Hz、延遲 0.15 秒；太近（min_range）就偵測不到。
   前視看門（World），DrumWorld 另外有池底的 drum，前視、底部相機都看得到；FlareWorld 是撞柱用的 flare
 - 放球機構：set_hold 馬上生效，/ball_dropper/holding 跟著變；記下放球時船的位置（drop_xy）
@@ -234,6 +234,7 @@ class Harness:
         v, now = self.vehicle, self.t
         return Snapshot(now=now, connected=True, armed=v.armed, mode=v.mode, zeroed=v.zeroed,
                         depth=v.depth(now), heading=v.heading(now), adapter_alive=True,
+                        telemetry_ok=v.fresh(now),
                         cameras_ready=frozenset(self.perception.intrinsics), detections_t=now,
                         frames=self.perception.snapshot(), last_seen=dict(self.perception.last_seen),
                         dropper_holding=self.dropper_holding, flare_order=self.flare_order,

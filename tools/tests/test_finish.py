@@ -1,14 +1,21 @@
-"""鍵盤操控、水池測試收尾時說的「飛控已上鎖」要是真的。
+"""鍵盤操控、水池測試收尾時說的「飛控已上鎖」要是真的；不管怎麼中斷，DISARM 都要送出去。
 
-用工具自己的節點和 finish() 對一個假的飛控，經過真的 ROS，所以要在 mission 容器裡跑（有 pytest、pygame）；
-缺套件的環境整個檔案跳過。在 repo 根目錄（容器沒有網路，碰不到真的 fc_adapter）：
+前半用工具自己的節點和 finish()，後半跑整支程式（子行程）再送訊號。都是對一個假的飛控，經過真的 ROS，
+所以要在 mission 容器裡跑（有 pytest、pygame）；缺套件的環境整個檔案跳過，設了 ORCA_REQUIRE_ROS_TESTS=1（CI）就當成錯誤。
+在 repo 根目錄（容器沒有網路，碰不到真的 fc_adapter）：
 
     docker run --rm --init --network none -v "$PWD:/repo:ro" -w /repo/tools orca-mission python3 -m pytest -p no:cacheprovider tests
 """
+import fcntl
 import os
+import pty
+import signal
+import subprocess
 import sys
+import termios
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -19,12 +26,15 @@ try:
     import keyboard
     import rclpy
     import water_common
-    from mavros_msgs.msg import State
+    from mavros_msgs.msg import ManualControl, State
     from orca_msgs.msg import AuvControl
     from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
     from rclpy.qos import qos_profile_sensor_data
+    from std_srvs.srv import Trigger
     MISSING = ''
 except ImportError as e:
+    if os.environ.get('ORCA_REQUIRE_ROS_TESTS') == '1':
+        raise
     MISSING = str(e)
 
 # 不用 pytest.importorskip，理由見 src/orca_mission/test/test_interrupt.py
@@ -42,11 +52,14 @@ class FakeVehicle:
         self.commands = []
         self.state_t = 0.0
         self.pub = node.create_publisher(State, '/mavros/state', qos_profile_sensor_data)
-        node.create_subscription(AuvControl, '/auv_control', self.on_cmd, 10)
+        # 佇列開大：測試機忙的時候這個行程會超過 0.5 秒沒輪到，只留 10 筆的話 DISARM 那一筆會被後面的擠掉
+        node.create_subscription(AuvControl, '/auv_control', self.on_cmd, 1000)
         node.create_timer(0.02, self.on_timer)
 
     def on_cmd(self, m):
         self.commands.append((m.mode, m.arm_command))
+        if m.arm_command == AuvControl.ARM:
+            self.armed = True
         if m.arm_command == AuvControl.DISARM:
             self.armed = self.on_disarm == 'ignore'
             self.connected = self.on_disarm != 'lost'
@@ -123,3 +136,138 @@ def test_not_disarmed(finish, on_disarm, seen):
     text, seconds, _ = finish(on_disarm, seen)
     assert '飛控沒有上鎖' in text and '已上鎖' not in text
     assert 4.5 < seconds < 6.0
+
+
+# ---------- 整支程式：正常結束、被中斷 ----------
+
+CHILD_DOMAIN = 10 + os.getpid() % 40    # 加上第幾種情況；跟上面的 DOMAIN 不重疊
+POOL_TEST = f"""
+import sys
+sys.path.insert(0, {os.path.join(HERE, '..', 'pool_tests')!r})
+import water_common
+
+
+def body(t):
+    if not t.dive(0.1):
+        return False
+    t.hold(float(sys.argv[1]), '定深')
+
+
+water_common.run('test', body)
+"""
+KEYBOARD = [os.path.join(HERE, '..', 'teleop', 'keyboard.py'), '--run-name', 'test']
+INT, HUP = signal.SIGINT, signal.SIGHUP
+# 名稱 → (工具, [(離上一個訊號幾秒, 訊號)])。連按兩次的間隔：DISARM 送出去之前、剛送出去、等飛控確認的時候
+CASES = {f'{tool} {name}': (tool, signals) for tool in ('pool_test', 'keyboard') for name, signals in {
+    'Ctrl-C': [(0, INT)],
+    'Ctrl-C 兩次 5 ms': [(0, INT), (0.005, INT)],
+    'Ctrl-C 兩次 30 ms': [(0, INT), (0.03, INT)],
+    'Ctrl-C 兩次 300 ms': [(0, INT), (0.3, INT)],
+    'Ctrl-Z 再 Ctrl-C': [(0, signal.SIGTSTP), (0.03, INT)],
+    'Ctrl-反斜線': [(0, signal.SIGQUIT)],
+    'SIGTERM': [(0, signal.SIGTERM)],
+    'SIGHUP': [(0, HUP)],
+}.items()}
+CASES['pool_test 跑完'] = ('pool_test', [])
+
+
+class Child:
+    """一支工具的子行程，加上它自己的假飛控（各用一個 ROS_DOMAIN_ID，才能同時跑）。"""
+
+    def __init__(self, domain, tool, seconds, log_dir, **popen):
+        self.context = rclpy.Context()
+        rclpy.init(context=self.context, domain_id=domain)
+        self.node = rclpy.create_node('fake_vehicle', context=self.context)
+        self.vehicle = FakeVehicle(self.node, 'ok')
+        sticks = self.node.create_publisher(ManualControl, '/mavros/manual_control/send', 10)
+        self.node.create_timer(0.05, lambda: sticks.publish(ManualControl()))
+        self.node.create_service(Trigger, '/auv_adapter/zero', self.on_zero)
+        self.executor = SingleThreadedExecutor(context=self.context)
+        self.executor.add_node(self.node)
+        self.spinner = threading.Thread(target=self.executor.spin, daemon=True)
+        self.spinner.start()
+        self.tool = tool
+        args = ['-c', POOL_TEST, str(seconds)] if tool == 'pool_test' else KEYBOARD
+        self.proc = subprocess.Popen(
+            [sys.executable, '-u', *args], **popen,
+            env=dict(os.environ, ROS_DOMAIN_ID=str(domain), ROS_LOCALHOST_ONLY='1', ORCA_LOG_DIR=str(log_dir),
+                     SDL_VIDEODRIVER='dummy'))
+
+    @staticmethod
+    def on_zero(_req, res):
+        res.success = True
+        return res
+
+    def disarms(self):
+        return [a for _, a in self.vehicle.commands].count(AuvControl.DISARM)
+
+    def wait_armed(self):
+        """水池測試自己解鎖；鍵盤操控的解鎖要按鍵，這裡等它開始發指令之後直接當成解鎖了。"""
+        assert water_common.wait_until(lambda: self.vehicle.commands or self.proc.poll() is not None, 30.0)
+        if self.tool == 'keyboard':
+            self.vehicle.armed = True
+        assert water_common.wait_until(lambda: self.vehicle.armed or self.proc.poll() is not None, 10.0)
+        time.sleep(0.2)
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+        self.executor.shutdown()
+        self.spinner.join(2.0)
+        self.node.destroy_node()
+        rclpy.shutdown(context=self.context)
+
+
+def run_case(i, name, log_dir):
+    tool, signals = CASES[name]
+    c = Child(CHILD_DOMAIN + i, tool, 60 if signals else 0.5, log_dir,
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        c.proc.stdin.write(b'\n')       # 檢查清單的 Enter
+        c.proc.stdin.flush()
+        if signals:
+            c.wait_armed()
+        for delay, sig in signals:
+            time.sleep(delay)
+            c.proc.send_signal(sig)
+        text = c.proc.communicate(timeout=30)[0].decode()
+        return dict(armed=c.vehicle.armed, disarms=c.disarms(), confirmed='飛控已上鎖' in text,
+                    returncode=c.proc.returncode), text
+    finally:
+        c.close()
+
+
+@pytest.fixture(scope='module')
+def results(tmp_path_factory):
+    """每種情況要 4～5 秒，大部分在等，所以同時跑。"""
+    log_dir = tmp_path_factory.mktemp('children')
+    with ThreadPoolExecutor(9) as pool:
+        jobs = {name: pool.submit(run_case, i, name, log_dir / str(i)) for i, name in enumerate(CASES)}
+        return {name: job.exception() or job.result() for name, job in jobs.items()}
+
+
+@pytest.mark.parametrize('name', CASES)
+def test_always_disarms(results, name):
+    """怎麼結束都要：DISARM 一次、確認上鎖、結束碼 0（沒有 abort、沒有 traceback）。"""
+    if isinstance(results[name], Exception):
+        raise results[name]
+    got, text = results[name]
+    assert got == dict(armed=False, disarms=1, confirmed=True, returncode=0), text
+
+
+@pytest.mark.parametrize('tool', ['pool_test', 'keyboard'])
+def test_terminal_closed(tool, tmp_path):
+    """關掉終端機：收到 SIGHUP，而且之後寫 stdout 會丟 OSError。DISARM 還是要送出去。"""
+    master, slave = pty.openpty()
+    c = Child(CHILD_DOMAIN + len(CASES), tool, 60, tmp_path, stdin=slave, stdout=slave, stderr=slave,
+              start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    os.close(slave)
+    try:
+        os.write(master, b'\n')
+        c.wait_armed()
+        assert c.proc.poll() is None
+        os.close(master)
+        c.proc.wait(30)
+        assert not c.vehicle.armed and c.disarms() == 1
+    finally:
+        c.close()

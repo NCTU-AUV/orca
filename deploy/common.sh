@@ -2,9 +2,9 @@
 #   source ../common.sh
 #
 # 場次（session）= 一次下水的全部紀錄，從 ./up.sh 開始到 ./down.sh 結束（或 ./teleop.sh 關掉遙控時結束）。
-# deploy/laptop、deploy/jetson 用
-#（模擬還是一次任務錄一個 bag，見 docs/sim/README.md），寫成跟跑法無關，之後模擬也能直接用。
-# 用到這些函式的 compose 要有 fc_adapter、recorder、marker_log 服務，並把 ./logs/session 掛在 /sessions。
+# 場次的部分 deploy/laptop、deploy/jetson 用，它們的 compose 要有 fc_adapter、recorder、marker_log 服務，
+# 並把 ./logs/session 掛在 /sessions。模擬還是一次任務錄一個 bag（見 docs/sim/README.md），
+# deploy/sim/mission.sh 只用「容器」那一段（in_adapter、wait_for、fcu_connected、has_topic）。
 #
 #   logs/session/current             目前場次的名稱；down.sh 收尾後刪掉，還在就表示上一個場次沒收尾
 #   logs/session/<場次>/             名稱是開始時間 YYYYmmdd_HHMMSS
@@ -72,18 +72,34 @@ has_topic() { in_adapter timeout 5 ros2 topic echo --once "$1" > /dev/null; }
 need_build() {
   local image=$1 want=$2 have
   if (( ${FORCE:-0} )); then
-    echo "$image：--build，重 build"
+    echo "${image}：--build，重 build"
     return 0
   fi
   if ! have=$(docker image inspect -f '{{index .Config.Labels "orca.build-hash"}}' "$image" 2> /dev/null); then
-    echo "$image：映像不存在，build"
+    echo "${image}：映像不存在，build"
     return 0
   fi
   if [[ $have != "$want" ]]; then
-    echo "$image：build 設定檔或 src/ 的檔案清單有變（指紋 ${have:-無} → $want），重 build"
+    echo "${image}：build 設定檔或 src/ 的檔案清單有變（指紋 ${have:-無} → ${want}），重 build"
     return 0
   fi
   return 1
+}
+
+# stale_containers <服務...>：印出容器還在用舊映像的服務（同名的映像已經換成新的），有的話回傳 0。
+# 上一次 up.sh build 完、還沒重開容器就中斷（Ctrl-C、ssh 斷線、引擎驗證沒過）會這樣：映像的指紋已經是新的，
+# need_build 看不出來。沒有容器或沒有映像的不算。
+# 用 label 找，不用 docker compose ps -a：那個會把 compose run 留下的臨時容器也列進來
+stale_containers() {
+  local service have image want stale=()
+  while read -r service have image; do
+    [[ -n $service && " $* " == *" $service "* ]] || continue
+    want=$(docker image inspect -f '{{.Id}}' "$image" 2> /dev/null) || continue
+    [[ $have == "$want" ]] || stale+=("$service")
+  done < <(docker ps -aq --filter label=com.docker.compose.project=orca --filter label=com.docker.compose.oneoff=False \
+             | xargs -r docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}} {{.Config.Image}}')
+  echo "${stale[*]}"
+  (( ${#stale[@]} ))
 }
 
 # ---------- 場次 ----------
@@ -159,10 +175,11 @@ session_mark() {
   docker compose exec -T marker_log /entrypoint.sh ros2 run orca_session mark --source "$1" -- "$2"
 }
 
-# session_fc_params <場次> <檔名> [說明]：飛控參數快照存到 <場次>/info/<檔名>（要有 fc_adapter、飛控連上）
+# session_fc_params <場次> <檔名> [說明] [fc_params 的其他參數...]：飛控參數快照存到 <場次>/info/<檔名>
+#（要有 fc_adapter、飛控連上）
 session_fc_params() {
   docker compose exec -T fc_adapter /entrypoint.sh \
-    ros2 run orca_session fc_params "/sessions/$1/info/$2" --note "${3:-}"
+    ros2 run orca_session fc_params "/sessions/$1/info/$2" --note "${3:-}" "${@:4}"
 }
 
 # session_recording <場次>：recorder 在跑，而且這個場次已經有 .mcap
@@ -177,7 +194,7 @@ session_check_bags() {
   for d in "$SESSION_ROOT/$1"/bag_*/; do
     [[ -d $d ]] || continue
     if [[ ! -f $d/metadata.yaml ]]; then
-      echo "  沒有正常收尾：$d（最後一個 .mcap 可能少了結尾，Foxglove 可能打不開）" >&2
+      echo "  沒有正常收尾：${d}（最後一個 .mcap 可能少了結尾，Foxglove 可能打不開）" >&2
       bad=$((bad + 1))
     fi
   done
@@ -214,16 +231,28 @@ EOF
   if [[ -z $SESSION ]]; then
     SESSION=$(session_new)
     NEW=1
-    echo "新場次 $SESSION，紀錄在 $PWD/$SESSION_ROOT/$SESSION/"
+    echo "新場次 ${SESSION}，紀錄在 $PWD/$SESSION_ROOT/$SESSION/"
   fi
 }
 
-# session_after_ready：up.sh 在服務就緒（飛控連上）之後呼叫：拍開始時的參數快照，
+# session_after_ready：up.sh 在服務就緒（飛控連上）之後呼叫：拍開始時的參數快照，順便檢查安全機制和 adapter
+# 依賴的那幾個參數（--check：快照有存、但參數不對時結束碼是 3，每個不對的印一行）；
 # 補拍上一個場次（PREV）結束時的參數快照
 session_after_ready() {
+  local status=0
   if [[ ! -f $SESSION_ROOT/$SESSION/info/fc_params_start.parm ]]; then
-    session_fc_params "$SESSION" fc_params_start.parm \
-      || echo '開始時的飛控參數快照沒拍到，下次 ./up.sh 會再試' >&2
+    session_fc_params "$SESSION" fc_params_start.parm '' --check || status=$?
+    if (( status == 3 )); then
+      cat >&2 << EOF
+
+!!!!!!!!!! 警告：飛控的關鍵參數不對（上面列出的那幾個）!!!!!!!!!!
+失聯時自動上鎖（FS_*）、推力大小（JS_GAIN_DEFAULT）這些靠飛控參數，不對的話出事時可能不會上鎖。
+換過飛控、刷過韌體或重設過參數？下水前用 QGC 改成上面寫的值。
+
+EOF
+    elif (( status )); then
+      echo '開始時的飛控參數快照沒拍到，下次 ./up.sh 會再試' >&2
+    fi
   fi
   if [[ -n $PREV ]]; then
     if session_fc_params "$PREV" fc_params_end.parm \
@@ -345,10 +374,11 @@ session_fc_logs_new() {
 }
 
 # session_fc_logs_fetch <場次> [編號...]：把 .BIN 拉到 <場次>/fc_logs/。沒給編號就拉 session_fc_logs_new 的。
+# 沒給編號時，已經拉過、大小跟飛控上一樣的略過（重試時不用全部重拉）。
 # 飛控要上鎖。rpi：先在 RPi 上下載到 ~/workspace/fc-logs/tmp/<場次>/，複製回來、大小對得上再刪掉 RPi 上的。
-# local：fc_logs.py 直接寫進 <場次>/fc_logs/（先寫 .part，完整了才改名）
+# local：fc_logs.py 直接寫進 <場次>/fc_logs/。兩種都先寫 .part，完整了才改名：資料夾裡的 .BIN 一定是完整的
 session_fc_logs_fetch() {
-  local session=$1 dir=$SESSION_ROOT/$1/fc_logs tmp=workspace/fc-logs/tmp/$1 list nums=() total=0
+  local session=$1 dir=$SESSION_ROOT/$1/fc_logs tmp=workspace/fc-logs/tmp/$1 list nums=() got=() total=0 skipped=0
   local num size secs f bad=0
   shift
   if (( $# )); then
@@ -357,11 +387,17 @@ session_fc_logs_fetch() {
     list=$(session_fc_logs_new "$session") || return 1
     while read -r num size; do
       [[ -n $num ]] || continue
+      f=$(printf '%08d.BIN' "$num")
+      if [[ -f $dir/$f && $(stat -c %s "$dir/$f") == "$size" ]]; then
+        echo "  $f 已經拉過，略過"
+        skipped=$((skipped + 1))
+        continue
+      fi
       nums+=("$num")
       total=$((total + size))
     done <<< "$list"
     if (( ${#nums[@]} == 0 )); then
-      echo '  這個場次沒有新的 .BIN（沒有解鎖過）'
+      (( skipped )) || echo '  這個場次沒有新的 .BIN（沒有解鎖過）'
       return 0
     fi
     echo "  ${#nums[@]} 個檔（${nums[*]}），共 $((total / 1048576)) MiB，估計 $((total / 1024 / FC_LOG_RATE / 60 + 1)) 分鐘內"
@@ -372,29 +408,31 @@ session_fc_logs_fetch() {
     while read -r num size secs; do
       f=$(printf '%08d.BIN' "$num")
       if [[ -f $dir/$f && $(stat -c %s "$dir/$f") == "$size" ]]; then
+        got+=("$num")
         echo "  $f  $((size / 1024)) KiB，下載 $secs 秒 → $dir/$f"
       else
         echo "  $f 下載完但大小對不上" >&2
-        bad=$((bad + 1))
       fi
     done < <(fc_logs get "/sessions/$session/fc_logs" "${nums[@]}")
   else
     # RPi 每下載完一個檔印一行，這邊接著複製回來
     while read -r num size secs; do
       f=$(printf '%08d.BIN' "$num")
-      if scp -q "$RPI_HOST:$tmp/$f" "$dir/$f" < /dev/null && [[ $(stat -c %s "$dir/$f") == "$size" ]]; then
+      if scp -q "$RPI_HOST:$tmp/$f" "$dir/$f.part" < /dev/null && [[ $(stat -c %s "$dir/$f.part") == "$size" ]]; then
+        mv "$dir/$f.part" "$dir/$f"
+        got+=("$num")
         rpi_ssh "rm -f $tmp/$f"
         echo "  $f  $((size / 1024)) KiB，下載 $secs 秒 → $dir/$f"
       else
+        rm -f "$dir/$f.part"
         echo "  $f 複製回筆電失敗，RPi 上還留著 $tmp/$f" >&2
-        bad=$((bad + 1))
       fi
     done < <(fc_logs get "$tmp" "${nums[@]}")
     rpi_ssh "rmdir $tmp 2> /dev/null" || true
   fi
+  # 只看檔案在不在不夠：同一個檔後來變大、這次卻沒拉到時，上次拉的舊檔還在
   for num in "${nums[@]}"; do
-    f=$(printf '%08d.BIN' "$num")
-    [[ -f $dir/$f ]] || { echo "  $f 沒拉到" >&2; bad=$((bad + 1)); }
+    [[ " ${got[*]} " == *" $num "* ]] || { printf '  %08d.BIN 沒拉到\n' "$num" >&2; bad=$((bad + 1)); }
   done
   return "$bad"
 }

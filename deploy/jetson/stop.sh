@@ -10,4 +10,4 @@ if [[ $(docker inspect -f '{{.State.Running}}' "$NAME" 2> /dev/null) != true ]];
 fi
 docker stop -t 15 "$NAME" > /dev/null
 docker logs --tail 15 "$NAME"
-echo "任務已中止（完整輸出：docker logs $NAME）"
+echo "任務已中止（完整輸出：docker logs ${NAME}）"

@@ -37,15 +37,18 @@ class Context:
     start_delay 不要人確認時，檢查清單改成倒數幾秒（Jetson：拔掉網路線、放船下水的時間）；0 是不等
     kill_switch 有 kill switch（Jetson）：WaitReady 要等到磁鐵在，Arm 在 kill 中不解鎖
     log         (str) → None
+    control_publishers  () → 有幾個節點在發 /auv_control（含自己）：超過 1 個不開始、不解鎖
     memory      {名稱: 值}：節點之間傳遞執行時才知道的東西，參數寫 '@名稱' 引用（見檔頭）
     """
 
     def __init__(self, runner=None, snapshot=None, zero=None, zero_here=None, dropper=None,
-                 interactive=False, start_delay=0.0, kill_switch=False, log=print, dropper_cmd=None):
+                 interactive=False, start_delay=0.0, kill_switch=False, log=print, dropper_cmd=None,
+                 control_publishers=lambda: 1):
         self.runner, self.snapshot, self.zero, self.zero_here = runner, snapshot, zero, zero_here
         self.dropper, self.dropper_cmd = dropper, dropper_cmd
         self.interactive, self.start_delay, self.log = interactive, start_delay, log
         self.kill_switch = kill_switch
+        self.control_publishers = control_publishers
         self.memory = {}
 
 
@@ -111,6 +114,10 @@ class TaskAction(Leaf):
         self.handle = None
 
 
+# adapter 照最後收到的那一筆做：兩邊同時送，模式會在 MANUAL、ALT_HOLD 之間一直跳
+OTHER_CONTROL = '還有別的程式在送 /auv_control（遙控、測試程式沒關？）'
+
+
 class WaitReady(Leaf):
     """等到開始條件都成立。逾時用 YAML 的 timeout 設（中斷時會印出還缺什麼）。"""
     PARAMS = {'cameras': [], 'detections': False, 'disarmed': True, 'dropper': False}
@@ -122,6 +129,10 @@ class WaitReady(Leaf):
             out.append('飛控沒連線（/mavros/state）')
         if not snap.adapter_alive:
             out.append('adapter 沒在送 MANUAL_CONTROL')
+        if not snap.telemetry_ok:
+            out.append('收不到深度或航向')
+        if self.ctx.control_publishers() > 1:
+            out.append(OTHER_CONTROL)
         if p['disarmed'] and snap.armed:
             out.append('飛控是解鎖狀態，先上鎖')
         if self.ctx.kill_switch:
@@ -130,8 +141,10 @@ class WaitReady(Leaf):
             elif snap.killed:
                 out.append('kill switch：磁鐵沒放上')
         for cam in p['cameras']:
-            if cam not in snap.cameras_ready:
-                out.append(f'相機 {cam} 沒有 camera_info')
+            if cam in snap.cameras_uncalibrated:
+                out.append(f'相機 {cam} 的 camera_info 沒有內參（沒校正）')
+            elif cam not in snap.cameras_ready:
+                out.append(f'收不到相機 {cam} 的 camera_info')
         if p['detections'] and snap.now - snap.detections_t > 2.0:
             out.append('收不到 /detections（object_detector 在跑嗎？）')
         if p['dropper'] and snap.dropper_holding is not True:
@@ -217,7 +230,10 @@ class Zero(Leaf):
 
 
 class Arm(Leaf):
-    """切 DEPTH_HOLD、設好目標深度與航向，再解鎖（adapter 解鎖後才把目標送給飛控）。"""
+    """切 DEPTH_HOLD、設好目標深度與航向，再解鎖（adapter 解鎖後才把目標送給飛控）。
+
+    深度、航向不明就不解鎖：等到 mode_timeout 才失敗，因為第一次 tick 的 Snapshot 是歸零（Zero）之前拍的，
+    這時一定還沒有深度、航向。"""
     PARAMS = {'depth': 0.0, 'yaw': 0.0, 'mode_timeout': 5.0, 'arm_timeout': 5.0}
 
     def initialise(self):
@@ -231,11 +247,14 @@ class Arm(Leaf):
         if self.armed_sent is None:
             if self.ctx.kill_switch and snap.killed is not False:
                 return self.fail('kill switch：磁鐵沒放上（或收不到 /kill_switch），不解鎖')
-            if snap.mode == 'ALT_HOLD':
+            if self.ctx.control_publishers() > 1:       # WaitReady 之後還有 Confirm，那時可能等很久
+                return self.fail(f'{OTHER_CONTROL}，不解鎖')
+            if snap.mode == 'ALT_HOLD' and snap.state_ok:
                 self.ctx.runner.arm()
                 self.armed_sent = snap.now
             elif snap.now - self.t0 > p['mode_timeout']:
-                return self.fail(f'沒有切進 ALT_HOLD（目前 {snap.mode}），深度計正常嗎？')
+                return self.fail(f'沒有切進 ALT_HOLD（目前 {snap.mode}）或收不到深度、航向'
+                                 f'（{snap.depth:.2f} m、{snap.heading:+.1f}°），深度計正常嗎？')
             self.feedback_message = '切 ALT_HOLD'
             return BtStatus.RUNNING
         if snap.armed:

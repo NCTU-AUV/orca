@@ -11,8 +11,8 @@ HOST=${JETSON:-orin}
 SRC=workspace/orca/deploy/jetson/logs/session
 mkdir -p logs/session
 if [[ -n ${1:-} ]]; then
-  rsync -a --info=stats1 "$HOST:$SRC/$1" logs/session/
+  rsync -a --stats "$HOST:$SRC/$1" logs/session/
 else
-  rsync -a --info=stats1 --exclude current "$HOST:$SRC/" logs/session/
+  rsync -a --stats --exclude current "$HOST:$SRC/" logs/session/
 fi
 echo "→ $PWD/logs/session/"
