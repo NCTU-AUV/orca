@@ -50,10 +50,15 @@ root:
 
 class FakeVehicle:
     """假的飛控＋adapter：照 /auv_control 切模式、解鎖、上鎖。深度解鎖時是目標深度，上鎖後浮上來
-    （floats=False：留在水下）。"""
+    （floats=False：留在水下）。
+
+    state_period：/mavros/state 隔多久發一次。真的 mavros 收到飛控心跳才發，是 1 Hz；剛解鎖時一定是剛發過，
+    也就是狀態最舊的情形。on_disarm：收到 DISARM 時怎樣，'ok' 上鎖、'ignore' 沒有上鎖、'lost' 跟飛控斷線。"""
 
     def __init__(self):
         self.armed, self.mode, self.depth, self.floats = False, 'MANUAL', 0.0, True
+        self.connected, self.on_disarm = True, 'ok'
+        self.state_period, self.state_t = 0.0, 0.0
         self.arm_events = []
         self.matched_t = None
         self.context = rclpy.Context()
@@ -83,16 +88,22 @@ class FakeVehicle:
 
     def on_cmd(self, m):
         self.mode = 'ALT_HOLD' if m.mode == AuvControl.MODE_DEPTH_HOLD else 'MANUAL'
-        if m.arm_command != AuvControl.ARM_NO_CHANGE:
-            self.armed = m.arm_command == AuvControl.ARM
-            self.arm_events.append('ARM' if self.armed else 'DISARM')
+        if m.arm_command == AuvControl.ARM:
+            self.armed, self.state_t = True, time.monotonic()
+            self.arm_events.append('ARM')
+        elif m.arm_command == AuvControl.DISARM:
+            self.armed = self.on_disarm == 'ignore'
+            self.connected = self.on_disarm != 'lost'
+            self.arm_events.append('DISARM')
         if self.armed:
             self.depth = m.target_depth
 
     def on_timer(self):
         if not self.armed and self.floats:
             self.depth = 0.0
-        self.state_pub.publish(State(connected=True, armed=self.armed, mode=self.mode))
+        if time.monotonic() - self.state_t >= self.state_period:
+            self.state_t = time.monotonic()
+            self.state_pub.publish(State(connected=self.connected, armed=self.armed, mode=self.mode))
         self.alt_pub.publish(Float64(data=-self.depth))
         imu = Imu()
         imu.orientation.w = 1.0
@@ -273,3 +284,43 @@ def test_ctrl_c_at_checklist(vehicle, start):
     assert m.finish(10.0) == 1, m.text
     assert '中止：Ctrl-C' in m.text and 'Traceback' not in m.text, m.text
     assert vehicle.arm_events == [] and vehicle.mode == 'MANUAL'
+
+
+def interrupt_right_after_arm(vehicle, start):
+    """飛控剛解鎖、/mavros/state 還是上鎖時中斷。"""
+    vehicle.state_period = 1.0
+    m = start()
+    assert wait_until(lambda: vehicle.armed, 20.0), m.text
+    m.proc.send_signal(signal.SIGINT)
+    return m
+
+
+def test_interrupt_right_after_arm(vehicle, start):
+    m = interrupt_right_after_arm(vehicle, start)
+    assert m.finish() == 1, m.text
+    check_disarmed(vehicle, m)
+
+
+@pytest.mark.parametrize('on_disarm', ['ignore', 'lost'])
+def test_disarm_is_confirmed_by_a_new_state(vehicle, start, on_disarm):
+    """DISARM 之前的狀態（還沒更新成解鎖）、斷線時 mavros 發的 armed=false，都不能當成已上鎖。"""
+    vehicle.on_disarm = on_disarm
+    m = interrupt_right_after_arm(vehicle, start)
+    assert m.finish() == 1, m.text
+    assert vehicle.arm_events == ['ARM', 'DISARM'], m.text
+    assert '飛控沒有上鎖' in m.text and '飛控已上鎖' not in m.text, m.text
+
+
+def test_repeated_ctrl_c_with_slow_state(vehicle, start):
+    """連按 Ctrl-C 不等上鎖，但還是等到下一筆狀態（1 Hz）才說有沒有上鎖。"""
+    vehicle.state_period = 1.0
+    m = start()
+    dive(vehicle, m)
+    m.proc.send_signal(signal.SIGINT)
+    m.wait_for('中止：')
+    t0 = time.monotonic()
+    m.proc.send_signal(signal.SIGINT)
+    m.wait_for('飛控已上鎖')
+    assert time.monotonic() - t0 < 2.5
+    assert m.finish() == 1, m.text
+    check_disarmed(vehicle, m)

@@ -4,7 +4,7 @@
 - 6 自由度：以 20 Hz 持續送最後收到的那筆（MANUAL_CONTROL）。
   飛控在 MANUAL、或指令的模式是 MANUAL 時，一律送中位，推進器不出力。
 - mode：跟飛控目前的模式不同就切換，沒切成功每秒重試。
-- arm_command：收到 ARM／DISARM 且跟目前狀態不同時送一次。
+- arm_command：收到 ARM 且飛控還沒解鎖時送一次；收到 DISARM 一律送，不看目前狀態（見 on_cmd）。
 - 定深：DEPTH_HOLD、已解鎖、use_depth_target 為 true 時送目標深度（SET_POSITION_TARGET_GLOBAL_INT）。
   use_depth_target 為 true 時 heave 一律當 0。
 - 航向：DEPTH_HOLD、已解鎖、use_yaw_target 為 true 時送目標姿態（SET_ATTITUDE_TARGET），
@@ -19,7 +19,7 @@
 AUV 獨自在水裡時沒有人能按 Ctrl-C，上層被強制結束（沒走收尾）時要靠這裡。
 mavros 或 adapter 自己掛掉的話，由飛控的 FS_PILOT_INPUT（停送 MANUAL_CONTROL 3 秒就上鎖）接手。
 還沒收到任何指令前只送中位，不動模式、不解鎖。
-Ctrl-C 結束時送中位並上鎖。Ctrl-Z 也當成 Ctrl-C 處理。
+Ctrl-C、SIGTERM（bridge.sh 停它）結束時送中位並上鎖。Ctrl-Z 也當成 Ctrl-C 處理。
 
 前提：飛控 JS_GAIN_DEFAULT = 1.0（effort 1.0 才是全力），QGC 的 joystick 關閉。
 用法：由 bridge.sh 與 mavros 一起啟動（deploy/*/compose.yaml 的 bridge 服務）
@@ -27,8 +27,11 @@ Ctrl-C 結束時送中位並上鎖。Ctrl-Z 也當成 Ctrl-C 處理。
 import math
 import signal
 import time
+import traceback
 
 import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
@@ -75,16 +78,19 @@ class Adapter(Node):
         self.yaw = None             # 目前航向，ROS 慣例（ENU）：rad，逆時針為正
         self.surface = None         # 歸零時的飛控深度
         self.yaw0 = None            # 歸零時的航向（ENU, rad）
-        self.busy = {'mode': False, 'arm': False}   # 服務呼叫還沒回覆
+        self.busy = {'mode': None, 'arm': None}     # 還沒回覆的服務呼叫（最後送出的那個請求）
         self.last_mode_try = 0.0
         self.last_disarm_try = 0.0  # 看門狗上鎖的上一次嘗試
         self.sent = {}              # 'depth'／'yaw' → (上次送的目標, 時間)
+        self.closing = False        # 收尾中，不再理會 /auv_control
 
         self.pub = self.create_publisher(ManualControl, '/mavros/manual_control/send', 10)
         self.depth_pub = self.create_publisher(
             GlobalPositionTarget, '/mavros/setpoint_raw/global', 10)
         self.att_pub = self.create_publisher(AttitudeTarget, '/mavros/setpoint_raw/attitude', 10)
-        self.arming = self.create_client(CommandBool, '/mavros/cmd/arming')
+        # 不放在預設的 callback group：rclpy 取訊息時出錯的話，那個 group 會一直算在忙，收尾就收不到上鎖的回覆
+        self.arming = self.create_client(CommandBool, '/mavros/cmd/arming',
+                                         callback_group=ReentrantCallbackGroup())
         self.set_mode = self.create_client(SetMode, '/mavros/set_mode')
 
         self.create_subscription(AuvControl, '/auv_control', self.on_cmd, 10)
@@ -99,6 +105,8 @@ class Adapter(Node):
     # ---------- 訂閱與服務 ----------
 
     def on_cmd(self, msg):
+        if self.closing:
+            return
         if self.cmd is None or msg.control_source != self.cmd.control_source:
             source = '鍵盤' if msg.control_source == AuvControl.SW_MANUAL else '自主程式'
             self.get_logger().info(f'控制來源：{source}')
@@ -108,10 +116,16 @@ class Adapter(Node):
             self.stale = False
             self.get_logger().info('重新收到 /auv_control，恢復')
         # arm_command 是事件：只在收到的這一刻處理
-        if msg.arm_command in (AuvControl.ARM, AuvControl.DISARM):
-            want = msg.arm_command == AuvControl.ARM
-            if want != self.state.armed and not self.busy['arm']:
-                self.call(self.arming, CommandBool.Request(value=want), 'arm')
+        pending = self.busy['arm']
+        if msg.arm_command == AuvControl.ARM:
+            if not self.state.armed and not pending:
+                self.call(self.arming, CommandBool.Request(value=True), 'arm')
+        elif msg.arm_command == AuvControl.DISARM:
+            # 不能看 self.state 決定要不要送：mavros 收到飛控心跳才發 /mavros/state，只有 1 Hz，剛解鎖時還顯示
+            # 上鎖，而上層的 DISARM 只有一筆，漏掉就要等看門狗。已經上鎖時再送一次，飛控照樣回成功。
+            # 解鎖還沒回覆也照送，mavros 會依序執行。只有上鎖已經送出、還在等回覆時不重複送
+            if not pending or pending.value:
+                self.call(self.arming, CommandBool.Request(value=False), 'arm')
 
     def on_state(self, msg):
         self.state = msg
@@ -148,12 +162,13 @@ class Adapter(Node):
             self.get_logger().warn(f'{client.srv_name} 還沒準備好，mavros 有在跑嗎？',
                                    throttle_duration_sec=2.0)
             return
-        self.busy[what] = True
+        self.busy[what] = request
         future = client.call_async(request)
         future.add_done_callback(lambda f: self.on_done(what, request, f))
 
     def on_done(self, what, request, future):
-        self.busy[what] = False
+        if self.busy[what] is request:      # 解鎖還沒回覆就送了上鎖時，還要等上鎖的回覆
+            self.busy[what] = None
         result = future.result()
         if what == 'arm':
             ok = result is not None and result.success
@@ -274,37 +289,61 @@ class Adapter(Node):
 
     # ---------- 結束 ----------
 
-    def shutdown(self):
-        """送中位 0.5 秒後上鎖。"""
+    def shutdown(self, executor):
+        """送中位 0.5 秒後上鎖。這段時間不理會 /auv_control：上層可能還在送推力或 ARM。
+
+        最久 7.5 秒（等服務 2 秒、等回覆 5 秒，mavros 掛掉時才會用完），compose 的 stop_grace_period 要比它長。
+        """
+        self.closing = True
         self.cmd = None
+
+        def spin():
+            try:
+                executor.spin_once(timeout_sec=0.05)
+            except Exception:       # callback 出錯不能讓上鎖送不出去
+                traceback.print_exc()
+
         end = time.monotonic() + 0.5
         while time.monotonic() < end:
             self.pub.publish(ManualControl(x=0.0, y=0.0, z=500.0, r=0.0))
-            rclpy.spin_once(self, timeout_sec=0.05)
+            spin()
         if self.arming.wait_for_service(timeout_sec=2.0):
             future = self.arming.call_async(CommandBool.Request(value=False))
-            rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
-            ok = future.result() is not None and future.result().success
-            print('上鎖' + ('成功' if ok else '失敗'))
+            end = time.monotonic() + 5.0
+            while not future.done() and time.monotonic() < end:
+                spin()
+            ok = future.done() and future.result() is not None and future.result().success
+            print('上鎖' + ('成功' if ok else '失敗'), flush=True)
 
 
-def on_ctrl_z(signum, frame):
-    # Ctrl-Z 預設會把程式暫停在背景，最後一筆指令會一直生效到飛控 failsafe。改成跟 Ctrl-C 一樣
-    raise KeyboardInterrupt
+STOPPED_BY = None       # 收到的訊號（SIGINT、SIGTSTP、SIGTERM）
+
+
+def on_signal(signum, frame):
+    # Ctrl-Z 預設會把程式暫停在背景，最後一筆指令會一直生效到飛控 failsafe；SIGTERM 預設直接結束，不會上鎖。
+    # 兩者都改成跟 Ctrl-C 一樣。
+    # 只記旗標，由主迴圈在兩次 spin_once 之間檢查。不能 raise KeyboardInterrupt：handler 可能在 rclpy 取訊息的
+    # 途中執行，例外從那裡丟出來會變成 RuntimeError，收尾時收不到上鎖的回覆
+    global STOPPED_BY
+    STOPPED_BY = signum
 
 
 def main():
-    signal.signal(signal.SIGTSTP, on_ctrl_z)
+    # SIGINT 也要自己裝：在 bash 裡用 & 啟動時 SIGINT 一開始是忽略的，Python 就不會裝預設的 handler
+    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGTERM):
+        signal.signal(sig, on_signal)
     # 不讓 rclpy 處理 Ctrl-C：它預設會先關掉 ROS，結束時的上鎖就送不出去
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = Adapter()
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
     node.get_logger().info('auv_adapter 啟動，等 /auv_control')
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        print('Ctrl-C')
+        while STOPPED_BY is None:
+            executor.spin_once(timeout_sec=0.1)
+        print('SIGTERM' if STOPPED_BY == signal.SIGTERM else 'Ctrl-C', flush=True)
     finally:
-        node.shutdown()
+        node.shutdown(executor)
         rclpy.shutdown()
 
 
