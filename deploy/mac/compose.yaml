@@ -1,0 +1,55 @@
+# Mac（Apple 晶片）的模擬：疊在 ../sim/compose.yaml 上，只寫跟 Linux 不同的地方，其他服務原封不動。
+# 用 ./mission.sh、./run.sh 啟動；自己下 docker compose 指令時先 source common.sh（會設好 COMPOSE_FILE 和 IP）。
+#
+#   macOS 原生（用 Mac 的 GPU）             OrbStack 容器（跟 Ubuntu 同一份 Dockerfile）
+#   Gazebo、ArduSub、RF-DETR 推論   <──>   mavproxy、mavros、行為樹、偵測節點、相機橋接、裁判、放球、rosbag
+#
+# 相對路徑以 deploy/sim 為準（compose 用第一個檔案的資料夾），紀錄也一樣在 deploy/sim/logs/。
+# ORCA_HOST_IP、ORCA_BOX_IP 是 macOS、容器在 OrbStack 內部網段的位址，gz-transport 靠它們互通，common.sh 會查。
+
+x-gz: &gz
+  GZ_IP: ${ORCA_BOX_IP:?先 source deploy/mac/common.sh}
+  GZ_RELAY: ${ORCA_HOST_IP:?先 source deploy/mac/common.sh}
+
+services:
+  # 不跑 Gazebo、ArduSub，改成叫 macOS 開（box/simulator.py → host/supervisor.py），自己只跑 mavproxy
+  simulator:
+    gpus: !reset null
+    command: [python3, -u, /mac/simulator.py]
+    environment:
+      <<: *gz
+      ORCA_HOST_IP: ${ORCA_HOST_IP}
+      MAC_GUI: ${MAC_GUI:-0}
+    volumes: !override
+      - ../mac/box:/mac:ro
+      - ./logs/sim:/logs
+
+  sim_referee:
+    environment: *gz
+  sim_dropper:
+    environment: *gz
+  sim_cameras:
+    environment: *gz
+
+  # 節點是同一支 detector.py，推論送到 macOS 的 GPU 算，所以不需要 orca-perception 映像（PyTorch、CUDA）
+  object_detector:
+    image: orca-base
+    build: !reset null
+    gpus: !reset null
+    volumes: !override
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+      - ../mac/box:/mac:ro
+    command: [python3, -u, /mac/detector_remote.py]
+
+  # 看畫面：Foxglove 開 ws://localhost:8765（Mac 沒有 X11，rqt_image_view 這類視窗用不了）
+  foxglove:
+    image: orca-base
+    profiles: [view]
+    network_mode: host
+    ipc: host
+    init: true
+    environment:
+      ROS_LOCALHOST_ONLY: "1"
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+    command: [ros2, launch, foxglove_bridge, foxglove_bridge_launch.xml, "address:=127.0.0.1", "port:=8765"]
