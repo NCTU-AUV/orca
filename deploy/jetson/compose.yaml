@@ -50,9 +50,13 @@ services:
     <<: [*ros, *base]
     restart: unless-stopped
     privileged: true
+    environment:
+      <<: *ros-env
+      FASTRTPS_DEFAULT_PROFILES_FILE: /orca/docker/fastdds-shm.xml   # 共享記憶體加大，影像才不會掉幀（理由見該檔）
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /dev:/dev
+      - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
     command:
       - ros2
       - launch
@@ -75,9 +79,13 @@ services:
     <<: [*ros, *base]
     restart: unless-stopped
     privileged: true
+    environment:
+      <<: *ros-env
+      FASTRTPS_DEFAULT_PROFILES_FILE: /orca/docker/fastdds-shm.xml   # 同 camera
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /dev:/dev
+      - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
     # usb_cam 把 by-id 的相對符號連結解析成 /dev/../../videoN 而打不開，先用 readlink -f 換成實際路徑
     command:
       - bash
@@ -154,7 +162,8 @@ services:
     command: [ros2, run, orca_actuators, ball_dropper, --ros-args, --params-file,
               /opt/orca_ws/src/orca_actuators/config/ball_dropper.yaml]
 
-  # 全程錄影，同 deploy/laptop（說明見那邊）。不錄沒壓縮的影像
+  # 全程錄影，同 deploy/laptop（說明見那邊）。不錄沒壓縮的影像，也不錄 .../theora、.../compressedDepth：
+  # 相機節點有人訂閱才壓，錄了會多吃 CPU，compressedDepth 還會每幀印一行錯誤（它只收深度影像）
   recorder:
     <<: [*ros, *base]
     restart: unless-stopped
@@ -170,7 +179,7 @@ services:
         until s=$$(cat /sessions/current 2>/dev/null) && [ -n "$$s" ]; do
         echo '還沒有場次（logs/session/current），等 ./up.sh 建立'; sleep 5; done;
         exec ros2 bag record -a -s mcap --max-bag-duration 300
-        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image)$$'
+        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image)$$|/(theora|compressedDepth)$$'
         -o "/sessions/$$s/bag_$$(date +%Y%m%d_%H%M%S)"
 
   marker_log:

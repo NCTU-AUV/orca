@@ -9,7 +9,7 @@ macOS 原生（Metal）                         OrbStack 容器（Linux arm64，
   RF-DETR 推論（MPS）     ── TCP ───────────  object_detector、行為樹、rosbag、Foxglove
 ```
 
-Linux、Jetson 的跑法完全不受影響，這個資料夾以外的檔案都沒有為了 Mac 改過。
+Linux、Jetson 的跑法不受影響。這個資料夾以外，只有 `deploy/jetson` 的 `sync.sh`、`pull.sh` 為了能在 Mac 上跑調整過（rsync 的選項）。
 
 ## 第一次
 
@@ -43,7 +43,7 @@ SEED=7 ./referee_check.sh sauvc_final.sdf                              # 裁判�
 
 ## push 之前
 
-`./check.sh` 直接讀 [`.github/workflows/build.yml`](../../.github/workflows/build.yml)，在 `ros:humble` 容器裡跑每一步，約 20 秒。
+`./check.sh` 直接讀 [`.github/workflows/build.yml`](../../.github/workflows/build.yml)，在 `ros:humble` 容器裡同時跑每一步，約 2～3 分鐘（最久的是中斷、上鎖的測試，照真實時間等）；要有網路，每一步會自己裝套件。
 
 - 新的 ROS、Python 相依加在 `docker/` 的 Dockerfile，不要只裝在 Mac 上。`pixi.toml` 只放 Mac 原生那三樣的東西。
 - 改 `docker/perception-x86.Dockerfile`、`docker/perception-jetson.Dockerfile`、`gpus`、X11、`trtexec` 相關的東西，Mac 上測不到，要在 Ubuntu 或 Jetson 上確認。
@@ -85,7 +85,6 @@ SEED=7 ./referee_check.sh sauvc_final.sdf                              # 裁判�
 | `host/supervisor.py` | 在 macOS 上常駐：`simulator` 容器連進來就開 Gazebo、ArduSub，斷線就關 |
 | `host/infer_server.py` | 在 macOS 上常駐：RF-DETR 推論 |
 | `box/` | 掛進容器的程式：`simulator.py`（代替 `sim/start.sh`）、`detector_remote.py` |
-| `bin/docker` | 讓 `deploy/sim/mission.sh` 判斷就緒的那行在 macOS 上不會誤判，原因見檔頭 |
 | `plugins/hide_ogre_window.m` | 藏掉 `GUI=1` 時多跳出來的空白視窗，原因見檔頭 |
 | `COLCON_IGNORE` | 讓 `colcon build` 不要把 `plugins/` 當成 ROS 套件 |
 

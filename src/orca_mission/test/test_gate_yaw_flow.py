@@ -121,6 +121,27 @@ def test_align_tol_from_vars():
     locked_yaw(h)
 
 
+def test_telemetry_gap_while_aligning():
+    """遙測在對準的時候斷 1.6 秒（TaskRunner 容忍 2 秒）：不管從哪一刻開始斷，都不能把航向鎖成 NaN，
+    後面的 U-turn 是相對鎖住的航向，會永遠轉不到。"""
+    for i in range(40):
+        w = World(gate_xy=(6.0, 1.0))
+        h = Harness(w, TREE)
+        align_t = []
+        step = w.step
+
+        def gap(cmd):
+            task = h.runner.running()
+            if not align_t and task and task.name == 'AlignTo':
+                align_t.append(h.t)
+            h.telemetry = not (align_t and 0.1 * i <= h.t - align_t[0] < 0.1 * i + 1.6)
+            step(cmd)
+        w.step = gap
+        h.run()
+        assert not any('nan' in line for line in h.logs), (i, h.logs)
+        assert h.status == Status.SUCCESS, (i, h.logs)
+
+
 def test_no_gate_never_moves():
     """看不到門：AlignTo 不會自己轉頭找，find_timeout 後失敗；全程不轉、不前進、不平移。"""
     h = run(World(has_gate=False))

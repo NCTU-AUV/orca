@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """下水測試：小型任務（控制來源：自主程式）。
 
-流程：歸零（浮在水面）→ 切 DEPTH_HOLD、解鎖、下潛到 DEPTH、鎖航向 0 → 等 SETTLE_S 秒
+流程：歸零（浮在水面）→ 切 DEPTH_HOLD、解鎖、下潛到 DEPTH、鎖航向 0 → 等 SETTLE_S 秒 → 上鎖（浮上來）
+直走和轉 180° 目前在 body() 裡註解掉，不會跑。打開之後接在 SETTLE_S 後面：
       → 直走 FORWARD_S 秒 → 停 STOP_S 秒
       → 轉 180°（先轉到 +90 再到 180：直接給 180 時往哪邊轉不確定）
-      → 往回直走 FORWARD_S 秒 → 停 STOP_S 秒 → 上鎖（浮上來）
+      → 往回直走 FORWARD_S 秒 → 停 STOP_S 秒
+  打開前先依池子大小調整 SURGE、FORWARD_S。
 
 用法（容器內）：python3 /orca/tools/pool_tests/water_mission.py
-  SURGE、FORWARD_S 依池子大小調整。
 
-記錄：下潛的到達時間和誤差、兩段直走時航向和深度的最大偏離、轉 180° 花的時間和過衝。
+記錄：下潛的到達時間和誤差；有直走、轉向時還有兩段直走時航向和深度的最大偏離、轉 180° 花的時間和過衝。
 任何時候 Ctrl-C：上鎖，船浮上來。
 """
 from water_common import MAX_DEPTH, format_stats, run, step_stats, wrap

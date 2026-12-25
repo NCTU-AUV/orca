@@ -7,8 +7,8 @@
   模擬在容器的 /logs（deploy/sim/logs/fc_adapter/）。
 - 開始、結束各插一筆標記（/session/marker），開始的標記帶程式版本（deploy/laptop/pool_test.sh 傳進來）。
 - 開始前：確認 mavros、adapter 在跑、飛控上鎖，請使用者確認檢查清單，呼叫 /auv_adapter/zero 歸零。
-- 結束時（正常結束、Ctrl-C、Ctrl-Z、程式出錯都一樣）：送 MANUAL、全 0、DISARM，確認上鎖。
-  上鎖後船靠浮力浮上來。
+- 結束時（正常結束、Ctrl-C、Ctrl-Z、Ctrl-\\、關終端機、SIGTERM、程式出錯都一樣）：送 MANUAL、全 0、DISARM，確認上鎖。
+  上鎖後船靠浮力浮上來。收尾時再按 Ctrl-C 不理，收尾最多約 6 秒。
 
 單位與方向：深度以歸零時為 0，往下為正（m）；航向以歸零時為 0，順時針為正（度）。
 """
@@ -31,7 +31,7 @@ from std_srvs.srv import Trigger
 from orca_msgs.msg import AuvControl
 from orca_session.session import Marker, git_version, log_dir
 
-MAX_DEPTH = 0.50    # 池子最深 0.25 m（以浮著時為 0），目標深度不能超過
+MAX_DEPTH = 0.50    # 目標深度的軟體上限（以浮著時為 0），不是池深。池子比這淺（例如 0.25 m 的測試池）時要自己給小一點的目標
 RATE_HZ = 20
 MANUAL, DEPTH_HOLD = AuvControl.MODE_MANUAL, AuvControl.MODE_DEPTH_HOLD
 MODE_FC = {AuvControl.MODE_MANUAL: 'MANUAL', AuvControl.MODE_STABILIZE: 'STABILIZE',
@@ -296,14 +296,25 @@ def format_stats(label, stats, unit, scale=1.0, final_s=10.0):
             f'最後 {final_s:.0f} 秒平均誤差 {mean * scale:+5.1f} {unit}、波動 {p2p * scale:4.1f} {unit}')
 
 
-def on_ctrl_z(signum, frame):
-    # Ctrl-Z 預設會把程式暫停在背景，最後一筆指令會被 adapter 一直沿用。改成跟 Ctrl-C 一樣
+CLOSING = False     # 已經在收尾
+
+
+def on_signal(signum, frame):
+    """第一次：中斷測試、走收尾。收尾時再來的不理，不然 DISARM 還沒送出去、還沒確認上鎖程式就結束了。"""
+    global CLOSING
+    if CLOSING:
+        return
+    CLOSING = True
     raise KeyboardInterrupt
 
 
 def run(name, body):
     """共用的開始與收尾。body(t) 是各測試的流程。"""
-    signal.signal(signal.SIGTSTP, on_ctrl_z)
+    global CLOSING
+    # Ctrl-Z 預設會把程式暫停在背景，最後一筆指令會被 adapter 一直沿用；Ctrl-\（SIGQUIT）、關終端機（SIGHUP）、
+    # SIGTERM（pool_test.sh 在終端機關掉時送的）預設直接結束，不會上鎖。都改成跟 Ctrl-C 一樣
+    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(sig, on_signal)
     # 不讓 rclpy 處理 Ctrl-C：它預設會先關掉 ROS，結束時的 DISARM 就送不出去
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     run_name = time.strftime(f'{name}_%Y%m%d_%H%M%S')
@@ -313,7 +324,8 @@ def run(name, body):
     t = Tester(name, log_path)
     executor = SingleThreadedExecutor()
     executor.add_node(t)
-    threading.Thread(target=executor.spin, daemon=True).start()
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
     print(f'記錄到 {log_path}')
     mark = Marker(t, 'pool_test')
     mark(f'{run_name} 開始（{git_version()}）', wait=1.0)
@@ -346,6 +358,7 @@ def run(name, body):
         outcome = f'出錯：{e}'
         print(f'\n{e}')
     finally:
+        CLOSING = True
         if started:
             t.finish()
         if t.report:
@@ -356,5 +369,6 @@ def run(name, body):
         mark(f'{run_name} 結束：{outcome}')
         time.sleep(0.3)     # 讓最後幾筆指令、結束的標記送出去
         executor.shutdown()
+        spinner.join(2.0)   # spin 還在 rclpy 裡時結束程式會 abort，成功的測試結束碼也變成 134
         t.f.close()
         rclpy.shutdown()

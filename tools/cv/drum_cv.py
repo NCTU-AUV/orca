@@ -64,10 +64,14 @@ class DrumCVParams:
     max_area_frac: float = 0.45
     front_ar_min: float = 0.55
     front_ar_max: float = 2.50
-    bottom_ar_min: float = 0.55
-    bottom_ar_max: float = 1.85
+    bottom_ar_min: float = 0.60
+    bottom_ar_max: float = 1.65
     front_solidity_min: float = 0.50
-    bottom_solidity_min: float = 0.65
+    bottom_solidity_min: float = 0.70
+    # 底部模式碰到影像邊緣的桶子被切掉一塊，放寬
+    bottom_border_ar_min: float = 0.35
+    bottom_border_ar_max: float = 2.60
+    bottom_border_solidity_min: float = 0.55
 
 
 @dataclasses.dataclass
@@ -451,8 +455,12 @@ def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None
             hull_area = float(cv2.contourArea(hull))
             solidity = area / hull_area if hull_area > 0 else 0.0
             at_border = x <= 2 or y <= 2 or x + bw >= w - 2 or y + bh >= h - 2
-            ar_min, ar_max = (0.35, 2.60) if at_border else (0.60, 1.65)
-            sol_min = 0.55 if at_border else 0.70
+            if at_border:
+                ar_min, ar_max = params.bottom_border_ar_min, params.bottom_border_ar_max
+                sol_min = params.bottom_border_solidity_min
+            else:
+                ar_min, ar_max = params.bottom_ar_min, params.bottom_ar_max
+                sol_min = params.bottom_solidity_min
             if not (ar_min <= aspect <= ar_max) or solidity < sol_min:
                 continue
 

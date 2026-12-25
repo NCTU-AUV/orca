@@ -3,7 +3,7 @@
 
 - 有磁鐵 = 正常運行，沒磁鐵 = kill。接線、讀值、斷線時的行為見 docs/hardware/kill-switch-hall.md。
 - 以 50 Hz 讀 GPIO。kill 時只要飛控是解鎖的，就直接呼叫 /mavros/cmd/arming 上鎖，
-  不經 auv_adapter；沒成功每秒重試。kill 期間任務或鍵盤再解鎖，也會馬上被鎖回去。
+  不經 auv_adapter；沒成功每秒重試，6 秒沒回覆也重送。kill 期間任務或鍵盤再解鎖，也會馬上被鎖回去。
 - 磁鐵放回去不會自動解鎖：任務在飛控上鎖時就自己結束了（orca_mission），要重新啟動任務。
 - 發布 /kill_switch（std_msgs/Bool，true = kill），10 Hz，狀態改變時立刻發。
   任務啟動前（WaitReady）會檢查：收不到或是 kill 就不開始。
@@ -28,6 +28,7 @@ from std_msgs.msg import Bool
 READ_HZ = 50
 PUBLISH_S = 0.1
 RETRY_S = 1.0       # 上鎖沒成功，隔多久再送
+REPLY_S = 6.0       # 送出去多久沒回覆就當成不會來了，重送（mavros 等飛控的 ACK 最多 5 秒，之後就會回失敗）
 REOPEN_S = 2.0      # GPIO 出錯，隔多久重開
 
 
@@ -44,7 +45,7 @@ class KillSwitch(Node):
         self.killed = True          # 讀到 GPIO 之前當成 kill
         self.known = False          # 讀到過 GPIO 沒
         self.armed = False
-        self.busy = False           # 上鎖的服務呼叫還沒回覆
+        self.pending = None         # 還沒回覆的上鎖請求（future）
         self.last_disarm_try = -math.inf
         self.last_publish = -math.inf
 
@@ -117,25 +118,37 @@ class KillSwitch(Node):
 
     def on_state(self, msg):
         self.armed = msg.armed
-        self.enforce()
+        if self.known:      # 剛啟動、還沒讀過 GPIO 時 killed 只是預設值；第一次 on_timer（20 ms 內）就會讀，讀不到也算 kill
+            self.enforce()
 
     def enforce(self):
-        """kill 而且飛控解鎖著就送上鎖；沒成功每 RETRY_S 秒重送。"""
+        """kill 而且飛控解鎖著就送上鎖；沒成功每 RETRY_S 秒重送。
+
+        一次只等一個請求，免得 mavros 回得慢時愈排愈多。但不能一直等：mavros 在回覆之前當掉的話，
+        這個 future 永遠不會完成，所以超過 REPLY_S 就放棄它、重送。
+        """
         now = time.monotonic()
-        if not (self.killed and self.armed) or self.busy or now - self.last_disarm_try < RETRY_S:
+        if not (self.killed and self.armed) or now - self.last_disarm_try < RETRY_S:
             return
+        if self.pending is not None:
+            if now - self.last_disarm_try < REPLY_S:
+                return
+            self.get_logger().error(f'kill：上鎖送出 {REPLY_S:.0f} 秒沒有回覆（mavros 當掉或重開？），重送')
+            self.arming.remove_pending_request(self.pending)
+            self.pending = None
         self.last_disarm_try = now
         if not self.arming.service_is_ready():
             self.get_logger().error('kill 中但找不到 /mavros/cmd/arming，fc_adapter 有在跑嗎？',
                                     throttle_duration_sec=2.0)
             return
-        self.busy = True
         self.get_logger().warn('kill：送上鎖')
-        future = self.arming.call_async(CommandBool.Request(value=False))
-        future.add_done_callback(self.on_disarm_done)
+        self.pending = self.arming.call_async(CommandBool.Request(value=False))
+        self.pending.add_done_callback(self.on_disarm_done)
 
     def on_disarm_done(self, future):
-        self.busy = False
+        if future is not self.pending:      # 已經放棄、重送過的，回覆剛好在這時候到
+            return
+        self.pending = None
         result = future.result()
         if result is not None and result.success:
             self.get_logger().warn('kill：上鎖成功')

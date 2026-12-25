@@ -78,7 +78,7 @@ native_down() {
     kill -0 "$pid" 2>/dev/null || return 0
     sleep 0.2
   done
-  echo "supervisor（$pid）15 秒內沒有結束" >&2
+  echo "supervisor（${pid}）15 秒內沒有結束" >&2
   return 1
 }
 
@@ -87,7 +87,6 @@ sim_script() {
   local script=$ORCA_ROOT/deploy/sim/$1; shift
   export MAC_GUI=${GUI:-0} GUI=0      # 那邊的 GUI=1 是 X11，Mac 沒有
   native_up
-  ORCA_DOCKER=$(command -v docker); export ORCA_DOCKER PATH="$MAC_DIR/bin:$PATH"     # 原因見 bin/docker
   # LC_ALL=C：macOS 的 UTF-8 語系把全形標點的位元組當成字母，bash 會把「$log）」整個讀成變數名稱
   exec env LC_ALL=C bash "$script" "$@"
 }

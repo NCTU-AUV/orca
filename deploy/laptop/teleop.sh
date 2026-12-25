@@ -56,7 +56,7 @@ if mission_running; then
   echo '行為樹在跑，場次不結束、錄影繼續（收工用 ./down.sh）' >&2
   exit "$status"
 fi
-if session_end teleop.sh "遙控結束（teleop.sh，$RUN）"; then
-  echo "場次 $SESSION 結束。飛控的 .BIN：./fc_logs.sh fetch $SESSION；收工（關掉所有容器）：./down.sh"
+if session_end teleop.sh "遙控結束（teleop.sh，${RUN}）"; then
+  echo "場次 $SESSION 結束。飛控的 .BIN：./fc_logs.sh fetch ${SESSION}；收工（關掉所有容器）：./down.sh"
 fi
 exit "$status"

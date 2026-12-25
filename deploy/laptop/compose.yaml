@@ -49,10 +49,15 @@ services:
   front_camera:
     <<: [*ros, *base]
     restart: on-failure     # 程式出錯結束就重開；compose stop／down 不受影響
+    environment:
+      <<: *ros-env
+      FASTRTPS_DEFAULT_PROFILES_FILE: /orca/docker/fastdds-shm.xml   # 共享記憶體加大，影像才不會掉幀（理由見該檔）
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro
-    command: [ros2, run, orca_cam_bridge, cam_bridge, --ros-args, -p, "host:=${RPI_HOST:-10.42.0.1}"]
+      - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
+    # RPI_ADDR 是位址；RPI_HOST 是 ssh 用的名稱（../common.sh、../rpi-relay/deploy.sh），容器裡認不得
+    command: [ros2, run, orca_cam_bridge, cam_bridge, --ros-args, -p, "host:=${RPI_ADDR:-10.42.0.1}"]
 
   # RF-DETR：影像 → /detections（vision_msgs/Detection2DArray）、/detections/image（畫好框；.../compressed 是 JPEG）
   # 權重先跑 ml/rfdetr/fetch_weights.sh 下載
@@ -79,6 +84,9 @@ services:
   # 第一次用之前，RPi 的 mavproxy 要先加 udpin 14560（deploy/rpi-relay/mavproxy-udpin.sh）
   fc_adapter:
     <<: [*ros, *base]
+    # mavros 或 auv_adapter 結束就整個重開（bridge.sh）；compose stop／down 不受影響。
+    # 不用 unless-stopped：筆電重開機後會自己起來佔住 UDP 14551，跟模擬的 fc_adapter 衝突
+    restart: on-failure
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro
@@ -92,7 +100,8 @@ services:
   # 每次啟動開一個新資料夾 <場次>/bag_<時間>/，每 5 分鐘切一個 .mcap（斷電也只會壞最後一個檔），
   # 所以出錯結束後可以直接重開（restart）。跟其他服務一起由 ./up.sh 起；還沒有場次時（沒經 up.sh）會一直等。
   # 停止用 docker compose stop recorder（送 SIGINT，讓它把檔案收尾）；./down.sh 會做。
-  # 不錄：未壓縮的影像（sensor_msgs/Image，約 100 GB／小時）。
+  # 不錄：未壓縮的影像（sensor_msgs/Image，約 100 GB／小時）；.../theora、.../compressedDepth（這裡的相機沒有，
+  # Jetson 的相機節點有，錄了它才會壓，白費 CPU。兩邊的 -x 保持一樣）。
   # 錄：front_camera 轉發的原始 JPEG（/camera/camera/color/image_raw/compressed，RPi 送來的、不重新壓縮，
   # 每秒約 1.3 MB）、object_detector 畫好框的 JPEG（/detections/image/compressed，每秒約 1.1 MB），
   # 加上 mavros、/auv_control、/detections、/rosout、/session/marker 等，合計約 9 GB／小時（相機 30 fps 時量的）。
@@ -112,7 +121,7 @@ services:
         until s=$$(cat /sessions/current 2>/dev/null) && [ -n "$$s" ]; do
         echo '還沒有場次（logs/session/current），等 ./up.sh 建立'; sleep 5; done;
         exec ros2 bag record -a -s mcap --max-bag-duration 300
-        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image)$$'
+        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image)$$|/(theora|compressedDepth)$$'
         -o "/sessions/$$s/bag_$$(date +%Y%m%d_%H%M%S)"
 
   # 標記（/session/marker，std_msgs/String「來源: 內容」）附加到目前場次的 markers.csv。

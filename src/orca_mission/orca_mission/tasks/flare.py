@@ -15,20 +15,18 @@
 接近時還當成障礙物。估法：下緣在池底 → 距離 d = (池深 − 相機深度) / tan(下緣俯角)，
 高度 = (池深 − 相機深度) × (1 − tan(上緣仰角) / tan(下緣仰角))。只用兩個 tan 的比值，
 水下折射（平面視窗大致把 tan 等比例放大）大致抵銷。框碰到畫面上下緣、或下緣不在水平線以下時估不出來，不過濾。
+池深（floor）、相機深度的補償（cam_offset）、pole_max 只在 config/orca.yaml 的 odometry 設：執行器的參數
+沒給（None）時由 TaskRunner.start() 填那一份，跟 flare 地圖一致。
 """
 import dataclasses
 import math
 import statistics
 
 from ..vehicle import Command, wrap
-from .base import Status, Task, tracked
+from .base import Status, Task, _labels, is_number, tracked
 from .basic import Cruise, TurnTo
 
 FLARE_LABELS = ['red_flare', 'yellow_flare', 'blue_flare']
-
-
-def _labels(v):
-    return [v] if isinstance(v, str) else list(v)
 
 
 def pole_height(s, cam_depth, floor):
@@ -64,7 +62,8 @@ def too_tall(s, snap, floor, pole_max, cam_offset=0.0):
 class ScanFor(Task):
     """原地轉一圈找 labels：每轉 step 度停下來，等航向穩定 settle_s 秒，再看 dwell_s 秒。
 
-    只在停住的時候看：遙測約 4 Hz，轉向中的絕對方位內插誤差大；細的 flare 轉動時也容易糊掉。
+    只在停住的時候看：轉向中的絕對方位內插誤差大（遙測 20 Hz，但 mavros 拉參數時只有約 5 Hz）；
+    細的 flare 轉動時也容易糊掉。
     一次停留中某個 label 出現 ≥ min_hits 幀才算看到，記下它的絕對方位（中位數）與框高。
     同一個 label 在相鄰兩次停留都看到時，留畫面上比較靠中央的那次（方位比較準）。
     估出來的實際高度超過 pole_max 的（橘色 flare 被認成黃的）不算。
@@ -89,9 +88,10 @@ class ScanFor(Task):
         dwell_s: float = 1.0            # 每個方向看幾秒（15 fps 的偵測約 15 幀）
         min_hits: int = 3               # 一次停留至少看到幾幀才算
         turn_timeout: float = 8.0       # 一步轉這麼久還沒轉到：不等了，照樣在這裡看
-        floor: float = 2.0              # 池深 [m]（估 flare 的實際高度用）
-        pole_max: float = 1.15          # 實際高度超過這個 [m] 的不算（橘色 1.5 m、紅黃藍 0.8 m）
-        cam_offset: float = 0.2         # 相機的實際深度 = 深度讀數 + 這個 [m]（歸零時船浮在水面，相機已經在水面下；
+        # 這三個不給就用 config/orca.yaml 的 odometry（見檔頭）
+        floor: float = None             # 池深 [m]（估 flare 的實際高度用）
+        pole_max: float = None          # 實際高度超過這個 [m] 的不算（橘色 1.5 m、紅黃藍 0.8 m）
+        cam_offset: float = None        # 相機的實際深度 = 深度讀數 + 這個 [m]（歸零時船浮在水面，相機已經在水面下；
                                         # 模擬的船原點浮在 0.21 m）
 
     def on_start(self, snap):
@@ -263,9 +263,9 @@ class Search(Task):
         step: float = 45.0
         dwell_s: float = 1.0
         min_hits: int = 3
-        floor: float = 2.0
-        pole_max: float = 1.15
-        cam_offset: float = 0.2
+        floor: float = None             # 這三個同 ScanFor：不給就用 config/orca.yaml 的
+        pole_max: float = None
+        cam_offset: float = None
         see_s: float = 0.3              # 走的時候看到目標多久就停下來掃
         block_bearing: float = 20.0     # 走的時候前方這個角度內 [deg]
         block_dist: float = 1.5         # 有別的 flare 在這個距離內 [m] 就停下來
@@ -279,6 +279,20 @@ class Search(Task):
         bounds: list = dataclasses.field(default_factory=list)  # 可以走的範圍 [xmin, xmax, ymin, ymax]（arena）
         look_ahead: float = 1.0
         min_leg_s: float = 2.0          # 一段走不到這麼久就被切掉（出界）：不掃，直接下一段
+
+    @classmethod
+    def check(cls, params):
+        # 這三個是各自的池子要用 -p 改的，打錯要在岸上就發現
+        def numbers(v, n):
+            return isinstance(v, (list, tuple)) and len(v) == n and all(is_number(x) for x in v)
+        for leg in params.get('legs', []):
+            if not numbers(leg, 2):
+                raise ValueError(f'legs 的每一段要是 [yaw, seconds]，拿到 {leg!r}')
+        origin, b = params.get('origin', []), params.get('bounds', [])
+        if origin and not numbers(origin, 2):
+            raise ValueError(f'origin 要是 [x, y]（或 []），拿到 {origin!r}')
+        if b and not (numbers(b, 4) and b[0] < b[1] and b[2] < b[3]):
+            raise ValueError(f'bounds 要是 [xmin, xmax, ymin, ymax]（或 []），拿到 {b!r}')
 
     def on_start(self, snap):
         for leg in self.p.legs:
@@ -449,9 +463,9 @@ class ApproachFlare(Task):
         track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         find_timeout: float = 10.0
         target_size: float = 0.8        # 目標的實際高度 [m]
-        floor: float = 2.0
-        pole_max: float = 1.15
-        cam_offset: float = 0.2
+        floor: float = None             # 這三個同 ScanFor：不給就用 config/orca.yaml 的
+        pole_max: float = None
+        cam_offset: float = None
         avoid: list = dataclasses.field(default_factory=lambda: ['orange_flare'])
         avoid_size: float = 1.5
         avoid_bearing: float = 15.0

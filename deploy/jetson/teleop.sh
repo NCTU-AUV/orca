@@ -36,7 +36,7 @@ if [[ -z ${DISPLAY:-} ]]; then
   exit 1
 fi
 if [[ ! -f $XAUTH ]]; then
-  echo "找不到 $XAUTH（X11 轉發的授權）。Jetson 有裝 xauth 嗎（sudo apt install xauth）" >&2
+  echo "找不到 ${XAUTH}（X11 轉發的授權）。Jetson 有裝 xauth 嗎（sudo apt install xauth）" >&2
   exit 1
 fi
 if mission_running; then
@@ -75,7 +75,7 @@ if mission_running; then
   echo '行為樹在跑，場次不結束、錄影繼續（收工用 ./down.sh）' >&2
   exit "$status"
 fi
-if session_end teleop.sh "遙控結束（teleop.sh，$RUN）" < /dev/null; then
+if session_end teleop.sh "遙控結束（teleop.sh，${RUN}）" < /dev/null; then
   session_fc_logs_finish "$SESSION" < /dev/null
   echo "場次 $SESSION 結束。紀錄拉回筆電：deploy/jetson/pull.sh；收工（關掉所有容器）：./down.sh"
 fi

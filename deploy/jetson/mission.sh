@@ -51,7 +51,7 @@ mission_run() { docker compose --profile mission run --no-deps "$@"; }
 # 不擋掉的話會吃掉下面等 Enter 要讀的輸入
 CHECKLIST=$(mission_run --rm -T mission mission "$TREE" --print-checklist "${ARGS[@]}" < /dev/null)
 echo
-echo "任務 $TREE（$RUN），啟動後倒數 $DELAY 秒才歸零、解鎖、下潛。開始前確認："
+echo "任務 ${TREE}（${RUN}），啟動後倒數 $DELAY 秒才歸零、解鎖、下潛。開始前確認："
 while IFS= read -r item; do
   [[ -n $item ]] && echo "  - $item"
 done <<< "$CHECKLIST"
@@ -67,7 +67,7 @@ mission_run -d --name "$NAME" -e ORCA_GIT="$(session_git_version)" \
 cat << EOF
 
 任務已在背景啟動，$DELAY 秒後開始。現在可以拔網路線、放船下水。
-  中止：./stop.sh　　看輸出：docker logs -f $NAME　　切出這次的 rosbag：./slice.sh --match $RUN
+  中止：./stop.sh　　看輸出：docker logs -f ${NAME}　　切出這次的 rosbag：./slice.sh --match $RUN
 以下是任務的輸出（Ctrl-C 只停止顯示，不影響任務）：
 
 EOF

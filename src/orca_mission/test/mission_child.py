@@ -2,7 +2,7 @@
 
     python3 mission_child.py <動作> <觸發檔> <mission 的參數...>
 
-動作：none、error（丟 RuntimeError），或訊號名稱（SIGINT、SIGTSTP、SIGTERM，送給自己）。
+動作：none、error（丟 RuntimeError），或訊號名稱（SIGINT、SIGTSTP、SIGTERM、SIGHUP、SIGQUIT，送給自己）。
 觸發檔出現之後，下一次取 /mavros/imu/data 時做一次。
 
 rclpy 取訊息時在 C 裡呼叫訊息類別的 __init__，Python 的訊號 handler 就可能在這裡面執行。mission 自己不會

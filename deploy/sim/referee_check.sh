@@ -23,11 +23,18 @@ for world in "${worlds[@]}"; do
   export WORLD
   docker compose up -d --force-recreate simulator sim_referee sim_dropper
   printf '等模擬與裁判就緒'
+  ready=0
   for _ in $(seq 60); do
-    if docker compose logs sim_referee 2>/dev/null | grep -q '模型：'; then break; fi
+    # 不用 grep -q：它找到就結束，docker 後面的輸出寫不出去而失敗，pipefail 會把這行當成沒找到
+    if docker compose logs sim_referee 2>/dev/null | grep '模型：' > /dev/null; then ready=1; break; fi
     printf '.'; sleep 2
   done
   printf '\n'
+  if (( ! ready )); then
+    echo "${world}：裁判沒有就緒，跳過。看 docker compose logs sim_referee" >&2
+    status=1
+    continue
+  fi
   sleep 5       # 讓船在水面靜止下來
   docker compose exec -T -e CHECK_OUT="/logs/check_$(basename "${WORLD%.sdf}").json" sim_referee \
     bash -c 'source /opt/ros/humble/setup.bash && python3 /sim/tests/referee_check.py' || status=1

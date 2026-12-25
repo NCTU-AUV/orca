@@ -13,7 +13,7 @@ import os
 import pytest
 from py_trees.common import Status
 
-from harness import CX, GATE_W, W, Harness, World
+from harness import CX, GATE_W, W, Done, Harness, World
 from orca_mission.bt.loader import read
 from orca_mission.task_runner import Mode
 from orca_mission.vehicle import wrap
@@ -226,6 +226,32 @@ def test_state_lost_aborts():
     assert h.status == Status.FAILURE
     assert any('收不到飛控的深度或航向' in line for line in h.logs), h.logs
     assert not h.armed
+
+
+def test_no_telemetry_never_arms():
+    """一直收不到深度、航向：等就緒說出缺什麼、逾時，不解鎖。"""
+    h = Harness(World(), read(GATE_PASS, {'ready_timeout': 3}), telemetry=False)
+    h.run(max_s=20)
+    assert h.status == Status.FAILURE
+    assert any('收不到深度或航向' in line for line in h.logs), h.logs
+    assert h.runner.mode == Mode.IDLE and not h.armed
+
+
+def test_telemetry_lost_before_arming():
+    """就緒之後、解鎖之前遙測斷了（歸零照樣成功，adapter 記得舊的）：不解鎖。"""
+    h = Harness(World(), GATE_PASS)
+
+    class SlowZero(Done):
+        def done(self):
+            h.telemetry = False
+            return h.t > 3.0                # 等到最後一筆深度、航向過期
+    for node in h.root.iterate():
+        if type(node).__name__ == 'Zero':
+            node.ctx.zero = lambda: SlowZero((True, '歸零'))
+    h.run(max_s=30)
+    assert h.status == Status.FAILURE
+    assert any('收不到深度、航向' in line for line in h.logs), h.logs
+    assert h.task_order() == [] and not any('已解鎖' in line for line in h.logs), h.logs
 
 
 def test_override_vars():

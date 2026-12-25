@@ -63,11 +63,12 @@ class TaskRunner:
         self.arm_event = 'ARM'
 
     def finish(self):
-        """取消執行器，之後一直送 MANUAL、全 0，並送一次 DISARM。"""
-        self.cancel()
+        """取消執行器，之後一直送 MANUAL、全 0，並送一次 DISARM。
+        先排好 DISARM 再取消：取消時會寫 log，那裡出錯也一定會上鎖。"""
         if self.mode != Mode.FINISH:
             self.mode = Mode.FINISH
             self.arm_event = 'DISARM'
+        self.cancel()
 
     # ---------- 執行器（行為樹的動作節點用） ----------
 
@@ -78,6 +79,10 @@ class TaskRunner:
         self.handle += 1
         self.task = (self.handle, task)
         self.bad_since = None
+        # 池深這幾個值沒給就用 config/orca.yaml 的 odometry，跟 flare 地圖（localizer.py）用的是同一份
+        for k in ('floor', 'cam_offset', 'pole_max'):
+            if getattr(task.p, k, 0.0) is None:
+                setattr(task.p, k, getattr(self.loc.cfg, k))
         task.start(snap, self.target.stopped())
         self.log(f'--- {task.name} 開始')
         return self.handle

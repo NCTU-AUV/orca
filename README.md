@@ -53,7 +53,7 @@ deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/je
 拔線後沒辦法中止，只能靠樹的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會上鎖，船浮上來。
 
 - 投球（`drop_ball`、`drop_test`）預設不等放球機構回報：放球時在 `/ball_dropper/command` 發 `false`，發完就當成放了。有 `ball_dropper` 回報時加 `-p confirm_drop=true`，開始前會等它回報吸住、放球後確認放開。
-- 撞柱的搜尋路線、範圍（`legs_first`、`arena_origin`、`arena_bounds`）照決賽場地寫的。在自己的水池單獨跑要改，例如 `-p arena_origin=[0,0] -p arena_bounds=[-2,2,-0.5,7] -p "legs_first=[[0,5],[90,4],[-90,8]]"`（船頭朝 +y、右舷 +x，單位 m），見 [flare_hit.yaml](src/orca_mission/trees/flare_hit.yaml)。
+- 撞柱的搜尋路線、範圍（`legs_first`、`arena_origin`、`arena_bounds`）照決賽場地寫的。在自己的水池單獨跑要改，例如 `-p arena_origin=[0,0] -p arena_bounds=[-2,2,-0.5,7] -p "legs_first=[[0,5],[90,4],[-90,8]]"`（船頭朝 +y、右舷 +x，單位 m）；池深不是 2 m 時，還要改 [orca.yaml](src/orca_mission/config/orca.yaml) 的 `odometry.floor`，深度用 `-p depth=…` 調。見 [flare_hit.yaml](src/orca_mission/trees/flare_hit.yaml)。
 - 拍影片的距離是推算的，實機還沒校正，下水量過再調 `-p out_m=… -p back_m=…`。按完 kill switch 先 `./stop.sh`，再把 kill switch 恢復。
 
 ### 實機（筆電＋RPi）
@@ -165,15 +165,15 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 
 ## 開發
 
+測試在 mission 容器裡跑（容器沒有網路，碰不到真的 `fc_adapter`）。`-w` 是 package 的資料夾，最後的 `test` 是裡面的測試資料夾：
+
 ```bash
-cd src/orca_mission
-python3 -m pytest test                   # 行為樹測試：含用簡化模型跑完整過門的情境，CI 也會跑；要有 py_trees（或在 mission 容器裡跑）
-cd ../orca_bridge
-python3 -m pytest test                   # auv_adapter、bridge.sh 的上鎖：只能在 mission 容器裡跑，缺套件就跳過
+docker run --rm --init --network none -v "$PWD:/repo:ro" -v "$PWD/src:/opt/orca_ws/src:ro" \
+  -w /repo/src/orca_mission orca-mission python3 -m pytest -p no:cacheprovider test
 ```
 
-`tools/tests/`（鍵盤操控、水池測試收尾時的上鎖確認）也要在 mission 容器裡跑，指令在 [`test_finish.py`](tools/tests/test_finish.py) 開頭。
-
+- 有測試的：`src/orca_mission`（行為樹，含用簡化模型跑完整的任務）、`src/orca_bridge`（`auv_adapter`、`bridge.sh` 的上鎖）、`src/orca_safety`（kill switch）、`src/orca_session`（場次紀錄）、`src/orca_perception`（偵測的前處理）、`src/orca_cam_bridge`（RPi 轉接的影像斷線重連），以及 `tools`（鍵盤操控、水池測試收尾時的上鎖確認，測試資料夾是 `tests`）。`sim/tests/` 的見 [docs/sim/README.md](docs/sim/README.md#驗收與偵測驗證)，`deploy/` 腳本的見 [`test_scripts.sh`](deploy/tests/test_scripts.sh) 檔頭。
+- CI（[`build.yml`](.github/workflows/build.yml)）每次 push 都會跑這些，加上所有 `.py`、`.sh` 的語法。自己的電腦上缺 ROS 套件的測試會跳過，CI 上算失敗。Mac 上可以用 `deploy/mac/check.sh` 先跑一遍同樣的步驟。
 - `src/` 會掛進容器，而且 workspace 用 `--symlink-install` build，改 `.py` 之後重開該服務就生效。改了 `.msg`、`package.xml`、`setup.py` 或 Dockerfile 才要 `docker compose build`。
 - 同一台電腦上的 ROS 節點都用 `ROS_LOCALHOST_ONLY=1`。要跟別的 ROS 系統隔開（例如同時有人在跑），設不同的 `ROS_DOMAIN_ID`。
 

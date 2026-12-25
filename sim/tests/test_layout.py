@@ -6,7 +6,9 @@
 
 檢查：很多個 seed 抽出來的佈局都在規則的範圍內、道具不重疊；同一個 seed 每次產生的世界檔一模一樣；
 世界檔只改了該改的地方，而且是合法的 XML；範本本身（固定佈局）不受影響。
+另外檢查散在幾個檔案、註解寫著「要一樣」的常數（相機視角、泳池剖面、放球的 topic）真的一樣。
 """
+import ast
 import json
 import math
 import os
@@ -128,6 +130,67 @@ def test_start_at_drop():
         ref = next(e for e in world if e.tag.endswith('referee'))
         assert ref.get('after_navigation') == 'true' and ref.get('mode') == 'final'
         assert L.extract(out)['flares'] == L.extract(text)['flares']     # 道具沒動
+
+
+def test_start_in_front_of_the_drums():
+    """START=drum：藍 drum 前方 4 m；START=before_drop：綠墊中心與藍 drum 中間、墊子前方 5.5 m。
+    兩種都還沒投球：球和吸住它的接頭留著，裁判當作導航已完成。"""
+    import start_at as S
+    for text in (template_text(), L.apply(template_text(), L.sample(7, L.extract(template_text())), 7, TEMPLATE)):
+        lay = L.extract(text)
+        blue = next(d for d in lay['drums'] if d['kind'] == 'drum_blue')
+        for fn, x, y in ((S.to_drum, blue['x'], blue['y'] - 4.0), (S.to_before_drop, (31.1 + blue['x']) / 2, 22.9 - 5.5)):
+            out, start = fn(text)
+            assert math.dist((start['x'], start['y']), (x, y)) < 1e-6, (fn.__name__, start)
+            world = ET.fromstring(out.encode()).find('world')
+            pose = [float(v) for v in world.find("frame[@name='arena']/pose").text.split()]
+            assert math.dist(pose[:2], (-y, x)) < 1e-3 and abs(pose[5] + math.pi / 2) < 1e-9
+            ref = next(e for e in world if e.tag.endswith('referee'))
+            assert ref.get('after_navigation') == 'true' and ref.get('mode') == 'final'
+            assert 'model://dropper_ball' in [e.findtext('uri') for e in world.iter('include')]
+            assert 'detachable-joint' in out and '<enable>dropper_ball</enable>' in out
+            assert L.extract(out) == lay                                # 道具、flare 順序都沒動
+
+
+def read(*path):
+    with open(os.path.join(ROOT, *path)) as f:
+        return f.read()
+
+
+def constants(*path):
+    """Python 檔最外層寫死的常數（A = 1、A, B = 1, 2）。檔案不 import：要 gz、OpenCV。"""
+    out = {}
+    for node in ast.parse(read(*path)).body:
+        if isinstance(node, ast.Assign):
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                continue
+            for t in node.targets:
+                pairs = zip(t.elts, value) if isinstance(t, ast.Tuple) else [(t, value)]
+                out.update((n.id, v) for n, v in pairs if isinstance(n, ast.Name))
+    return out
+
+
+def test_repeated_constants_agree():
+    capture = constants('tools', 'sim_detect', 'capture.py')
+    # 相機視角：模型的彩色與深度相機、轉 ROS 的 bridge（算 camera_info、水下效果）、偵測驗證的相機
+    model = ET.fromstring(read('sim', 'models', 'orca_cam', 'model.sdf').encode())
+    cams = {s.get('name'): s.find('camera') for s in model.iter('sensor') if s.find('camera') is not None}
+    hfov = {name: float(c.findtext('horizontal_fov')) for name, c in cams.items()}
+    bridge = {k: float(v) for k, v in
+              re.findall(r"environ\.get\('(\w*CAMERA_HFOV)', '([\d.]+)'\)", read('sim', 'gz_camera_bridge.py'))}
+    assert hfov['front_camera'] == hfov['front_depth'] == bridge['CAMERA_HFOV'] == capture['HFOV'], (hfov, bridge)
+    assert hfov['bottom_camera'] == hfov['bottom_depth'] == bridge['BOTTOM_CAMERA_HFOV'], (hfov, bridge)
+    size = tuple(int(cams['front_camera'].findtext(f'image/{k}')) for k in ('width', 'height'))
+    assert size == (capture['WIDTH'], capture['HEIGHT'])
+    # 泳池剖面：產生模型的 gen_assets.py、擺相機的 capture.py
+    assets = constants('tools', 'sim', 'gen_assets.py')
+    for k in ('POOL_X', 'POOL_Y', 'SHELF_X', 'SHELF_DEPTH', 'SLOPE_X', 'DEEP_DEPTH'):
+        assert assets[k] == capture[k], k
+    # 放球：世界檔的 DetachableJoint、gz_dropper_bridge.py
+    topic = re.search(r'<detach_topic>([^<]+)</detach_topic>', template_text()).group(1)
+    assert topic == constants('sim', 'gz_dropper_bridge.py')['GZ_TOPIC']
 
 
 if __name__ == '__main__':

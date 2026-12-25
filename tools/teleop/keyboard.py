@@ -21,7 +21,8 @@
 - /auv_control 由主迴圈直接發（20 Hz），不用 ROS timer。畫面卡住發送就停，
   0.5 秒後 adapter 的看門狗改送中位。
 - 視窗失去焦點時所有軸歸零；焦點回來後，要先放開所有移動鍵才會再出力。
-- 結束時（關視窗、Ctrl+Q、Ctrl-C、SIGTERM、SIGHUP、Ctrl-Z）送 MANUAL、全 0、DISARM，確認上鎖。
+- 結束時（關視窗、Ctrl+Q、Ctrl-C、SIGTERM、SIGHUP、Ctrl-Z、Ctrl-\\）送 MANUAL、全 0、DISARM，確認上鎖。
+  收尾時再按 Ctrl-C 不理，收尾最多約 6 秒。
 - mavros 沒連上或 adapter 沒在跑時不發任何指令；開始發送時的模式沿用飛控目前的模式。
 
 用法：
@@ -308,8 +309,24 @@ class UI:
         self.blocked = False        # 焦點回來後，等所有移動鍵放開
 
 
+CLOSING = False     # 已經在收尾
+
+
 def on_signal(signum, frame):
+    """第一次：離開主迴圈、走收尾。收尾時再來的不理，不然還沒確認上鎖程式就結束了。"""
+    global CLOSING
+    if CLOSING:
+        return
+    CLOSING = True
     raise KeyboardInterrupt
+
+
+def echo(text):
+    """收尾用的 print。終端機關掉之後（SIGHUP）寫 stdout 會丟 OSError，不能讓收尾斷在 DISARM 之前。"""
+    try:
+        print(text, flush=True)
+    except OSError:
+        pass
 
 
 def handle_key(e, t, ui, max_depth):
@@ -400,7 +417,7 @@ def step(t, ui, max_depth):
 
 def finish(t):
     """MANUAL、全 0、DISARM，等飛控確認上鎖。"""
-    print('結束：送 MANUAL、全 0、DISARM')
+    echo('結束：送 MANUAL、全 0、DISARM')
     start = time.monotonic()
     first = True
     while time.monotonic() < start + 5.0:
@@ -408,13 +425,14 @@ def finish(t):
                                  arm_command=M.DISARM if first else M.ARM_NO_CHANGE))
         first = False
         if t.disarmed_since(start + 0.5):   # 至少送 0.5 秒，之後收到的狀態才算數
-            print('飛控已上鎖')
+            echo('飛控已上鎖')
             return
         time.sleep(1.0 / RATE_HZ)
-    print('飛控沒有上鎖！用 QGC 或 kill switch 處理')
+    echo('飛控沒有上鎖！用 QGC 或 kill switch 處理')
 
 
 def main():
+    global CLOSING
     ap = argparse.ArgumentParser(description='Orca keyboard teleop')
     ap.add_argument('--gain', type=float, default=0.3, help='initial thrust gain (0.1 ~ 1.0)')
     ap.add_argument('--max-depth', type=float, default=0.25,
@@ -427,16 +445,17 @@ def main():
     args = ap.parse_args()
     gain = round(min(max(args.gain, GAIN_MIN), GAIN_MAX), 2)
 
-    # Ctrl-Z 會把程式停在背景，最後一筆指令被沿用到看門狗介入；關終端機（SIGHUP）、docker stop（SIGTERM）
-    # 都跟 Ctrl-C 一樣走收尾
-    for sig in (signal.SIGTSTP, signal.SIGTERM, signal.SIGHUP):
+    # Ctrl-Z 會把程式停在背景，最後一筆指令被沿用到看門狗介入；關終端機（SIGHUP）、docker stop（SIGTERM）、
+    # Ctrl-\（SIGQUIT）都跟 Ctrl-C 一樣走收尾
+    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(sig, on_signal)
     # 不讓 rclpy 處理 Ctrl-C：它預設會先關掉 ROS，結束時的 DISARM 就送不出去
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     t = Teleop(args.run_name)
     executor = SingleThreadedExecutor()
     executor.add_node(t)
-    threading.Thread(target=executor.spin, daemon=True).start()
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
 
     # 只初始化畫面和字型：pygame.init() 會去開音效裝置，容器裡沒有
     pygame.display.init()
@@ -445,6 +464,8 @@ def main():
         screen = Screen()
     except pygame.error as e:
         print(f'開不了視窗：{e}\n主機先跑 xhost +SI:localuser:root，並確認容器有 DISPLAY')
+        executor.shutdown()
+        spinner.join(2.0)
         rclpy.shutdown()
         return
 
@@ -460,14 +481,16 @@ def main():
             n += 1
             clock.tick(RATE_HZ)
     except KeyboardInterrupt:
-        print('\n中斷')
+        echo('\n中斷')
     finally:
+        CLOSING = True
         pygame.display.quit()
         if ui.started:
             finish(t)
             t.marker(f'{t.run_name} 結束，共 {t.marks} 個 M 標記')
             time.sleep(0.3)     # 讓結束的標記送出去
         executor.shutdown()
+        spinner.join(2.0)       # spin 還在 rclpy 裡時結束程式會 abort，正常結束的結束碼也變成 134
         rclpy.shutdown()
 
 

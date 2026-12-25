@@ -9,7 +9,7 @@
   實機的安裝位置還沒量，之後量到再改 pose。
   Gazebo 的影像在 gz topic /orca/camera/image，由 sim/gz_camera_bridge.py 轉成 ROS。
 
-  底部相機：640x480、10 Hz、水平視角 70°（實機的底部 USB 相機規格還沒定，之後換成實測值）。
+  底部相機：640x480、10 Hz、水平視角 120°（實機底部 USB 相機的規格）。
   裝在壓克力艙底下的中線（z = −0.115 m）、船頭方向 0.1 m，朝正下方（實機位置還沒量）；影像上方 = 船頭、右方 = 右舷
   （src/orca_mission/config/orca.yaml 照這個方向）。gz topic /orca/bottom_camera/image。
 

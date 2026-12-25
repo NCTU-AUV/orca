@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fast DDS：把共享記憶體（/dev/shm）的區段從預設的 512 KiB 加大到 8 MiB。
+  一張 640x480 rgb8 是 921,600 bytes，預設的區段放不下，拆開的片段會掉；object_detector 用 best effort 訂閱，
+  少一塊就整張丟掉，所以相機照樣 15 fps、偵測卻一直掉幀（兩台相機都開時最明顯）。
+  只給發布原始影像的服務用（compose.yaml 掛進容器，環境變數 FASTRTPS_DEFAULT_PROFILES_FILE 指到這個檔）：
+  區段是發布端的，訂閱端不用設，沒設的節點照樣互通。
+  ROS_LOCALHOST_ONLY=1 的限制照樣有效（rmw_fastrtps 在這份設定之上再加）。
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>shm_8mb</transport_id>
+      <type>SHM</type>
+      <segment_size>8388608</segment_size>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="orca" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>shm_8mb</transport_id>
+      </userTransports>
+    </rtps>
+  </participant>
+</profiles>

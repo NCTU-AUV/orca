@@ -32,11 +32,11 @@ check() {
 trap 'echo; exit 0' INT TERM
 while :; do
   if check; then
-    echo "$(date +%T) 已連上 $HOST，Foxglove 開 ws://localhost:$PORT（Ctrl-C 結束）"
+    echo "$(date +%T) 已連上 ${HOST}，Foxglove 開 ws://localhost:${PORT}（Ctrl-C 結束）"
     ssh -N "${SSH_OPTS[@]}" -L "$PORT:127.0.0.1:8765" "$HOST"
     echo "$(date +%T) 與 $HOST 斷線，3 秒後重連…" >&2
   else
-    echo "$(date +%T) 連不上 $HOST，3 秒後重試…" >&2
+    echo "$(date +%T) 連不上 ${HOST}，3 秒後重試…" >&2
   fi
   sleep 3
 done

@@ -115,18 +115,25 @@ class Underwater:
         idx = np.clip(rng_m * (1 / LUT_STEP), 0, MAX_RANGE / LUT_STEP).astype(np.int32)
         t, b, wgt = self._luts()
 
-        img = rgb.astype(np.float32) * (1 / 255.0)
-        out = img * t[idx] + b[idx]
+        # 每幀都要算，所以查表用 take、運算都寫回同一個陣列（少配置記憶體，640x480 每幀省約 2 ms）。
+        # 運算的順序不要動：結果跟直接寫 img * t[idx] + b[idx]… 每個位元都一樣，以前的偵測驗證才能比較
+        out = rgb.astype(np.float32)
+        out *= 1 / 255.0
+        out *= t.take(idx, axis=0)
+        out += b.take(idx, axis=0)
 
         s = max(self.strength, 0.0)
         if self.blur * s > 0.05:
             far = cv2.GaussianBlur(out, (0, 0), self.blur * s)
-            k = wgt[idx][..., None]
-            out = out + (far - out) * k
+            far -= out
+            far *= wgt.take(idx)[..., None]
+            out += far
             out = cv2.GaussianBlur(out, (0, 0), 0.6 * min(s, 1.5))     # 鏡頭、防水殼本身的一點點糊
         if self.noise * s > 0:
-            out = out + self._noise_frame(w, h) * (self.noise * s / 255.0)
-        return np.clip(out * 255.0 + 0.5, 0, 255).astype(np.uint8)
+            out += self._noise_frame(w, h) * (self.noise * s / 255.0)
+        out *= 255.0
+        out += 0.5
+        return np.clip(out, 0, 255, out=out).astype(np.uint8)
 
 
 if __name__ == '__main__':

@@ -15,7 +15,11 @@ from py_trees.common import Status
 
 from harness import BOTTOM, FRONT, FXB, Done, DrumWorld, Harness, World
 from orca_mission.bt.loader import read
+from orca_mission.perception import Sighting
+from orca_mission.snapshot import Snapshot
 from orca_mission.task_runner import Mode
+from orca_mission.tasks.drum import ApproachTarget
+from orca_mission.vehicle import Command
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
 DROP_BALL = os.path.join(TREES, 'drop_ball.yaml')
@@ -259,6 +263,40 @@ def test_approach_ramps_surge_and_sways_hard_enough():
     swaying = [c.sway for c in cmds if c.sway]
     assert swaying and swaying[0] >= 0.1, swaying[:5]                 # 先往右
     assert all(abs(v) >= 0.1 for v in swaying), swaying               # 不會小到落在死區
+
+
+def test_approach_ramps_from_first_forward_step():
+    """drum 等了 3 秒才看到：surge 還是從 0 慢慢加，不能因為等的時間超過 surge_ramp_s 就一步跳到全速。
+    方位差太大只平移的那段也一樣。"""
+    def sighting(t, bearing):
+        return Sighting(label='blue_drum', score=0.9, camera='front', t=t, frame=1, u=0, v=0, offset_x=0, offset_y=0,
+                        bearing=bearing, elevation=0, width=0.1, height=0.1, heading=0, abs_bearing=bearing)
+
+    def surges(bearing_at):
+        """bearing_at(t) → 這時 drum 的方位，看不到時 None。回傳 [(t, surge)]。"""
+        task, out = ApproachTarget(surge=0.2, surge_ramp_s=2.0), []
+        for i in range(160):
+            t = i * 0.05
+            b = bearing_at(t)
+            snap = Snapshot(now=t, depth=0.5, heading=0.0,
+                            frames={'front': (i, t, () if b is None else (sighting(t, b),))})
+            if i == 0:
+                task.start(snap, Command())
+            out.append((t, task.tick(snap).surge))
+        return out
+
+    for bearing_at in (lambda t: None if t < 3.0 else 0.0,         # 3 秒後才看到
+                       lambda t: 20.0 if t < 3.0 else 0.0):        # 一開始偏太多，先平移 3 秒
+        got = surges(bearing_at)
+        assert all(s == 0.0 for t, s in got if t < 3.0 - 1e-6)
+        first = next(s for _, s in got if s > 0)
+        assert first < 0.02, first
+        assert next(t for t, s in got if s >= 0.2 - 1e-9) == pytest.approx(5.0, abs=0.11)
+
+    # 走到一半偏太多、停下來平移 0.5 秒：再往前時重新慢慢加
+    got = surges(lambda t: 20.0 if 2.5 <= t < 3.0 else 0.0)
+    assert max(s for t, s in got if t < 2.5 - 1e-6) == pytest.approx(0.2)
+    assert next(s for t, s in got if t >= 3.0 - 1e-6 and s > 0) < 0.02
 
 
 class MatDrumWorld(DrumWorld):

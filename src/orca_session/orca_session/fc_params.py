@@ -1,11 +1,14 @@
 """fc_params：把飛控目前的全部參數存成 .parm。要在有 mavros 的容器（fc_adapter）裡跑。
 
     ros2 run orca_session fc_params /sessions/<場次>/info/fc_params_start.parm
+    ros2 run orca_session fc_params --check /sessions/<場次>/info/fc_params_start.parm
 
 - 格式跟 firmware/ardusub/real.parm 一樣（一行「名稱 值」，照名稱排序，# 開頭是註解），可以直接 diff。
 - mavros 把飛控參數存成 /mavros/param 這個節點的 ROS 參數。這裡先呼叫 /mavros/param/pull
   強制從飛控重拉一次（拿到的是當下的值），等拉完再全部讀出來，數量對不上就算失敗。
 - 飛控存的是 float32，換成 double 會多出尾數（0.18 → 0.18000000715255737），寫檔時取 7 位有效數字。
+- --check：存完再檢查 CRITICAL 那幾個參數，不對的一行一個印在 stdout，結束碼 3（檔案照樣有存）。
+  換飛控、重刷韌體、在 QGC 重設參數都會讓它們回到預設值，而程式照樣能跑，只是出事時不會上鎖、或推力少一半。
 """
 import argparse
 import os
@@ -21,6 +24,19 @@ from rcl_interfaces.srv import GetParameters, ListParameters
 PARAM_NODE = '/mavros/param'
 CHUNK = 200     # GetParameters 一次問幾個
 FC_NAME = re.compile(r'[A-Z0-9_]+')
+
+# 程式和安全機制（docs/architecture.md）依賴的飛控參數：名稱 → (該有的值, 為什麼)。
+# 只放錯了會出事、而且哪一塊飛控都一樣的；要改值時，連同依賴它的程式一起看過
+CRITICAL = {
+    'FS_PILOT_INPUT': (2, '收不到搖桿指令就上鎖。mavros、auv_adapter 或 Jetson 當掉時靠它'),
+    'FS_PILOT_TIMEOUT': (3, '幾秒收不到搖桿指令算斷線'),
+    'FS_GCS_ENABLE': (2, '收不到地面站（mavros）的心跳就上鎖'),
+    'FS_GCS_TIMEOUT': (5, '幾秒收不到心跳算斷線'),
+    'MAV_GCS_SYSID': (255, 'mavros 的 system id。不一樣的話搖桿指令會被默默丟掉'),
+    'JS_GAIN_DEFAULT': (1, 'effort 1.0 才是全力，照秒數開的動作才走得到'),
+    'FRAME_CONFIG': (2, '8 顆推進器、六自由度的推力分配'),
+}
+MISMATCH_CODE = 3       # --check 有參數不對時的結束碼
 
 
 def call(node, client, request, timeout):
@@ -82,10 +98,23 @@ def read_params(node, timeout):
     return out
 
 
+def mismatches(params):
+    """params（{名稱: 值的字串}）跟 CRITICAL 不同的，一個一行說明；都對就是空的。"""
+    out = []
+    for name, (expected, why) in CRITICAL.items():
+        if name not in params:
+            out.append(f'{name} 飛控上沒有這個參數，應該是 {expected}：{why}')
+        elif float(params[name]) != expected:
+            out.append(f'{name} 是 {params[name]}，應該是 {expected}：{why}')
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description='把飛控的全部參數存成 .parm')
     ap.add_argument('out', help='輸出的 .parm 路徑（資料夾不存在會建立）')
     ap.add_argument('--note', default='', help='寫在檔頭註解的說明')
+    ap.add_argument('--check', action='store_true',
+                    help=f'存完檢查程式依賴的參數，有不對的就列出來，結束碼 {MISMATCH_CODE}')
     ap.add_argument('--timeout', type=float, default=60.0, help='每個服務呼叫最多等幾秒')
     args = ap.parse_args(rclpy.utilities.remove_ros_args(sys.argv)[1:])
 
@@ -109,7 +138,10 @@ def main():
             f.write(f'{name} {text}\n')
     os.replace(tmp, args.out)
     print(f'飛控參數 {len(params)} 個 → {args.out}')
-    return 0
+    wrong = mismatches(params) if args.check else []
+    for line in wrong:
+        print(f'參數不對：{line}')
+    return MISMATCH_CODE if wrong else 0
 
 
 if __name__ == '__main__':

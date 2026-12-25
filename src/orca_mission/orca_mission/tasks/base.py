@@ -29,6 +29,11 @@ class Task:
     class Params:
         pass
 
+    @classmethod
+    def check(cls, params):
+        """載入樹時檢查 YAML 給的參數（dict，不含執行時才有值的 '@名稱'），不對就丟 ValueError。
+        名稱、必填、數字、列表 loader 已經檢查過，這裡只放這個執行器自己的規則。"""
+
     def __init__(self, params=None, **kwargs):
         self.p = params if params is not None else self.Params(**kwargs)
         self.status = Status.RUNNING
@@ -95,6 +100,16 @@ def params_of(task_cls):
 
 def finite_or(v, default):
     return v if v is not None and math.isfinite(v) else default
+
+
+def is_number(v):
+    """YAML 給的值是不是可以用的數字（true/false、NaN、無限大都不算）。"""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _labels(v):
+    """label 參數可以寫一個字串或一串，一律換成列表。"""
+    return [v] if isinstance(v, str) else list(v)
 
 
 def tracked(snap, labels, camera, max_age, min_score, track_min_score, gate, ref, keep=None, skip=()):

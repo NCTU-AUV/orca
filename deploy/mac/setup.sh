@@ -90,4 +90,4 @@ echo '== 5/5 RF-DETR 權重'
 "$ROOT/ml/rfdetr/fetch_weights.sh"
 
 echo
-echo "完成。ArduSub $TAG、ardupilot_gazebo $(git -C "$AG" rev-parse --short HEAD)（${REF}）"
+echo "完成。ArduSub ${TAG}、ardupilot_gazebo $(git -C "$AG" rev-parse --short HEAD)（${REF}）"

@@ -8,8 +8,8 @@
 跟 auv_adapter 讀的一樣。adapter 不對外發布零點，所以在呼叫 /auv_adapter/zero 的同一刻
 自己記一份（zero_here()），之後算出來的深度、航向跟 target_depth、target_yaw 是同一個座標。
 
-遙測經 mavproxy 約 4 Hz：heading_at() 用航向歷史內插出「某個時間點」的航向，
-給影像換算絕對方位用；轉向中誤差會變大（見 perception.py）。
+遙測 20 Hz（2026-11-19 之前約 4 Hz；mavros 拉參數時約 5 Hz）：heading_at() 用航向歷史內插出
+「某個時間點」的航向，給影像換算絕對方位用；轉向中誤差會變大（見 perception.py）。
 """
 import math
 from collections import deque
@@ -134,6 +134,10 @@ class VehicleState:
     @property
     def zeroed(self):
         return self.surface is not None and self.yaw0 is not None
+
+    def fresh(self, now):
+        """深度、航向都還在更新。看原始資料，歸零前也能用（depth()、heading() 歸零前是 NaN）。"""
+        return now - self.depth_t <= STALE_S and now - self.yaw_t <= STALE_S
 
     def _heading(self):
         return wrap(-math.degrees(self.yaw_enu - self.yaw0))

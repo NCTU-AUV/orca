@@ -14,7 +14,7 @@ ROS 2 節點全部跑在筆電，RPi 不跑 ROS，只負責把相機和飛控「
 
 ## RPi 端（只要做一次）
 
-在筆電上執行，`rpi` 是 `~/.ssh/config` 裡 RPi 的名稱（可用 `RPI_HOST` 改）：
+在筆電上執行，`rpi` 是 `~/.ssh/config` 裡 RPi 的名稱（可用 `RPI_HOST` 改）。`RPI_HOST` 只給 ssh 用，`front_camera` 連相機的位址另外用 `RPI_ADDR` 改（預設 10.42.0.1）：
 
 ```bash
 cd deploy/rpi-relay
@@ -49,23 +49,25 @@ docker compose logs -f object_detector     # 每 5 秒印 fps 與延遲
 docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera/camera/color/image_raw   # 相機的原始影像
 ./pool_test.sh water_depth                 # 水池測試：定深，預設 0.15 → 0.20 → 0.10 m；深度可以接在後面，例如 water_depth 0.1 0.2
 ./pool_test.sh water_heading               # 水池測試：定深 0.15 m，航向 90 → 0 → −90 → 0°；角度可以接在後面，例如 water_heading 45 0
-./pool_test.sh water_mission               # 水池測試：下潛 → 直走 → 轉 180° → 走回來
+./pool_test.sh water_mission               # 水池測試：下潛到 0.30 m、鎖航向停 15 秒、上鎖（直走、轉 180° 暫時註解掉了，見下面）
 ./slice.sh --match gate_pass_20261120_101500   # 從場次的 rosbag 切出一次任務（./mission.sh 結束時會印出這行）
 ./fc_logs.sh csv                           # 把這個場次的飛控 .BIN 轉成帶 ROS 時間的 CSV（down.sh 會自動做；見「飛控的 DataFlash」）
 ./fc_logs.sh est                           # 估每顆推進器的推力、電流、轉速（down.sh 會自動做；見「飛控的 DataFlash」）
 ```
 
-- 水池測試腳本是 `tools/pool_tests/water_*.py`，要先 `./up.sh`。開頭會列檢查清單、歸零（以浮在水面時的深度與航向為 0），CSV 寫進場次資料夾。
+- 水池測試腳本是 `tools/pool_tests/water_*.py`，要先 `./up.sh`。開頭會列檢查清單、歸零（以浮在水面時的深度與航向為 0），CSV 寫進場次資料夾。目標深度的上限 0.50 m（`water_common.py` 的 `MAX_DEPTH`）只是軟體的限制，不是池深，池子比較淺時要自己給小一點的深度。
+- `water_mission.py` 的直走、轉 180°、走回來在 `body()` 裡註解掉了。要打開的話，先看 `FORWARD_S`（每段 10 秒）跟池子的長度合不合。
+- 中止水池測試：Ctrl-C；關掉終端機也會中止、上鎖。
 - 鍵盤操控時按 M 插標記。
 - 上岸檢查飛控時（不要解鎖），QGC 也要同時連得上。README 的指令加了 `--qos-durability volatile`，不加的話，印出來的可能是幾秒前的舊狀態（見「踩過的坑」）。
 
 ### 啟動與收工流程（`./up.sh`、`./mission.sh`、`./down.sh`）
 
-- `./up.sh`：沒有權重就先下載 → 映像不存在或過期才 build → 決定場次（見「紀錄」）→ 起 `front_camera`、`object_detector`、`fc_adapter`、`recorder`、`marker_log` → 等飛控連線（60 秒）、相機（60 秒）、偵測（300 秒）、開始錄影（30 秒）→ 新場次的話拍飛控參數快照、記下飛控 SD 卡上已有的 `.BIN`、插「場次開始」標記。已經在跑、映像沒換的容器不重開，mavros 的連線不會斷。不起 `mission`。
+- `./up.sh`：沒有權重就先下載 → 映像不存在或過期才 build → 決定場次（見「紀錄」）→ 起 `front_camera`、`object_detector`、`fc_adapter`、`recorder`、`marker_log` → 等飛控連線（60 秒）、相機（60 秒）、偵測（300 秒）、開始錄影（30 秒）→ 新場次的話拍飛控參數快照（順便檢查失聯上鎖、推力大小那幾個參數，不對會印警告，不擋）、記下飛控 SD 卡上已有的 `.BIN`、插「場次開始」標記。已經在跑、映像沒換的容器不重開，mavros 的連線不會斷。不起 `mission`。
 - 「過期」是指映像的 `orca.build-hash` label 跟 [`docker/build-hash.sh`](../docker/build-hash.sh) 現在算出來的不同：改了 Dockerfile、`package.xml`、`setup.py`、msg，或 `src/` 新增、刪除、改名檔案才會重 build；改 `.py`、樹的 yaml 不會（`src/` 掛進容器，重跑任務就生效）。要強制重 build 用 `./up.sh --build`。
 - 模擬的 `./run.sh`、`./mission.sh` 跟實機共用映像，build 時也會蓋上同樣的指紋，跑過模擬再回來跑實機不會白 build。
 - `./mission.sh [樹] [-p 變數=值 ...]`：先跑 `./up.sh`（沿用場次）→ 跑行為樹（列檢查清單、等 Enter）→ 樹結束、上鎖、船浮上水面 → 印出切出這次任務的指令。開始、結束都會插標記。
-- `./down.sh`：插「場次結束」標記、停 `recorder` 並確認每個 bag 都有收尾 → 各容器的終端輸出存成 `containers.log` → 拍結束時的飛控參數快照 → 拉這個場次的飛控 `.BIN`、算飛控時間對照（見「飛控的 DataFlash」）→ `docker compose down`（所有 profile）→ 記下收尾方式、刪掉 `current`。
+- `./down.sh`：場次收尾（插「場次結束」標記、停 `recorder` 並確認每個 bag 都有收尾 → 各容器的終端輸出存成 `containers.log` → 拍結束時的飛控參數快照 → 記下收尾方式、刪掉 `current`）→ 拉這個場次的飛控 `.BIN`、算飛控時間對照（見「飛控的 DataFlash」）→ `docker compose down`（所有 profile）。
 - 改了 `compose.yaml` 要套用到已經在跑的容器：`docker compose up -d <服務>`。
 
 ## 紀錄
@@ -102,7 +104,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 
 ### rosbag 錄什麼
 
-- 除了未壓縮的影像（`sensor_msgs/Image`）以外的全部 topic：mavros、`/auv_control`、`/detections`、`/mission/status`、`/session/marker`、`/rosout`（節點的 log，包括鍵盤操控的模式切換、解鎖、歸零、GAIN 變化），以及原始 MAVLink（`/uas1/mavlink_source`）。
+- 除了未壓縮的影像（`sensor_msgs/Image`）和用不到的影像格式（`.../theora`、`.../compressedDepth`）以外的全部 topic：mavros、`/auv_control`、`/detections`、`/mission/status`、`/session/marker`、`/rosout`（節點的 log，包括鍵盤操控的模式切換、解鎖、歸零、GAIN 變化），以及原始 MAVLink（`/uas1/mavlink_source`）。
 - 相機錄兩路 JPEG：RPi 送來的原始 JPEG（`/camera/camera/color/image_raw/compressed`，不重新壓縮），以及畫好框的 JPEG（`/detections/image/compressed`）。估計約 9 GB／小時：兩路 JPEG 實測每秒約 1.3 MB 和 1.1 MB（相機 30 fps 時），其他 topic 很小。相機改成 15 fps 後兩路 JPEG 約減半，估計約 5 GB／小時，還沒實測。
 - 要改錄哪些 topic 看 `compose.yaml` 的 `recorder`。
 - mavros 的遙測（姿態、IMU、深度、馬達輸出、電池）是 20 Hz（見下面的「遙測頻率」）。bag 拿來看全貌、找段落、對照影像；系統辨識的主要資料是飛控的 DataFlash（`.BIN`）。
@@ -132,6 +134,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - 只要某一段（例如一次任務）就先切出來：`./slice.sh --match <文字>` 從 `markers.csv` 找含這段文字的標記，從第一筆切到最後一筆（前後各多 2 秒），存成 `<場次>/slices/<名稱>/` 底下一個獨立的 `.mcap`。
   - 給行為樹的 run 名稱（`<樹>_<時間>`，`./mission.sh` 結束時會印出整行指令）就是整次任務。
   - 其他用法：`./slice.sh --match 'keyboard: #3' --duration 60`、`./slice.sh --start 10:15 --end 10:18:30`。不是目前場次的話，場次名稱放第一個參數。
+  - 範圍裡有超過 1 秒沒有任何訊息的區間（斷電、recorder 重開）會列出來，切片照樣產生。
   - 正在錄的 `.mcap` 最後幾秒還在緩衝區、沒寫進檔案，切到「剛剛」會被拒絕，等一下或收工後再切。確定只要到目前為止的部分就加 `--partial`。
 - 回放：先 `./down.sh`，再 `docker compose run --rm gui_tools ros2 bag play /sessions/<場次>/slices/<名稱>`（`gui_tools` 把 `logs/session/` 掛在 `/sessions`）。
 
@@ -154,7 +157,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - ArduSub 4.7.2 寫的 `RATE` 的 `TimeUS` 一律是 0。它跟 `ATT` 在同一次呼叫裡寫，`bin_time.py` 改用前一筆 `ATT` 的時間。
 - 解鎖那一刻才開檔，所以第一次解鎖的 `ARM`（ArmState 1）有時沒寫進去，用 `MSG` 的「Arming motors」。
 
-**拉回場次資料夾**（`./down.sh` 第 4 步，或 `./fc_logs.sh fetch`）：
+**拉回場次資料夾**（`./down.sh` 第 2 步，或 `./fc_logs.sh fetch`）：
 
 - 筆電 ssh 到 RPi，RPi 上的 `fc_logs.py` 經 mavproxy 的 14551 用 MAVFTP 下載，再 `scp` 回 `<場次>/fc_logs/`，大小對得上才刪掉 RPi 上的暫存檔。飛控要上鎖。
 - 哪些是這個場次的：`up.sh` 開場次時記下 SD 卡上已有的檔（`info/fc_logs_start.txt`），收工時拉「開始時沒有的，或開始時就有但變大了」的檔。
@@ -206,5 +209,5 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 
 ## 風險
 
-- 控制要經過這條 USB 網卡和筆電，斷線時只能靠 ArduSub 的 failsafe（`FS_PILOT_TIMEOUT`、GCS failsafe），這些還沒設好。
+- 控制要經過這條 USB 網卡和筆電，斷線時只能靠 ArduSub 的 failsafe。飛控參數（[`cuav-v5.parm`](../firmware/ardusub/archive/cuav-v5.parm)、[`real.parm`](../firmware/ardusub/real.parm) 都一樣）：3 秒沒有搖桿指令就上鎖（`FS_PILOT_INPUT 2`、`FS_PILOT_TIMEOUT 3`），5 秒沒有地面站心跳就上鎖（`FS_GCS_ENABLE 2`、`FS_GCS_TIMEOUT 5`）。但中間的 mavproxy 自己會送心跳，後者在這個跑法不會動作，實際上只有前者（見 [architecture.md 的「分層」](architecture.md#分層)）。沒有在實機上斷線測過的紀錄。
 - RPi 上原本的 mavros 容器停用後，`water_*.py` 改在筆電的 fc_adapter 容器裡跑。

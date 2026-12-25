@@ -1,4 +1,8 @@
-# 每次 push、PR：在 ROS 2 Humble 裡 colcon build，檢查 tools、sim 的 Python 語法，跑隨機佈局與行為樹的測試
+# 每次 push、PR：在 ROS 2 Humble 裡 colcon build，檢查所有 .py、.sh 的語法，跑 src/、sim/、tools/ 的測試。
+# 要模擬器的檢查（deploy/sim/referee_check.sh 等）不在這裡。
+#
+# deploy/mac/check.sh 直接讀這個檔，每個 run 步驟各用一個全新的 ros:humble 容器同時跑，所以每一步都要能單獨跑
+#（不靠前一步裝的套件、build 的結果），也不要用 matrix、env、working-directory（它看不懂）。
 name: build
 
 on:
@@ -16,16 +20,56 @@ jobs:
         run: |
           source /opt/ros/humble/setup.bash
           colcon build --event-handlers console_direct+
-      - name: python syntax
-        run: python3 -m py_compile tools/pool_tests/*.py tools/teleop/*.py tools/hw_tests/*.py deploy/rpi-relay/cam_relay.py sim/*.py sim/tests/*.py tools/sim/*.py tools/sim_detect/*.py
+      # colcon build 遇到 .py 的語法錯誤照樣成功，節點啟動時才會發現。build、install、log 是上一步產生的
+      - name: python, shell syntax
+        run: |
+          find . -name '*.py' -not -path './build/*' -not -path './install/*' -not -path './log/*' -print0 | xargs -0 python3 -m py_compile
+          find . -name '*.sh' -not -path './build/*' -not -path './install/*' -not -path './log/*' -print0 | xargs -0 -n1 bash -n
+      # deploy/ 的腳本：docker、ssh 換成假的，看它們做了什麼。rsync 是 sync.sh 的測試要的，沒裝它會跳過
+      - name: deploy script tests
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends rsync
+          deploy/tests/test_scripts.sh
       # 隨機佈局（tools/sim/layout.py）：照規則抽、同一個 seed 結果一樣、只改該改的地方
       - name: random layout tests
         run: python3 sim/tests/test_layout.py
-      # 行為樹：執行器、TaskRunner、YAML 載入、過門流程（平面模型），以及 trees/*.md 跟 YAML 一致
-      - name: orca_mission tests
+      # 模擬裁判（sim/referee.py）的計分規則，Gazebo 的訊息用假的
+      - name: referee tests
         shell: bash
         run: |
-          apt-get update && apt-get install -y --no-install-recommends \
-            ros-humble-py-trees python3-pytest python3-yaml
           source /opt/ros/humble/setup.bash
-          cd src/orca_mission && python3 -m pytest -q test
+          python3 sim/tests/test_referee.py
+      # orca_mission_v2.json 是產生出來的，直接改它的話下次產生就不見了
+      - name: foxglove layout is up to date
+        run: |
+          cp tools/foxglove/orca_mission_v2.json /tmp/committed.json
+          python3 tools/foxglove/make_layout.py
+          diff /tmp/committed.json tools/foxglove/orca_mission_v2.json || { echo '跟 make_layout.py 產生的不一樣：改 make_layout.py（或 *.ts），重新產生再 commit'; exit 1; }
+
+  # 以下三個 job 都是 .github/ros-tests.sh（裝套件、build、跑 pytest）；分開是為了同時跑，比較快
+  # 行為樹：執行器、TaskRunner、YAML 載入、各任務的流程（平面模型）、trees/*.md 跟 YAML 一致、任務中斷時一定上鎖
+  mission-tests:
+    runs-on: ubuntu-latest
+    container: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+      - name: orca_mission tests
+        run: .github/ros-tests.sh src/orca_mission/test
+  # auv_adapter 與 bridge.sh 的上鎖、kill switch、場次紀錄
+  vehicle-tests:
+    runs-on: ubuntu-latest
+    container: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+      - name: orca_bridge, orca_safety, orca_session tests
+        run: .github/ros-tests.sh src/orca_bridge/test src/orca_safety/test src/orca_session/test
+  # 鍵盤操控、水池測試收尾的上鎖確認；偵測的前處理；RPi 轉接的影像斷線重連
+  tools-tests:
+    runs-on: ubuntu-latest
+    container: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools, orca_perception, orca_cam_bridge tests
+        run: .github/ros-tests.sh tools/tests src/orca_perception/test src/orca_cam_bridge/test

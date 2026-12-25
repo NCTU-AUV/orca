@@ -134,6 +134,8 @@ class Server:
         while True:
             conn, addr = srv.accept()
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # 送出緩衝區預設會長到幾 MB，網路卡住時會排進好幾秒的舊影像；限制成一兩幀
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
             # 對方斷電、拔線時，sendall 不會馬上出錯；keepalive 讓連線在約 10 秒內被判定死亡
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 3)

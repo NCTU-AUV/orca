@@ -39,10 +39,18 @@ class Detections:
 
 
 def preprocess(rgb, height, width):
-    """uint8 RGB（H×W×3）→ 1×3×height×width 的 float32。"""
-    x = cv2.resize(rgb.astype(np.float32) * (1.0 / 255.0), (width, height), interpolation=cv2.INTER_LINEAR)
-    x = (x - MEAN) / STD
-    return np.ascontiguousarray(x.transpose(2, 0, 1)[None])
+    """uint8 RGB（H×W×3）→ 1×3×height×width 的 float32。
+
+    先拆成單一通道再正規化，算式是 (x / 255 - MEAN) / STD 展開後的 x * 比例 - 位移。
+    對 H×W×3 的陣列直接用廣播算，結果一樣，但慢約 3 倍。
+    """
+    x = cv2.resize(rgb.astype(np.float32), (width, height), interpolation=cv2.INTER_LINEAR)
+    out = np.empty((1, 3, height, width), np.float32)
+    for c in range(3):
+        cv2.extractChannel(x, c, out[0, c])
+        out[0, c] *= 1.0 / (255.0 * STD[c])
+        out[0, c] -= MEAN[c] / STD[c]
+    return out
 
 
 def decode(boxes, logits, width, height, threshold, num_classes):

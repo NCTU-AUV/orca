@@ -15,6 +15,8 @@
   Humble 的 recorder 沒有「現在就切檔」的服務，所以要切的範圍超出已寫進檔案的資料時不產生切片
   （免得留下一份不完整、看起來又像完整的檔），等一下或 down.sh 之後再切，或加 --partial。
   被強制結束（沒收尾）的檔通常還讀得到，只是比較慢。
+- 範圍裡超過 1 秒沒有任何訊息的區間（斷電、recorder 重開）會一段一段列出來。資料已經補不回來，所以還是產生切片。
+- 先寫在 slices/.tmp-*/，寫完才改名，中斷不會留下看起來像完整的切片。被強制結束時留下的 .tmp-* 可以直接刪。
 """
 import argparse
 import csv
@@ -22,11 +24,14 @@ import datetime
 import glob
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 import rosbag2_py
 
 NS = 1_000_000_000
+GAP_NS = 1 * NS     # 超過這麼久沒有任何訊息就提醒。mavros 的遙測是 20 Hz，正常錄的時候不會有
 
 
 def markers(session):
@@ -130,6 +135,56 @@ def scan(files):
     return readable, broken
 
 
+def clock(t):
+    """ns → HH:MM:SS。"""
+    return datetime.datetime.fromtimestamp(t / NS).strftime('%H:%M:%S')
+
+
+def write_slice(readable, start_ns, end_ns, out):
+    """把範圍內的訊息寫成 out。回傳 (topic 數, 訊息數, [沒有任何訊息的區間 (開始, 結束)])；沒有訊息就不產生 out。"""
+    slices, name = os.path.split(out)
+    writer = tmp = None
+    created = set()
+    count = 0
+    gaps = []
+    last = start_ns
+    try:
+        for path, reader, f_start, f_end in readable:
+            if f_end < start_ns or f_start > end_ns:
+                continue
+            topics = {t.name: t for t in reader.get_all_topics_and_types()}
+            while reader.has_next():
+                topic, data, t = reader.read_next()
+                if t < start_ns or t > end_ns:
+                    continue
+                if writer is None:
+                    os.makedirs(slices, exist_ok=True)
+                    tmp = tempfile.mkdtemp(prefix='.tmp-', dir=slices)
+                    writer = rosbag2_py.SequentialWriter()
+                    # 資料夾的名稱要跟最後的一樣：metadata.yaml 裡記的檔名是 <名稱>_0.mcap
+                    writer.open(rosbag2_py.StorageOptions(uri=os.path.join(tmp, name), storage_id='mcap'),
+                                rosbag2_py.ConverterOptions(input_serialization_format='cdr',
+                                                            output_serialization_format='cdr'))
+                if topic not in created:
+                    writer.create_topic(topics[topic])
+                    created.add(topic)
+                writer.write(topic, data, t)
+                count += 1
+                if t - last > GAP_NS:
+                    gaps.append((last, t))
+                last = max(last, t)
+        if writer is not None:
+            writer = None       # 關檔，寫 metadata.yaml
+            os.rename(os.path.join(tmp, name), out)
+        if end_ns - last > GAP_NS:
+            gaps.append((last, end_ns))
+    finally:
+        writer = None           # 中斷時也要先關檔才能刪
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return len(created), count, gaps
+
+
 def main():
     ap = argparse.ArgumentParser(description='從場次的 rosbag 切出一段')
     ap.add_argument('session', help='場次資料夾，例如 /sessions/20261120_093000')
@@ -155,7 +210,9 @@ def main():
         print(f'{out} 已經存在，換個 --name 或先刪掉', file=sys.stderr)
         return 2
 
-    files = sorted(glob.glob(os.path.join(args.session, 'bag_*', '*.mcap')))
+    # 照錄的順序。同一個資料夾的檔名只差最後的編號，先比長度，_10 才會排在 _9 後面
+    files = sorted(glob.glob(os.path.join(args.session, 'bag_*', '*.mcap')),
+                   key=lambda p: (os.path.dirname(p), len(p), p))
     if not files:
         print(f'{args.session} 底下沒有 bag_*/*.mcap', file=sys.stderr)
         return 2
@@ -174,41 +231,17 @@ def main():
     if (not os.path.exists(os.path.join(last_dir, 'metadata.yaml')) and covered < end_ns
             and not args.partial):
         print(f'最新的 bag（{os.path.basename(last_dir)}）還在錄或沒正常收尾，寫進檔案的資料只到 '
-              f'{datetime.datetime.fromtimestamp(covered / NS).strftime("%H:%M:%S")}。'
+              f'{clock(covered)}。'
               '等一下或 ./down.sh 之後再切；確定只要到目前為止的部分就加 --partial', file=sys.stderr)
         return 1
 
-    writer = None
-    created = set()
-    count = 0
-    for path, reader, f_start, f_end in readable:
-        if f_end < start_ns or f_start > end_ns:
-            continue
-        topics = {t.name: t for t in reader.get_all_topics_and_types()}
-        while reader.has_next():
-            topic, data, t = reader.read_next()
-            if t < start_ns or t > end_ns:
-                continue
-            if writer is None:
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                writer = rosbag2_py.SequentialWriter()
-                writer.open(rosbag2_py.StorageOptions(uri=out, storage_id='mcap'),
-                            rosbag2_py.ConverterOptions(input_serialization_format='cdr',
-                                                        output_serialization_format='cdr'))
-            if topic not in created:
-                writer.create_topic(topics[topic])
-                created.add(topic)
-            writer.write(topic, data, t)
-            count += 1
-
-    if writer is None:
+    topics, count, gaps = write_slice(readable, start_ns, end_ns, out)
+    if not count:
         print('這段時間沒有任何訊息', file=sys.stderr)
         return 1
-    del writer      # 關檔，寫 metadata.yaml
-    fmt = '%H:%M:%S'
-    print(f'{datetime.datetime.fromtimestamp(start_ns / NS).strftime(fmt)} ～ '
-          f'{datetime.datetime.fromtimestamp(end_ns / NS).strftime(fmt)}，'
-          f'{len(created)} 個 topic、{count} 筆訊息 → {out}/')
+    print(f'{clock(start_ns)} ～ {clock(end_ns)}，{topics} 個 topic、{count} 筆訊息 → {out}/')
+    for a, b in gaps:
+        print(f'注意：{clock(a)} ～ {clock(b)} 沒有任何訊息（斷電、recorder 重開，或當時沒有節點在發）', file=sys.stderr)
     return 0
 
 

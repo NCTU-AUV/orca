@@ -34,7 +34,9 @@ if [ ! -x .venv/bin/python ]; then
 fi
 systemctl --user daemon-reload
 systemctl --user disable realsense-web.service 2>/dev/null || true
-systemctl --user enable --now cam-relay.service
+systemctl --user enable cam-relay.service
+# 要 restart：已經在跑的話 start（enable --now）什麼都不做，還是跑舊的 cam_relay.py
+systemctl --user restart cam-relay.service
 sleep 4
 systemctl --user --no-pager status cam-relay.service | head -15
 EOF

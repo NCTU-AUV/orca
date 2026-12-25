@@ -4,7 +4,7 @@
 #
 #   ./fc_logs.sh list                          列出飛控上的 .BIN（編號 大小）
 #   ./fc_logs.sh fetch [場次] [編號...]          拉到 <場次>/fc_logs/，接著重算時間對照。沒給編號就拉
-#                                              這個場次新增或變大的檔（down.sh 第 4 步做的事）
+#                                              這個場次新增或變大的檔（down.sh 第 2 步做的事），拉過的略過
 #   ./fc_logs.sh time [場次]                    從 bag 重算飛控開機時間 → ROS 時間的對照（info/fc_time.csv）
 #   ./fc_logs.sh csv [場次] [bin_time.py 的參數]  把 fc_logs/*.BIN 轉成 fc_logs/<編號>/<類型>.csv（加上 ros_time）
 #                                              例如 --types ATT,RCOU、--types all、--bin 00000014.BIN

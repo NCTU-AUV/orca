@@ -216,13 +216,14 @@ def main():
         if segs:
             if args.segment:
                 seg = next((s for s in segs if int(s['segment']) == args.segment), None)
+                counts = []
             else:
                 seg, counts = pick_segment(segs, att_us)
-                if seg is None:
-                    print(f'{os.path.basename(path)}：對不到 fc_time.csv 的哪一段（每段的 ATT 筆數 {counts}），'
-                          '用 --segment 指定', file=sys.stderr)
-                    fail += 1
-                    continue
+            if seg is None:
+                print(f'{os.path.basename(path)}：對不到 fc_time.csv 的哪一段（每段的 ATT 筆數 {counts}），'
+                      '用 --segment 指定', file=sys.stderr)
+                fail += 1
+                continue
             if args.all:
                 seg = dict(seg, boot_start_s=float('-inf'), boot_end_s=float('inf'))
         out_dir = os.path.join(logdir, name)

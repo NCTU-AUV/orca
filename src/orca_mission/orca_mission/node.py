@@ -21,9 +21,10 @@
 - kill switch（環境變數 ORCA_KILL_SWITCH=1，deploy/jetson 有設）：開始前要收到 /kill_switch 而且磁鐵在
   （WaitReady），kill 中不解鎖（Arm）。流程中 kill 由 orca_safety 的 kill_switch 直接讓飛控上鎖，
   這裡跟一般的「流程中被上鎖」一樣收尾。
-- 收尾一定要做：樹結束（成功或失敗）、飛控在流程中上鎖、程式出錯、Ctrl-C、Ctrl-Z、SIGTERM
-  → MANUAL、全 0、DISARM，等飛控上鎖。adapter 的看門狗在 0.5 秒沒收到指令時只會送中位，
-  不切模式、不上鎖，船會停在水裡維持深度。
+- 收尾一定要做：樹結束（成功或失敗）、飛控在流程中上鎖、程式出錯、Ctrl-C、Ctrl-Z、Ctrl-\\、SIGHUP、
+  SIGTERM → MANUAL、全 0、DISARM，等飛控上鎖。adapter 的看門狗在 0.5 秒沒收到指令時只送中位，
+  船停在水裡維持深度，5 秒還沒恢復而且解鎖著才上鎖；5 秒太晚，所以這裡還是要自己上鎖。
+- 終端機（stdout）可能比 mission 早消失，CSV 的磁碟可能滿：寫不出去都不能讓任務或收尾中斷（say、log_row）。
 - 訊號的 handler 只記旗標，由迴圈在兩次 spin_once 之間檢查（見 on_signal），不在 handler 裡丟例外。
 - 上鎖之後等船浮上水面（深度 ≤ SURFACE_DEPTH 持續 SURFACE_HOLD_S 秒，最多 SURFACE_TIMEOUT 秒，
   再按一次 Ctrl-C 跳過）才結束：CSV 和 rosbag 都錄到上浮的過程。
@@ -78,8 +79,21 @@ SURFACE_TIMEOUT = 30.0  # 最多等幾秒
 FINISH_MIN_S = 0.5      # 收尾：至少送這麼久的 MANUAL，這之後收到的飛控狀態才算數
 NEXT_STATE_S = 1.5      # /mavros/state 跟著飛控心跳，1 Hz：最多等這麼久會有下一筆
 KILL_SWITCH_STALE_S = 1.0   # /kill_switch 是 10 Hz，超過這麼久沒收到當成不知道
+CONTROL_TOPIC = '/auv_control'
 MODES = {'MANUAL': AuvControl.MODE_MANUAL, 'DEPTH_HOLD': AuvControl.MODE_DEPTH_HOLD}
 ARMS = {'': AuvControl.ARM_NO_CHANGE, 'ARM': AuvControl.ARM, 'DISARM': AuvControl.DISARM}
+
+
+def say(*args, **kw):
+    """print，但寫不出去（終端機關了、接的 tee 結束了）不丟例外：收尾的 DISARM 不能因為印不出一行字就沒送。"""
+    try:
+        print(*args, flush=True, **kw)
+    except OSError:
+        pass
+
+
+def say_traceback():
+    say(traceback.format_exc(), end='', file=sys.stderr)
 
 
 class ServiceCall:
@@ -152,7 +166,7 @@ class MissionNode(Node):
         self.done = None                # (成功與否, 訊息)，樹結束或中止後才有
         self.last_tip = None
 
-        self.pub = self.create_publisher(AuvControl, '/auv_control', 10)
+        self.pub = self.create_publisher(AuvControl, CONTROL_TOPIC, 10)
         self.status_pub = self.create_publisher(String, '/mission/status', 10)
         self.zero_client = self.create_client(Trigger, '/auv_adapter/zero')
         self.dropper_client = self.create_client(SetBool, '/ball_dropper/set_hold')
@@ -179,8 +193,7 @@ class MissionNode(Node):
         self.create_subscription(Bool, '/kill_switch', lambda m: setattr(self, 'kill', (m.data, self.now())), 10)
         for cam in cameras:
             self.create_subscription(
-                CameraInfo, cam.info_topic,
-                lambda m, name=cam.name: self.perception.on_camera_info(name, m.width, m.height, m.k),
+                CameraInfo, cam.info_topic, lambda m, cam=cam: self.on_camera_info(cam, m),
                 qos_profile_sensor_data)
 
         ctx = Context(runner=self.runner, snapshot=lambda: self.snap,
@@ -190,7 +203,7 @@ class MissionNode(Node):
                                                        '放球機構（實機 ball_dropper、模擬 sim_dropper）'),
                       dropper_cmd=lambda hold: self.dropper_cmd_pub.publish(Bool(data=hold)),
                       interactive=interactive, start_delay=start_delay, kill_switch=kill_switch,
-                      log=self.say)
+                      log=self.say, control_publishers=lambda: self.count_publishers(CONTROL_TOPIC))
         self.tree = py_trees_ros.trees.BehaviourTree(build(spec, ctx))
         self.tree.setup(node=self, timeout=5.0)
 
@@ -214,6 +227,10 @@ class MissionNode(Node):
     def on_imu(self, m):
         q = m.orientation
         self.vehicle.on_orientation(self.now(), q.x, q.y, q.z, q.w)
+
+    def on_camera_info(self, cam, m):
+        if self.perception.on_camera_info(cam.name, m.width, m.height, m.k):
+            self.say(f'--- 相機 {cam.name} 沒校正（camera_info 沒有內參），用標稱視角 {cam.hfov:g}°')
 
     def on_dropper(self, m):
         self.dropper_holding = m.data
@@ -240,8 +257,10 @@ class MissionNode(Node):
         return Snapshot(
             now=now, connected=v.connected, armed=v.armed, mode=v.mode, zeroed=v.zeroed,
             depth=v.depth(now), heading=v.heading(now), adapter_alive=v.adapter_alive(now),
+            telemetry_ok=v.fresh(now),
             killed=self.kill[0] if now - self.kill[1] < KILL_SWITCH_STALE_S else None,
-            cameras_ready=frozenset(self.perception.intrinsics), detections_t=self.detections_t,
+            cameras_ready=frozenset(self.perception.intrinsics),
+            cameras_uncalibrated=frozenset(self.perception.uncalibrated), detections_t=self.detections_t,
             frames=self.perception.snapshot(), last_seen=dict(self.perception.last_seen),
             dropper_holding=self.dropper_holding, flare_order=self.flare_order,
             pose=self.runner.loc.pose, flare_map=self.runner.loc.flare_map())
@@ -272,10 +291,11 @@ class MissionNode(Node):
             return
         self.done = (ok, message)
         self.tick_timer.cancel()
-        if self.tree.root.status == py_trees.common.Status.RUNNING:
-            self.tree.root.stop(py_trees.common.Status.INVALID)     # 正在跑的節點收到 terminate(INVALID)
+        # 先排好 DISARM 再停樹：停樹會呼叫到每個節點，那裡出錯也一定會上鎖（end() 只會做一次）
         if self.runner.mode != Mode.IDLE:
             self.runner.finish()
+        if self.tree.root.status == py_trees.common.Status.RUNNING:
+            self.tree.root.stop(py_trees.common.Status.INVALID)     # 正在跑的節點收到 terminate(INVALID)
         self.say(('完成：' if ok else '中止：') + message)
 
     # ---------- /auv_control 20 Hz ----------
@@ -295,16 +315,38 @@ class MissionNode(Node):
         num = lambda v, n: '' if not math.isfinite(v) else round(v, n)
         seen = ' '.join(f'{s.camera}:{s.label}:{s.score:.2f}:{s.offset_x:+.2f}:{s.width:.2f}'
                         for _, (_, t, ss) in snap.frames.items() if snap.now - t < 0.5 for s in ss)
-        self.csv.writerow([round(time.time(), 3), tip.name if tip else '', tip.feedback_message if tip else '',
-                           snap.mode, snap.armed, num(snap.depth, 4), num(snap.heading, 2),
-                           round(c.target_depth, 3), round(c.target_yaw, 2), round(c.surge, 3),
-                           round(c.sway, 3), seen,
-                           '' if snap.dropper_holding is None else int(snap.dropper_holding)])
+        self.log_row([round(time.time(), 3), tip.name if tip else '', tip.feedback_message if tip else '',
+                      snap.mode, snap.armed, num(snap.depth, 4), num(snap.heading, 2),
+                      round(c.target_depth, 3), round(c.target_yaw, 2), round(c.surge, 3),
+                      round(c.sway, 3), seen,
+                      '' if snap.dropper_holding is None else int(snap.dropper_holding)])
+
+    def log_row(self, row):
+        try:
+            self.csv.writerow(row)
+        except OSError as e:
+            self.drop_csv(e)
+
+    def flush_csv(self):
+        try:
+            self.f.flush()
+        except OSError as e:
+            self.drop_csv(e)
+
+    def drop_csv(self, error):
+        """CSV 寫不進去（多半是磁碟滿了，rosbag 也錄在同一顆）：說一次，之後寫到 /dev/null，任務照跑。"""
+        try:
+            self.f.close()
+        except OSError:
+            pass
+        self.f = open(os.devnull, 'w')
+        self.csv = csv.writer(self.f)
+        self.say(f'CSV 寫不進去，之後不記了：{error}')
 
     # ---------- 狀態 ----------
 
     def on_status(self):
-        snap, c = self.snap, self.runner.cmd
+        snap, c = self.snapshot(), self.runner.cmd      # 不用 self.snap：收尾時樹已經不 tick，它停在上鎖之前
         tip = self.tree.root.tip()
         status = {
             'tree': self.tree_name, 'status': self.tree.root.status.value,
@@ -321,15 +363,15 @@ class MissionNode(Node):
         }
         self.status_pub.publish(String(data=json.dumps(status, ensure_ascii=False)))
         if self.done is None and self.runner.mode != Mode.IDLE:
-            print(f'  {status["node"][:14]:14s} 深度 {snap.depth:5.2f} m  航向 {snap.heading:+6.1f}°'
-                  f'（目標 {c.target_yaw:+6.1f}）  surge {c.surge:+.2f} sway {c.sway:+.2f}  '
-                  f'{status["feedback"]}', flush=True)
+            say(f'  {status["node"][:14]:14s} 深度 {snap.depth:5.2f} m  航向 {snap.heading:+6.1f}°'
+                f'（目標 {c.target_yaw:+6.1f}）  surge {c.surge:+.2f} sway {c.sway:+.2f}  '
+                f'{status["feedback"]}')
         elif self.done is None and tip is not None and tip.name != self.last_tip:
             self.last_tip = tip.name
-            print(f'  {tip.name}：{tip.feedback_message}', flush=True)
+            say(f'  {tip.name}：{tip.feedback_message}')
 
     def say(self, text):
-        print(text, flush=True)
+        say(text)
 
 
 def parse_overrides(items):
@@ -345,27 +387,26 @@ def parse_overrides(items):
 def wait_surface(node, executor):
     """上鎖之後等船浮上水面。沒歸零（深度不明）、被 SIGTERM 停掉（docker stop 只給 10 秒）就不等；
     等的時候 Ctrl-C 跳過。"""
-    node.f.flush()
+    node.flush_csv()
     if TERMINATED or not math.isfinite(node.vehicle.depth(node.now())):
         return
-    print(f'等船浮上水面（深度 ≤ {SURFACE_DEPTH:.2f} m，最多 {SURFACE_TIMEOUT:.0f} 秒；'
-          f'再按 Ctrl-C 跳過）', flush=True)
+    say(f'等船浮上水面（深度 ≤ {SURFACE_DEPTH:.2f} m，最多 {SURFACE_TIMEOUT:.0f} 秒；'
+        f'再按 Ctrl-C 跳過）')
     watch = SurfaceWatch(SURFACE_DEPTH, SURFACE_HOLD_S)
     deadline = time.monotonic() + SURFACE_TIMEOUT
     while time.monotonic() < deadline:
         if interrupted():
-            print('\n不等上浮了', flush=True)
+            say('\n不等上浮了')
             return
         try:
             executor.spin_once(timeout_sec=0.05)
         except Exception:
-            traceback.print_exc()
+            say_traceback()
         now = node.now()
         if watch.update(now, node.vehicle.depth(now)):
-            print(f'已浮上水面（深度 {node.vehicle.depth(now):.2f} m）', flush=True)
+            say(f'已浮上水面（深度 {node.vehicle.depth(now):.2f} m）')
             return
-    print(f'{SURFACE_TIMEOUT:.0f} 秒內沒浮上水面（深度 {node.vehicle.depth(node.now()):.2f} m），不等了',
-          flush=True)
+    say(f'{SURFACE_TIMEOUT:.0f} 秒內沒浮上水面（深度 {node.vehicle.depth(node.now()):.2f} m），不等了')
 
 
 def checklist_items(node):
@@ -380,12 +421,13 @@ def checklist_items(node):
 
 
 TERMINATED = False      # 收到 SIGTERM（docker stop）：收尾不等上浮
-INTERRUPTED = False     # 收到 Ctrl-C、Ctrl-Z、SIGTERM，迴圈還沒處理
+INTERRUPTED = False     # 收到 Ctrl-C、Ctrl-Z、Ctrl-\、SIGHUP、SIGTERM，迴圈還沒處理
 
 
 def on_signal(signum, frame):
-    # Ctrl-Z 預設會把程式暫停在背景、SIGTERM（docker stop）預設直接結束，
-    # 兩者都不會上鎖（adapter 的看門狗只送中位）。改成跟 Ctrl-C 一樣走收尾。
+    # Ctrl-Z 預設會把程式暫停在背景；Ctrl-\（SIGQUIT，就在 Ctrl-C、Ctrl-Z 旁邊）、SIGHUP（直接在終端機裡跑、
+    # 終端機關了；docker compose run 收不到）、SIGTERM（docker stop）預設直接結束。都不會自己上鎖，
+    # 要等 adapter 的看門狗 5 秒。改成跟 Ctrl-C 一樣走收尾。
     # 只記旗標，不能 raise KeyboardInterrupt：handler 可能在 rclpy 取訊息的途中執行，例外從那裡丟出來會變成
     # RuntimeError，node 的 callback group 從此卡住，收尾的 DISARM 送不出去（2026-12-25 模擬，4 次遇到 1 次）
     global TERMINATED, INTERRUPTED
@@ -424,7 +466,7 @@ def main(argv=None):
         path = find_tree(args.tree)
         spec = read(path, parse_overrides(args.param))
         cameras, limits, comms, odom = load_config(find_config(args.config))
-    except (TreeError, OSError) as e:
+    except (TreeError, OSError, yaml.YAMLError) as e:
         print(f'載入失敗：{e}', file=sys.stderr)
         return 2
     if args.print_tree:
@@ -438,7 +480,9 @@ def main(argv=None):
         print('--start-delay 不能是負的', file=sys.stderr)
         return 2
 
-    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGTERM):
+    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        if sig == signal.SIGHUP and signal.getsignal(sig) == signal.SIG_IGN:
+            continue        # nohup：就是要終端機關了還繼續跑
         signal.signal(sig, on_signal)
     # 不讓 rclpy 處理 Ctrl-C：它預設會先關掉 ROS，收尾的 DISARM 就送不出去
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
@@ -451,19 +495,19 @@ def main(argv=None):
     node = MissionNode(spec, cameras, limits, interactive, log_path, comms, odom, args.start_delay, kill_switch)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
-    print(f'行為樹 {path}\n{py_trees.display.unicode_tree(node.tree.root)}\n記錄到 {log_path}', flush=True)
+    say(f'行為樹 {path}\n{py_trees.display.unicode_tree(node.tree.root)}\n記錄到 {log_path}')
     mark = Marker(node, 'mission')
     mark(f'{run_name} 開始（{git_version()}）', wait=1.0)
 
     try:
         while node.done is None:
             if interrupted():
-                print()
+                say()
                 node.end(False, 'SIGTERM（./stop.sh、docker stop）' if TERMINATED else 'Ctrl-C')
                 break
             executor.spin_once(timeout_sec=0.1)
     except Exception as e:
-        traceback.print_exc()
+        say_traceback()
         node.end(False, f'程式出錯：{type(e).__name__}: {e}')
     finally:
         # 收尾：TaskRunner 繼續送 MANUAL＋DISARM，等飛控上鎖（最多 5 秒）。
@@ -480,21 +524,22 @@ def main(argv=None):
             try:
                 executor.spin_once(timeout_sec=0.05)
             except Exception:
-                traceback.print_exc()
+                say_traceback()
             skip = interrupted() or skip
             fresh = node.state_seen > settle
             disarmed = fresh and node.vehicle.connected and not node.vehicle.armed
             if disarmed or skip and (fresh or time.monotonic() > settle + NEXT_STATE_S):
                 break
         if finishing:
-            print('飛控已上鎖，船會浮上來' if disarmed
-                  else '飛控沒有上鎖！用 QGC 或 kill switch 處理', flush=True)
+            say('飛控已上鎖，船會浮上來' if disarmed
+                else '飛控沒有上鎖！用 QGC 或 kill switch 處理')
             if disarmed:
                 wait_surface(node, executor)
-        print(f'記錄在 {log_path}', flush=True)
+        say(f'記錄在 {log_path}')
         ok = node.done[0]
         mark(f'{run_name} 結束：{"完成" if ok else "中止"}，{node.done[1]}')
         time.sleep(0.3)     # 讓結束的標記送出去
+        node.flush_csv()
         node.f.close()
         node.tree.shutdown()
         executor.shutdown()

@@ -231,7 +231,7 @@ def heave(t, mark):
 class Sinking:
     """heave 往下推時當 hold() 的 until：預估會滑到的深度超過 --heave-limit 就回傳 True。
 
-    下沉速度用最近 0.5 秒的深度差估（深度計約 20 Hz，模擬約 4 Hz），
+    下沉速度用最近 0.5 秒的深度差估（深度計約 20 Hz，實機、模擬都是），
     預估深度 = 目前深度 + 速度² / (2 × --heave-brake)。
     """
 

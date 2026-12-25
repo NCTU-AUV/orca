@@ -27,6 +27,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 # 映像的 build 指紋（orca.build-hash label）：跟 deploy/laptop 共用映像，laptop 的 up.sh 靠它判斷要不要重 build
 source ../../docker/build-hash.sh
+source ../common.sh        # wait_for、fcu_connected、has_topic
 TREE=gate_pass
 if [[ $# -gt 0 && $1 != -* ]]; then TREE=$1; shift; fi
 source ./seed.sh
@@ -61,32 +62,9 @@ fi
 # sim_dropper 也重開：球放掉就吸不回去，它記的「吸著／放開」要跟新的模擬一致
 RUN_NAME=$RUN docker compose up -d --force-recreate simulator sim_referee sim_dropper
 
-in_adapter() { docker compose exec -T fc_adapter /entrypoint.sh "$@" 2>/dev/null; }
-
-# wait_for <說明> <最多等幾秒> <沒等到時的提示> <成功條件（指令）...>
-wait_for() {
-  local what=$1 limit=$2 hint=$3 start=$SECONDS
-  shift 3
-  printf '等%s' "$what"
-  until "$@"; do
-    if (( SECONDS - start >= limit )); then
-      printf '\n%s 秒內沒等到%s。%s\n' "$limit" "$what" "$hint" >&2
-      exit 1
-    fi
-    printf '.'
-    sleep 2
-  done
-  printf ' 好了\n'
-}
-
-ekf_ready() { docker compose logs simulator 2>/dev/null | grep -q 'MAG0 initial yaw alignment complete'; }
-fcu_connected() {
-  local state
-  state=$(in_adapter timeout 5 ros2 topic echo --once /mavros/state) || return 1
-  [[ $state == *'connected: true'* ]]
-}
-has_topic() { in_adapter timeout 5 ros2 topic echo --once "$1" > /dev/null; }
-recording() { docker compose --profile record logs recorder 2>/dev/null | grep -q 'Subscribed to topic'; }
+# 不用 grep -q：它找到就結束，docker 後面的輸出寫不出去而失敗，pipefail 會把這行當成沒找到
+ekf_ready() { docker compose logs simulator 2>/dev/null | grep 'MAG0 initial yaw alignment complete' > /dev/null; }
+recording() { docker compose --profile record logs recorder 2>/dev/null | grep 'Subscribed to topic' > /dev/null; }
 
 wait_for '飛控 EKF 對準' 90 '看 docker compose logs simulator' ekf_ready
 wait_for '飛控連線' 60 '看 docker compose logs fc_adapter' fcu_connected
@@ -115,7 +93,7 @@ referee_summary() {
   if ! grep -q '"mode": "none"' "$log"; then
     for _ in $(seq 20); do grep -q '"event": "run_ended"' "$log" && break; sleep 0.5; done
   fi
-  echo "---- 裁判（$log）"
+  echo "---- 裁判（${log}）"
   grep -vE '"event": "contact_(begin|end)"' "$log" || true
 }
 trap 'referee_summary; if [[ $RECORD == 1 ]]; then stop_recorder; fi' EXIT

@@ -18,7 +18,8 @@
 # Dockerfile、package.xml、setup.py、msg 這類「改了就要重 build」的檔案，以及 src/ 的檔案清單
 # （新增、刪除檔案）。改 .py、行為樹的 yaml 不會觸發 build：compose 把 src/ 掛進容器
 # （colcon --symlink-install），重跑任務（或重開那個容器）就生效。
-# 重 build 之後，用到那個映像的容器會重開。
+# 重 build 之後，用到那個映像的容器會重開；上一次 build 完、還沒重開就中斷的話，這次會補重開。
+# 任務在跑時一律不重開容器，只印警告。
 # 改了 compose.yaml 要套用到已經在跑的容器：docker compose up -d <服務>
 #
 # - RPi 端要先設好（cam-relay、mavproxy 的 udpin 14560），見 docs/laptop-rpi-relay.md。
@@ -66,6 +67,14 @@ fi
 # 這個版本之前建立的 fc_adapter 沒掛 logs/session/，要重開一次
 if service_running fc_adapter && ! docker compose exec -T fc_adapter test -d /sessions; then
   RECREATE=1
+fi
+if STALE=$(stale_containers "${SERVICES[@]}"); then
+  echo "這些服務的容器還在用舊的映像，重開：$STALE"
+  RECREATE=1
+fi
+if (( RECREATE )) && mission_running; then
+  echo '任務在跑（船可能在水裡），容器不重開，照舊的映像繼續跑。任務結束後再跑一次 ./up.sh' >&2
+  RECREATE=0
 fi
 
 if (( RECREATE )); then
