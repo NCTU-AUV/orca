@@ -11,5 +11,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./common.sh
+need_native
+# foxglove 用 orca-base。第一次跑時還沒有，要先 build（指紋同 deploy/sim/mission.sh）
+docker image inspect orca-base > /dev/null 2>&1 \
+  || { source "$ORCA_ROOT/docker/build-hash.sh"; docker compose build fc_adapter; }
 docker compose --profile view up -d --no-deps foxglove > /dev/null 2>&1 || echo 'foxglove 沒有起來（不影響任務）' >&2
 sim_script mission.sh "$@"

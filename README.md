@@ -16,7 +16,7 @@ NCTU-AUV 參加 SAUVC（Singapore AUV Challenge）的自主水下載具 **Orca**
 
 ## 日常指令
 
-需求：Linux、Docker（含 compose plugin）、NVIDIA 驅動與 NVIDIA Container Toolkit，主機不用裝 ROS。第一次使用（RPi 端的設定、需求細節）和這裡沒列的指令見[文件](#文件)。
+需求：Linux、Docker（含 compose plugin）、NVIDIA 驅動與 NVIDIA Container Toolkit，主機不用裝 ROS。第一次使用（RPi 端的設定、需求細節）和這裡沒列的指令見[文件](#文件)。Mac（Apple 晶片）也可以跑模擬、操作 Jetson，指令不太一樣，見 [deploy/mac](deploy/mac/README.md)。
 
 每個區塊從 repo 根目錄開始，照順序貼就能跑。實機與模擬的 `fc_adapter` 都綁 UDP 14551，不能同時跑。
 
@@ -48,6 +48,7 @@ docker logs -f orca-mission              # 看任務的輸出（重新連上之�
 ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh   # 鍵盤遙控：開遙控就開始錄 rosbag、關掉就停止錄影並拉飛控 .BIN；視窗經 ssh 轉回筆電，網路線要接著
 deploy/jetson/view.sh                    # 轉埠，Foxglove 開 ws://localhost:8765 看即時畫面（影像開 .../compressed）
 deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/jetson/logs/session/
+deploy/jetson/pull.sh latest             # 只拉最近一次的場次
 ```
 
 拔線後沒辦法中止，只能靠樹的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會上鎖，船浮上來。
@@ -133,6 +134,7 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 | Jetson：第一次設定、TensorRT、任務怎麼在背景跑、實測數字、踩過的坑 | [docs/jetson.md](docs/jetson.md) |
 | 實機（筆電＋RPi）：RPi 端的設定、啟動與收工流程、紀錄，以及不常用的指令（水池測試、切片、飛控 `.BIN`） | [docs/laptop-rpi-relay.md](docs/laptop-rpi-relay.md) |
 | 模擬：需求、世界、服務，不常用的指令（隨機佈局、水下效果、水池測試）、驗收、排錯 | [docs/sim/README.md](docs/sim/README.md) |
+| Mac（Apple 晶片）：安裝、跑模擬、鍵盤操控（模擬、Jetson）、分析工具、測試 | [deploy/mac/README.md](deploy/mac/README.md) |
 | SAUVC 2027 的場地、道具、計分、偵測驗證的結果 | [docs/sim/world-2027.md](docs/sim/world-2027.md) |
 | 行為樹：架構、怎麼寫一棵樹、參數 | [src/orca_mission/README.md](src/orca_mission/README.md) |
 | 自己寫上層控制：以 20 Hz 發 `/auv_control`（欄位見 [`AuvControl.msg`](src/orca_msgs/msg/AuvControl.msg) 的註解），下水時呼叫 `/auv_adapter/zero` 歸零 | [docs/architecture.md](docs/architecture.md) |
@@ -173,7 +175,7 @@ docker run --rm --init --network none -v "$PWD:/repo:ro" -v "$PWD/src:/opt/orca_
 ```
 
 - 有測試的：`src/orca_mission`（行為樹，含用簡化模型跑完整的任務）、`src/orca_bridge`（`auv_adapter`、`bridge.sh` 的上鎖）、`src/orca_safety`（kill switch）、`src/orca_session`（場次紀錄）、`src/orca_perception`（偵測的前處理）、`src/orca_cam_bridge`（RPi 轉接的影像斷線重連），以及 `tools`（鍵盤操控、水池測試收尾時的上鎖確認，測試資料夾是 `tests`）。`sim/tests/` 的見 [docs/sim/README.md](docs/sim/README.md#驗收與偵測驗證)，`deploy/` 腳本的見 [`test_scripts.sh`](deploy/tests/test_scripts.sh) 檔頭。
-- CI（[`build.yml`](.github/workflows/build.yml)）每次 push 都會跑這些，加上所有 `.py`、`.sh` 的語法。自己的電腦上缺 ROS 套件的測試會跳過，CI 上算失敗。Mac 上可以用 `deploy/mac/check.sh` 先跑一遍同樣的步驟。
+- CI（[`build.yml`](.github/workflows/build.yml)）每次 push 都會跑這些，加上所有 `.py`、`.sh` 的語法。自己的電腦上缺 ROS 套件的測試會跳過，CI 上算失敗。Mac 上用 `deploy/mac/test.sh <測試檔>` 跑單一測試，push 之前用 `deploy/mac/check.sh` 跑一遍 CI 的步驟。
 - `src/` 會掛進容器，而且 workspace 用 `--symlink-install` build，改 `.py` 之後重開該服務就生效。改了 `.msg`、`package.xml`、`setup.py` 或 Dockerfile 才要 `docker compose build`。
 - 同一台電腦上的 ROS 節點都用 `ROS_LOCALHOST_ONLY=1`。要跟別的 ROS 系統隔開（例如同時有人在跑），設不同的 `ROS_DOMAIN_ID`。
 

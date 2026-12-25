@@ -7,7 +7,7 @@
 > `logs/adapter/` → `deploy/sim/logs/fc_adapter/`；`PLAN.md` → [archive/sim-plan.md](../archive/sim-plan.md)。
 
 
-建置這套模擬（M0～M5，見 [archive/sim-plan.md](../archive/sim-plan.md) 的里程碑）時遇到的坑、不直觀的設定。之後要改這套模擬、或發現行為怪怪的時候，先看這裡。排錯用的指令（船的位姿、推船、讀飛控的 `.BIN`）在 [README.md 的「排錯」](README.md#排錯gazebo-指令)。
+建置這套模擬（M0～M5，見 [archive/sim-plan.md](../archive/sim-plan.md) 的里程碑）時遇到的坑、不直觀的設定。之後要改這套模擬、或發現行為怪怪的時候，先看這裡。排錯用的指令（船的位姿、推船、讀飛控的 `.BIN`）在 [README.md 的「排錯」](README.md#排錯)。
 
 每一項的格式：現象 → 原因 → 處理。檔案裡有對應註解的，也標出位置。
 

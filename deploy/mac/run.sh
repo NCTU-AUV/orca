@@ -12,4 +12,6 @@ export WORLD MAC_GUI=${GUI:-0}
 PROFILES=(--profile view)
 if grep -q 'model://orca_cam' "$ORCA_ROOT/sim/worlds/$WORLD"; then PROFILES+=(--profile vision); fi
 native_up
+# 模擬已經在跑的話 compose 會沿用，被關掉的 Gazebo 視窗要另外叫它再開
+if [[ $MAC_GUI == 1 ]]; then _native '{"cmd": "gui"}' > /dev/null; fi
 exec docker compose "${PROFILES[@]}" up --build "$@"

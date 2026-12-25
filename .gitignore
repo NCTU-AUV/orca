@@ -12,5 +12,6 @@ ml/*/weights/
 __pycache__/
 *.pyc
 .venv/
+.DS_Store
 # tools/sim/layout.py 產生的隨機佈局（SEED=… 跑腳本時產生）
 sim/worlds/generated/

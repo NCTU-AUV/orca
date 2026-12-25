@@ -93,9 +93,12 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 改完 YAML 要重新產生流程圖，CI 會檢查兩者是否一致：
 
 ```bash
-docker compose --profile mission run --rm mission render_tree                      # 寫 trees/*.md
-docker compose --profile mission run --rm mission render_tree gate_pass --svg /logs/gate_pass.svg
+# 在 repo 根目錄，寫 trees/*.md。compose 的服務把 src/ 掛成唯讀，寫不進去，所以用 docker run
+docker run --rm --network none -u "$(id -u):$(id -g)" -e ORCA_TREES_DIR=/opt/orca_ws/src/orca_mission/trees \
+  -v "$PWD/src:/opt/orca_ws/src" -v "$PWD:/out" orca-mission render_tree
 ```
+
+只看一棵樹時，後面加樹的名稱；再加 `--svg /out/<檔名>.svg` 會另外用 graphviz 畫一張，存在 repo 根目錄（不要放在 `src/` 底下：多一個檔案，`up.sh` 就會重 build 映像）。
 
 新增執行器：在 `tasks/` 寫一個 `Task` 子類別（`Params` dataclass 加上 `step()`，參數有自己的規則就再寫 `check()`），然後加進 `tasks/__init__.py` 的 `TASKS`。
 

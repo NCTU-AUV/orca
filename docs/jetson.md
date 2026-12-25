@@ -17,9 +17,29 @@
 
 日常的指令（同步、開工、任務、中止、收工、看畫面、拉紀錄）在 [README 的「Jetson」](../README.md#jetsonauv-獨自跑)。
 
+## 筆電連得到 Jetson（每台筆電一次）
+
+這裡的指令都用 `orin` 這個名稱連 Jetson，要先寫進筆電的 `~/.ssh/config`。IP 和帳號問管 Jetson 的人：
+
+```
+Host orin
+  HostName <Jetson 的 IP>
+  User <Jetson 上的帳號>
+```
+
+接著放上金鑰，之後連線不用打密碼。`ssh-keygen` 沒有金鑰才要跑，一路按 Enter；最後一行沒有錯誤就是好了：
+
+```bash
+ssh-keygen -t ed25519
+ssh-copy-id orin
+ssh orin true
+```
+
+名稱不叫 `orin` 的話，`sync.sh`、`pull.sh`、`view.sh` 前面加 `JETSON=<名稱>`。
+
 ## 第一次設定（每台 Jetson 一次）
 
-在筆電上，repo 根目錄：
+在筆電上，repo 根目錄（Mac 匯出 ONNX 用 `deploy/mac/export_onnx.sh`）：
 
 ```bash
 ml/rfdetr/export_onnx.sh                               # .pth → ONNX，並跟 PyTorch 版比對（只要權重沒換就不用重跑）
@@ -48,7 +68,7 @@ cd ~/workspace/orca/deploy/jetson
 - 前後處理用 numpy 寫在 `src/orca_perception/orca_perception/rfdetr_trt.py`，照 rfdetr 1.12 的 `predict()`，Jetson 的映像不裝 torch。偵測節點看權重的副檔名選後端：`.pth` 是 PyTorch（筆電、模擬），`.onnx` 是 TensorRT（Jetson）。
 - 映像 `docker/perception-jetson.Dockerfile`：NVIDIA 的 `l4t-tensorrt:r10.3.0-runtime`（CUDA 12.6、TensorRT 10.3，跟 JetPack 6.2 同版）加 ROS 2 Humble。JetPack 6 的 nvidia runtime 只把驅動掛進容器，CUDA、TensorRT 要在映像裡。
 
-換了權重：筆電上 `ml/rfdetr/export_onnx.sh`、`deploy/jetson/sync.sh`，Jetson 上 `./up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `./up.sh`。
+換了權重：筆電上 `ml/rfdetr/export_onnx.sh`、`deploy/jetson/sync.sh`，Jetson 上 `./up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `./up.sh`。`fetch_weights.sh` 指定的版本換了的話，匯出之前先跑一次 `ml/rfdetr/fetch_weights.sh`（會蓋掉 `weights/` 裡自己訓練的 `.pth`）。
 
 ## 任務怎麼跑
 
@@ -71,6 +91,7 @@ cd ~/workspace/orca/deploy/jetson
 - ssh 斷線遙控就結束；沒來得及送上鎖的話，adapter 0.5 秒收不到指令改送中位、5 秒後上鎖。
 - 收工（關掉所有容器）還是用 `./down.sh`；場次已經被 `teleop.sh` 收尾的話，它只關容器。
 - Jetson 要有 `xauth`，`sshd` 要開 `X11Forwarding`（Ubuntu 預設開）。
+- 從 Mac 遙控用 `deploy/mac/jetson_teleop.sh`，視窗是 macOS 原生的，不用 X11。它設 `ORCA_WINDOW` 再跑同一個 `teleop.sh`，只差視窗，其他（錄影、收尾、上鎖）都一樣，見 [deploy/mac](../deploy/mac/README.md#從-mac-操作-jetson)。
 - `gui_tools` 用 seccomp 擋掉 `shmget`（`deploy/jetson/no-shmget.json`）：pygame（SDL 2.0.20）預設用 X11 共享記憶體（MIT-SHM）傳畫面，經 ssh 轉發時筆電掛不上 Jetson 的共享記憶體，視窗一開就以 `X_ShmAttach` 的 `BadRequest` 當掉、遙控跟著結束。`shmget` 失敗時 SDL 改用一般的 `XPutImage`。
 
 出事時讓船上鎖、浮上來的三層保護見 [architecture.md 的「分層」](architecture.md#分層)。

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# 第一次使用，或 pixi.toml、docker/sim.Dockerfile 的 ArduPilot 版本改過之後跑：準備 macOS 原生的部分。
+# 第一次使用時跑：準備 macOS 原生的部分。之後 pixi.toml、plugins/、ArduPilot 版本改過，起模擬時會自動再跑一次
+#（--if-changed）；sim/plugins 改過則由 host/supervisor.py 重編。
 #   1. pixi（版本鎖定，裝在 .native/bin，不動系統與 shell 設定）
-#   2. 原生環境：Gazebo Harmonic（.pixi/envs/gz）、PyTorch 與 RF-DETR（.pixi/envs/infer）
+#   2. 原生環境：Gazebo Harmonic（.pixi/envs/gz）、PyTorch 與 RF-DETR（.pixi/envs/infer）、分析工具（.pixi/envs/tools）
 #   3. ArduSub SITL：版本讀 docker/sim.Dockerfile，跟 Linux 模擬、實機一致
-#   4. gz 外掛：ArduPilotPlugin、OrcaThrustCurve（sim/plugins/thrust_curve）；藏掉 GUI 多餘視窗的小程式
+#   4. gz 外掛：ArduPilotPlugin、OrcaThrustCurve（sim/plugins/thrust_curve）；修正 Gazebo 在 macOS 上問題的小程式
 #   5. RF-DETR 權重（ml/rfdetr/fetch_weights.sh）
 # 重跑只做有變的部分。Docker 映像不在這裡 build，mission.sh、run.sh 會做。
 # 要跟 macOS 內建的 bash 3.2 相容：這時還沒有新的 bash。
@@ -24,12 +25,24 @@ if [[ ! -x /Library/Developer/CommandLineTools/usr/bin/clang++ ]]; then
   echo '缺編譯器：先跑 xcode-select --install' >&2; exit 1
 fi
 export DEVELOPER_DIR=/Library/Developer/CommandLineTools
-mkdir -p "$NATIVE/bin" "$NATIVE/src" "$NATIVE/build" "$NATIVE/stamp"
 
 # 內容跟上次一樣就跳過：fresh <名稱> <內容>；做完用 done_with 記下來
 fresh() { [[ -f $NATIVE/stamp/$1 && $(cat "$NATIVE/stamp/$1") == "$2" ]]; }
 done_with() { printf '%s' "$2" > "$NATIVE/stamp/$1"; }
 dockerfile_arg() { sed -n "s/^ARG $1=//p" "$ROOT/docker/sim.Dockerfile"; }
+inputs() {      # 裝出來的東西由這些決定：inputs [pixi.lock]
+  { cat setup.sh pixi.toml "$@" plugins/*; dockerfile_arg ARDUPILOT_TAG; dockerfile_arg ARDUPILOT_GAZEBO_REF; } \
+    | shasum -a 256 | cut -c1-16
+}
+if [[ ${1:-} == --if-changed ]]; then
+  if fresh inputs "$(inputs pixi.lock)"; then exit 0; fi
+  echo 'macOS 原生部分的設定改過了，更新'
+fi
+
+mkdir -p "$NATIVE/bin" "$NATIVE/src" "$NATIVE/build" "$NATIVE/stamp"
+echo '*' > "$NATIVE/.gitignore"       # 切到沒有 deploy/mac 的舊分支時，git add、git clean 也不要碰它
+done_with inputs unfinished           # 中途失敗的話，換回原本的分支也要重做
+BEFORE=$(inputs)
 
 echo '== 1/5 pixi'
 if ! fresh pixi "$PIXI_VERSION"; then
@@ -41,7 +54,7 @@ if ! fresh pixi "$PIXI_VERSION"; then
   done_with pixi "$PIXI_VERSION"
 fi
 
-echo '== 2/5 原生環境（Gazebo、PyTorch）'
+echo '== 2/5 原生環境（Gazebo、PyTorch、分析工具）'
 "$NATIVE/bin/pixi" install --all --manifest-path "$MAC/pixi.toml"
 ENV=$MAC/.pixi/envs/gz
 export PATH="$ENV/bin:$PATH"
@@ -62,7 +75,8 @@ if ! fresh ardusub "$TAG" || [[ ! -x $NATIVE/bin/ardusub ]]; then
     && python ./waf configure --board sitl > "$NATIVE/ardusub.log" 2>&1 \
     && python ./waf sub -j"$JOBS" >> "$NATIVE/ardusub.log" 2>&1) \
     || { tail -20 "$NATIVE/ardusub.log" >&2; echo "ArduSub 編譯失敗，完整紀錄：$NATIVE/ardusub.log" >&2; exit 1; }
-  cp "$SRC/build/sitl/bin/ardusub" "$NATIVE/bin/ardusub"
+  cp "$SRC/build/sitl/bin/ardusub" "$NATIVE/bin/ardusub.new"
+  mv "$NATIVE/bin/ardusub.new" "$NATIVE/bin/ardusub"        # 直接蓋掉的話，正在跑的那個會當掉
   done_with ardusub "$TAG"
 fi
 
@@ -85,9 +99,15 @@ build_plugin() {   # <名稱> <原始碼目錄> [cmake 參數...]
 build_plugin ardupilot_plugin "$MAC/plugins" -DARDUPILOT_GAZEBO="$AG"
 build_plugin thrust_curve "$ROOT/sim/plugins/thrust_curve"
 clang -dynamiclib -fobjc-arc -O2 -framework AppKit -o "$NATIVE/build/libhide_ogre_window.dylib" "$MAC/plugins/hide_ogre_window.m"
+clang -dynamiclib -O2 -o "$NATIVE/build/libinet_ntoa.dylib" "$MAC/plugins/inet_ntoa.c"
 
 echo '== 5/5 RF-DETR 權重'
-"$ROOT/ml/rfdetr/fetch_weights.sh"
+# 自動更新時不動現有的權重：可能是故意放別的來試（不一樣的話 common.sh 會提醒）
+if [[ ${1:-} != --if-changed || ! -f $ROOT/ml/rfdetr/weights/checkpoint_best_total.pth ]]; then
+  "$ROOT/ml/rfdetr/fetch_weights.sh"
+fi
+# 安裝到一半時來源又變了（git pull）就不記，下次再做一遍。pixi.lock 例外：pixi install 自己會更新它
+if [[ $(inputs) == "$BEFORE" ]]; then done_with inputs "$(inputs pixi.lock)"; fi
 
 echo
 echo "完成。ArduSub ${TAG}、ardupilot_gazebo $(git -C "$AG" rev-parse --short HEAD)（${REF}）"
