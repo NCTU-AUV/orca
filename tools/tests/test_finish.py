@@ -1,6 +1,7 @@
 """鍵盤操控、水池測試收尾時說的「飛控已上鎖」要是真的；不管怎麼中斷，DISARM 都要送出去。
+鍵盤操控還沒連上時按的 Enter，連上後不能解鎖。
 
-前半用工具自己的節點和 finish()，後半跑整支程式（子行程）再送訊號。都是對一個假的飛控，經過真的 ROS，
+前半用工具自己的節點和 finish()、step()，後半跑整支程式（子行程）再送訊號。都是對一個假的飛控，經過真的 ROS，
 所以要在 mission 容器裡跑（有 pytest、pygame）；缺套件的環境整個檔案跳過，設了 ORCA_REQUIRE_ROS_TESTS=1（CI）就當成錯誤。
 在 repo 根目錄（容器沒有網路，碰不到真的 fc_adapter）：
 
@@ -140,6 +141,89 @@ def test_not_disarmed(finish, on_disarm, seen):
     text, seconds, _ = finish(on_disarm, seen)
     assert '飛控沒有上鎖' in text and '已上鎖' not in text
     assert 4.5 < seconds < 6.0
+
+
+# ---------- 鍵盤操控：還沒連上時按的 Enter、空白鍵 ----------
+
+@pytest.fixture
+def teleop(monkeypatch):
+    """→ (press, connect, vehicle)：鍵盤操控開著，飛控還沒連線、adapter 還沒在跑。
+    press(鍵名)：按一下，再跑幾格主迴圈；connect()：兩個都上線，主迴圈跑到開始發送之後。"""
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    rclpy.init(domain_id=DOMAIN)
+    pygame = keyboard.pygame
+    pygame.display.init()
+    node, t, ui = rclpy.create_node('fake_vehicle'), keyboard.Teleop('test'), keyboard.UI(0.3)
+    vehicle = FakeVehicle(node, 'ok')
+    vehicle.connected = False
+    sticks = node.create_publisher(ManualControl, '/mavros/manual_control/send', 10)
+    node.create_timer(0.02, lambda: vehicle.connected and sticks.publish(ManualControl()))
+    executor = SingleThreadedExecutor()
+    for n in (node, t):
+        executor.add_node(n)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+
+    def steps(n=5):
+        """跑 n 格。已經在發送的話，等假飛控全部收到。"""
+        received = len(vehicle.commands)
+        for _ in range(n):
+            assert keyboard.step(t, ui, 0.25)
+        if ui.started:
+            assert water_common.wait_until(lambda: len(vehicle.commands) >= received + n, 5.0)
+
+    def press(key):
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=getattr(pygame, f'K_{key}'), mod=0))
+        steps()
+
+    def connect():
+        vehicle.connected = True
+        assert water_common.wait_until(lambda: t.connected() and t.adapter_alive(), 5.0)
+        steps()
+        assert ui.started
+
+    try:
+        # 先確定兩邊互相收得到，「沒送」才不會只是還沒接上
+        assert water_common.wait_until(lambda: t.state is not None and t.pub.get_subscription_count(), 10.0)
+        steps()
+        yield press, connect, vehicle
+    finally:
+        executor.shutdown()
+        spinner.join(2.0)
+        pygame.display.quit()
+        rclpy.shutdown()
+
+
+def arm_commands(vehicle):
+    return [a for _, a in vehicle.commands if a != AuvControl.ARM_NO_CHANGE]
+
+
+@pytest.mark.parametrize('keys, sent', [
+    (['RETURN'], []),
+    (['SPACE'], ['DISARM']),
+    (['RETURN', 'SPACE'], ['DISARM']),
+], ids=lambda v: '+'.join(v) or 'none')
+def test_keys_while_waiting(teleop, keys, sent):
+    """等連線時按的 Enter 作廢，不能連上後才解鎖；空白鍵的上鎖要留著，連上後送一次。"""
+    press, connect, vehicle = teleop
+    for key in keys:
+        press(key)
+    assert vehicle.commands == []
+    connect()
+    assert arm_commands(vehicle) == [getattr(AuvControl, a) for a in sent]
+    assert not vehicle.armed
+
+
+def test_enter_after_connecting(teleop):
+    """連上之後按 Enter 照樣解鎖，ARM 只送一次；等連線時按過也一樣。"""
+    press, connect, vehicle = teleop
+    press('RETURN')
+    connect()
+    vehicle.commands.clear()
+    press('RETURN')
+    assert arm_commands(vehicle) == [AuvControl.ARM]
+    assert vehicle.armed
 
 
 # ---------- 整支程式：正常結束、被中斷 ----------
