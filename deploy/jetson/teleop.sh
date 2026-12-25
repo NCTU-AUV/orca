@@ -6,6 +6,8 @@
 #   ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh --gain 0.4       # 參數直接傳給 keyboard.py
 #   ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh --draw-hz 10     # 畫面更新頻率，預設 5
 #
+# 筆電是 Mac 的話用 deploy/mac/jetson_teleop.sh：視窗是 macOS 原生的，不用 X11（它設 ORCA_WINDOW 再跑這個腳本）。
+#
 # 流程：
 #   1. ./up.sh：開場次（或沿用進行中的）、起服務、開始全程錄影、等就緒。錄影確定開始了才開遙控視窗；
 #      up.sh 失敗就不開（它剛開的場次也一起收尾），不會有沒錄到的遙控
@@ -28,16 +30,33 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source ../common.sh
 
-XAUTH=${XAUTHORITY:-$HOME/.Xauthority}
-
-if [[ -z ${DISPLAY:-} ]]; then
-  echo '沒有 DISPLAY，開不了遙控視窗。從筆電用 ssh -X 連進來：' \
-    'ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh' >&2
-  exit 1
-fi
-if [[ ! -f $XAUTH ]]; then
-  echo "找不到 ${XAUTH}（X11 轉發的授權）。Jetson 有裝 xauth 嗎（sudo apt install xauth）" >&2
-  exit 1
+if [[ -n ${ORCA_WINDOW:-} ]]; then     # Mac 上的視窗在這台的哪個位址（ssh 反向通道），見 deploy/mac/jetson_teleop.sh
+  WINDOW=(-e ORCA_WINDOW -v "$PWD/../mac/box:/mac:ro")
+  KEYBOARD=/mac/teleop_remote.py
+  DRAW_HZ=20                            # 只傳畫圖的指令，不是整張圖
+  # 同時只能有一個：連線斷了馬上再開時，上一次可能還沒結束，它收尾時會把這次的錄影停掉。鎖在場次收尾完放開
+  exec 9< .
+  if ! flock -n 9; then
+    echo '上一次遙控還在收尾，等它結束（最多 60 秒）'
+    if ! flock -w 60 9; then
+      echo '另一個遙控還開著，先關掉它的視窗' >&2
+      exit 1
+    fi
+  fi
+else
+  XAUTH=${XAUTHORITY:-$HOME/.Xauthority}
+  if [[ -z ${DISPLAY:-} ]]; then
+    echo '沒有 DISPLAY，開不了遙控視窗。從筆電用 ssh -X 連進來：' \
+      'ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh' >&2
+    exit 1
+  fi
+  if [[ ! -f $XAUTH ]]; then
+    echo "找不到 ${XAUTH}（X11 轉發的授權）。Jetson 有裝 xauth 嗎（sudo apt install xauth）" >&2
+    exit 1
+  fi
+  WINDOW=(-e DISPLAY -e XAUTHORITY=/tmp/.Xauthority -v "$XAUTH:/tmp/.Xauthority:ro")
+  KEYBOARD=/orca/tools/teleop/keyboard.py
+  DRAW_HZ=5
 fi
 if mission_running; then
   echo '行為樹還在跑，先 ./stop.sh（同一時間只能有一個程式發 /auv_control）' >&2
@@ -63,9 +82,8 @@ trap ':' INT TERM HUP
 # network_mode: host，容器跟 Jetson 同一個 hostname，ssh 給的 DISPLAY（localhost:10.0）與授權直接能用
 status=0
 docker compose --profile tools run --rm --no-deps \
-  -e ORCA_GIT="$(session_git_version)" -e DISPLAY -e XAUTHORITY=/tmp/.Xauthority \
-  -v "$XAUTH:/tmp/.Xauthority:ro" \
-  gui_tools python3 /orca/tools/teleop/keyboard.py --run-name "$RUN" --draw-hz 5 "$@" \
+  -e ORCA_GIT="$(session_git_version)" "${WINDOW[@]}" \
+  gui_tools python3 "$KEYBOARD" --run-name "$RUN" --draw-hz "$DRAW_HZ" "$@" \
   || status=$?
 set +e
 
@@ -76,7 +94,14 @@ if mission_running; then
   exit "$status"
 fi
 if session_end teleop.sh "遙控結束（teleop.sh，${RUN}）" < /dev/null; then
-  session_fc_logs_finish "$SESSION" < /dev/null
+  # 拉飛控紀錄要好幾分鐘，不擋下一次遙控。已經有人在等的話這次不拉：兩邊會搶飛控的同一個序列埠
+  exec 9<&-
+  if [[ -n ${ORCA_WINDOW:-} ]] && sleep 1 && ! flock -n . true; then
+    echo "下一次遙控已經開始，$SESSION 的飛控 .BIN 還沒拉。飛控上鎖時用 ./fc_logs.sh fetch $SESSION 再拉" \
+      | tee -a "$SESSION_ROOT/$SESSION/info/closed.txt" >&2
+  else
+    session_fc_logs_finish "$SESSION" < /dev/null
+  fi
   echo "場次 $SESSION 結束。紀錄拉回筆電：deploy/jetson/pull.sh；收工（關掉所有容器）：./down.sh"
 fi
 exit "$status"

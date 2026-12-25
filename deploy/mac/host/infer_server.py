@@ -10,7 +10,7 @@
 TCP 127.0.0.1:5791。連上先送 class_names；之後一問一答：
     問  >IIf 高、寬、threshold，接著 高*寬*3 bytes 的 RGB
     答  >I 長度，接著 JSON {"xyxy": [[x1, y1, x2, y2], ...], "class_id": [...], "confidence": [...]}
-由 supervisor.py 啟動。
+由 supervisor.py 啟動。權重檔換過的話，偵測節點下次連上來時結束，supervisor 會重開、載入新的。
 """
 import json
 import os
@@ -42,7 +42,13 @@ def reply(conn, obj):
     conn.sendall(struct.pack('>I', len(data)) + data)
 
 
+def stamp():
+    s = os.stat(sys.argv[1])
+    return s.st_mtime_ns, s.st_size
+
+
 def main():
+    loaded = stamp()
     model = RFDETRLarge(pretrain_weights=sys.argv[1], num_classes=8, device=DEVICE)
     lock = threading.Lock()
 
@@ -71,6 +77,9 @@ def main():
     print(f'infer_server 就緒（{DEVICE}，{"fp16" if HALF else "fp32"}），127.0.0.1:{PORT}', flush=True)
     while True:
         conn, _ = server.accept()
+        if stamp() != loaded:
+            print('權重檔換過了，重新載入', flush=True)
+            os._exit(0)
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         threading.Thread(target=serve, args=(conn,), daemon=True).start()
 

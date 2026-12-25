@@ -19,6 +19,13 @@ cd "$(dirname "$0")/../.."
 HOST=${JETSON:-orin}
 DEST=workspace/orca
 
+# worktree 的 .git 是一個檔案，指到筆電上的路徑，同步過去會換掉 Jetson 的 .git 資料夾
+if [[ -f .git ]]; then
+  echo '這裡是 git worktree，同步過去 Jetson 上的 git 會壞掉，場次記不到程式版本。' \
+    '先在這裡 commit，再到主要的 repo 跑：git switch --detach <這個分支>，然後 deploy/jetson/sync.sh' >&2
+  exit 1
+fi
+
 rsync -a --delete --stats \
   --exclude '/deploy/*/logs/' \
   --exclude '*.engine' --exclude '*.engine.checked' \

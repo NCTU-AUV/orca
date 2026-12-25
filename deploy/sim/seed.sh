@@ -27,3 +27,9 @@ start_point() {
   fi
   python3 "$(dirname "${BASH_SOURCE[0]}")/../../tools/sim/start_at.py" "$1" --at "$START"
 }
+
+# 直接在 Mac 上跑的話：沒有 NVIDIA、X11，而且會把 deploy/mac 起的模擬換掉。deploy/mac 的腳本會先設 ORCA_HOST_IP
+if [[ $(uname -s) == Darwin && -z ${ORCA_HOST_IP:-} ]]; then
+  echo 'Mac 上改用 deploy/mac/ 底下的同名腳本（run.sh、mission.sh、referee_check.sh、detect_sweep.sh），見 deploy/mac/README.md' >&2
+  exit 1
+fi

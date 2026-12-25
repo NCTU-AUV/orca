@@ -14,15 +14,23 @@ HOST=${JETSON:-orin}
 PORT=${PORT:-8765}
 SSH_OPTS=(-o ExitOnForwardFailure=yes -o ServerAliveInterval=3 -o ServerAliveCountMax=3 -o ConnectTimeout=5)
 
-if ss -Hltn "sport = :$PORT" | grep -q .; then
-  echo "筆電的 $PORT 埠已經有人在聽（另一個 view.sh？），換一個：PORT=8766 $0" >&2
+# 要先檢查：只有 IPv4 被佔用時，ssh 會只綁 IPv6、不停下來，Foxglove 就可能連到別人那邊
+port_used() {
+  if command -v ss > /dev/null; then
+    ss -Hltn "sport = :$PORT" | grep -q .
+  else                                        # macOS 沒有 ss
+    lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t > /dev/null
+  fi
+}
+if port_used; then
+  echo "筆電的 $PORT 埠已經有人在聽（另一個 view.sh？Mac 上的模擬用 deploy/mac/down.sh 關），換一個：PORT=8766 $0" >&2
   exit 1
 fi
 
 check() {
   local s
   s=$(ssh "${SSH_OPTS[@]}" "$HOST" \
-    'docker ps --filter name=^orca-foxglove --format "{{.Status}}"' 2>/dev/null) || return 1
+    'docker ps --filter name=^orca-foxglove --format "{{.Status}}"') || return 1
   if [ -z "$s" ]; then
     echo "警告：$HOST 上 foxglove 容器沒在跑（在 Jetson 上 ./up.sh 起服務）" >&2
   fi

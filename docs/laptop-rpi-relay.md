@@ -14,7 +14,7 @@ ROS 2 節點全部跑在筆電，RPi 不跑 ROS，只負責把相機和飛控「
 
 ## RPi 端（只要做一次）
 
-在筆電上執行，`rpi` 是 `~/.ssh/config` 裡 RPi 的名稱（可用 `RPI_HOST` 改）。`RPI_HOST` 只給 ssh 用，`front_camera` 連相機的位址另外用 `RPI_ADDR` 改（預設 10.42.0.1）：
+在筆電上執行，`rpi` 是 `~/.ssh/config` 裡 RPi 的名稱（可用 `RPI_HOST` 改）。`RPI_HOST` 只給 ssh 用，`front_camera` 連相機的位址另外用 `RPI_ADDR` 改（預設 10.42.0.1）；飛控的位址寫在 [`mavros_rpi_relay.yaml`](../src/orca_bridge/config/mavros_rpi_relay.yaml) 的 `fcu_url`，RPi 換了位址時兩個都要改：
 
 ```bash
 cd deploy/rpi-relay

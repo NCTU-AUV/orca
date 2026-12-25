@@ -32,6 +32,8 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 
 ## 需求
 
+以下是 Linux 的。Mac（Apple 晶片）用 [`deploy/mac`](../../deploy/mac/README.md) 的同名腳本，不要直接跑這裡的。
+
 | 項目 | 說明 |
 |---|---|
 | 系統 | Linux（在 Ubuntu 24.04 上驗證過），桌面已登入（GUI 要 X 或 XWayland） |

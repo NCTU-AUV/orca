@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # deploy/ 腳本的測試：把 deploy/ 複製到暫存資料夾，PATH 最前面放假的 docker、ssh、scp、systemctl，跑真的腳本，
-# 看它做了什麼。不需要 Docker、Jetson、RPi，幾秒。要 Linux 和 bash 5（Mac 上在容器裡跑）：
+# 看它做了什麼。不需要 Docker、Jetson、RPi，幾秒：
 #
 #   deploy/tests/test_scripts.sh                       # 全部
-#   deploy/tests/test_scripts.sh test_sync             # 只跑一個；test_sync 在 Mac 上可以直接跑
-#   docker run --rm -v "$PWD:/w:ro" ros:humble bash /w/deploy/tests/test_scripts.sh      # Mac，在 repo 根目錄
+#   deploy/tests/test_scripts.sh test_sync             # 只跑一個
+#   deploy/tests/test_scripts.sh laptop                # 只跑筆電上直接跑的腳本（下面的 LAPTOP）
 #
-# test_sync 要 rsync，沒裝就跳過。
+# 其他腳本在 Jetson、Ubuntu 或 deploy/mac 的環境裡跑，要 bash 5 和 GNU 的工具；LAPTOP 那些用 macOS 內建的也要能跑。
+# Mac 上在 repo 根目錄：
+#
+#   PATH="$PWD/deploy/mac/.pixi/envs/gz/bin:$PATH" deploy/tests/test_scripts.sh                # 全部
+#   env PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash deploy/tests/test_scripts.sh laptop      # 內建的 bash 3.2、BSD 工具
+#   docker run --rm -v "$PWD:/w:ro" ros:humble bash /w/deploy/tests/test_scripts.sh           # 全部，Linux
+#
+# test_sync 要 rsync，沒裝就跳過（ros:humble 沒有，CI 會先裝）。
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 TMP=$(mktemp -d)
@@ -49,6 +56,9 @@ start() {     # 啟動（沒有容器就建立）：偵測在這時載入引擎�
 case "$*" in
   'image inspect '*'{{.Id}}'*) [[ -f $STATE/image/$5 ]] && cut -d' ' -f1 "$STATE/image/$5" ;;
   'image inspect '*build-hash*) [[ -f $STATE/image/$5 ]] && cut -d' ' -f2 "$STATE/image/$5" ;;
+  'image inspect orca-'*) ;;
+  'run --rm --gpus all --entrypoint bash '*) exec bash -c "${@: -1}" ;;      # export_onnx.sh
+  'run --rm --network none '*'--entrypoint python3 orca-base '*) ;;             # fc_logs_tool
   'ps -q '*service=mission*) [[ ! -f $STATE/mission ]] || echo mission ;;
   'ps -aq '*project=orca*oneoff=False*) ls "$STATE/container" ;;
   'inspect -f '*compose.service*)
@@ -76,7 +86,7 @@ case "$*" in
 
   'compose ps --status running --services') grep -l '^up ' "$STATE"/container/* 2> /dev/null | sed 's|.*/||' ;;
   'compose stop '*)
-    for s in "${@:3}"; do [[ ! -f $STATE/container/$s ]] || sed -i 's/^up /exited /' "$STATE/container/$s"; done ;;
+    for s in "${@:3}"; do [[ ! -f $STATE/container/$s ]] || { sed -i.bak 's/^up /exited /' "$STATE/container/$s"; rm "$STATE/container/$s.bak"; }; done ;;
   'compose up -d --no-recreate '*) for s in "${@:5}"; do grep -qs '^up ' "$STATE/container/$s" || start "$s"; done ;;
   'compose up -d --force-recreate '*) ;;
   'compose up -d '*)
@@ -136,6 +146,7 @@ EOF
 # 遠端主機是 $REMOTE 資料夾
 cat > "$TMP/bin/ssh" << 'EOF'
 #!/bin/bash
+if [[ -f $STATE/ssh_fails ]]; then echo 'ssh: Could not resolve hostname orin' >&2; exit 255; fi
 while [[ $1 == -* ]]; do case $1 in -o|-l|-p) shift 2 ;; *) shift ;; esac; done
 shift
 cd "$REMOTE" && HOME=$REMOTE exec bash -c "$*"
@@ -160,6 +171,34 @@ case "$*" in
 esac
 EOF
 printf '#!/bin/bash\nexec /bin/sleep 0.01\n' > "$TMP/bin/sleep"
+
+# 記下筆電這端給 rsync 的參數（--server 是 ssh 那端起的），再跑真的
+if RSYNC=$(command -v rsync); then
+  printf '#!/bin/bash\n[[ $1 == --server ]] || echo "$*" >> "$STATE/rsync"\nexec "%s" "$@"\n' "$RSYNC" > "$TMP/bin/rsync"
+fi
+
+# 遙控的鎖（macOS 沒有 flock）。$STATE/lock 是 closing：上一次還在收尾，等得到；busy：等不到。有 $STATE/next：下一次在等
+cat > "$TMP/bin/flock" << 'EOF'
+#!/bin/bash
+echo "flock $*" >> "$STATE/log"
+if [[ $* == '-n . true' ]]; then [[ ! -f $STATE/next ]]; exit; fi
+[[ ! -f $STATE/lock ]] || [[ $1 == -w && $(cat "$STATE/lock") == closing ]]
+EOF
+
+# 下載：給 $STATE/served 的內容
+cat > "$TMP/bin/curl" << 'EOF'
+#!/bin/bash
+echo "curl $*" >> "$STATE/log"
+while [[ $1 != -o ]]; do shift; done
+cp "$STATE/served" "$2"
+EOF
+
+# deploy/sim 的腳本在 Mac 上會擋下來。預設當成 Linux，在 Mac 上跑測試才測得到
+cat > "$TMP/bin/uname" << 'EOF'
+#!/bin/bash
+[[ $* == -s ]] || exec /usr/bin/uname "$@"
+if [[ -f $STATE/mac ]]; then echo Darwin; else echo Linux; fi
+EOF
 chmod +x "$TMP"/bin/*
 
 # ---------- 共用 ----------
@@ -280,6 +319,57 @@ test_engine() {
   ok '驗證沒過之後換一份好的模型：偵測是新引擎' loaded fixed
 }
 
+# ONNX 不是從 fetch_weights.sh 指定的權重匯出的：只提醒，照樣起
+test_stale_onnx() {
+  setup
+  local dir=$BOX/ml/rfdetr v2=0c8eccf88c103515d8616087738252aef2e6c69e9a1ff06bb184a28adba9c2c8 warning='警告：偵測的 ONNX'
+  run jetson/up.sh
+  ok '沒有 fetch_weights.sh：成功' rc 0
+  ok '沒有 fetch_weights.sh：不提醒' not said "$warning"
+  echo "SHA256=$v2" > "$dir/fetch_weights.sh"
+  run jetson/up.sh
+  ok '.json 沒記權重、權重沒換過：不提醒' not said "$warning"
+  echo SHA256=12ab > "$dir/fetch_weights.sh"
+  run jetson/up.sh
+  ok '換了權重、.json 沒記：成功' rc 0
+  ok '換了權重、.json 沒記：提醒' said "$warning"
+  ok '換了權重、.json 沒記：引擎不重轉' count CONVERT 0
+
+  # 真的跑 export_onnx.sh 裡的程式，只有 rfdetr 是假的：.json 的格式要跟 up.sh 讀的對得上
+  mkdir "$STATE/py"
+  cp "$REPO/ml/rfdetr/export_onnx.sh" "$dir/"
+  cat > "$STATE/py/rfdetr.py" << 'EOF'
+import os
+class RFDETRLarge:
+    class_names = ['gate']
+    def __init__(self, **kw): pass
+    def export(self, **kw):
+        if os.path.exists(os.environ['STATE'] + '/export_fails'): raise RuntimeError('disk full')
+EOF
+  cat > "$STATE/py/python3" << EOF
+#!/bin/bash
+[[ \$1 == - ]] || { echo "RAN \$1" >> "\$STATE/log"; exit; }
+sed 's|/model/|$dir/weights/|' | PYTHONPATH=\$STATE/py "$(command -v python3)" -
+EOF
+  chmod +x "$STATE/py/python3"
+  echo 新的權重 > "$dir/weights/checkpoint_best_total.pth"
+  PATH=$STATE/py:$PATH run ../ml/rfdetr/export_onnx.sh
+  ok '匯出：成功' rc 0
+  ok '匯出：有比對' count '^RAN .*check_export.py' 2
+  echo "SHA256=$(sha256sum "$dir/weights/checkpoint_best_total.pth" | cut -c1-64)" > "$dir/fetch_weights.sh"
+  run jetson/up.sh
+  ok '用新的權重匯出過：成功' rc 0
+  ok '用新的權重匯出過：不提醒' not said "$warning"
+  echo SHA256=12ab > "$dir/fetch_weights.sh"
+  run jetson/up.sh
+  ok '匯出之後又換了權重：提醒' said "$warning"
+  touch "$STATE/export_fails"
+  PATH=$STATE/py:$PATH run ../ml/rfdetr/export_onnx.sh
+  ok '匯出失敗：失敗' failed
+  ok '匯出失敗：說原因' said 'disk full'
+  ok '匯出失敗：不拿舊的 ONNX 比對' not called '^RAN'
+}
+
 # 上一次 build 完就中斷：這次要重開還在用舊映像的容器。任務在跑時不重開
 test_recreate() {
   local d
@@ -387,6 +477,79 @@ test_fc_logs() {
   done
 }
 
+# 不給參數：從哪個資料夾跑都要印用法
+test_fc_logs_usage() {
+  setup
+  local d
+  for d in laptop jetson; do
+    (cd "$BOX" && PATH=$TMP/bin:$PATH bash deploy/$d/fc_logs.sh) > "$STATE/out" 2>&1
+    RC=$?
+    ok "$d 沒有參數：結束碼 2" rc 2
+    ok "$d 沒有參數：印用法" said 'fc_logs.sh fetch'
+  done
+}
+
+# 沒給場次就用最近的一個；沒有場次要說，不能默默結束
+test_latest_session() {
+  setup
+  local root=$BOX/deploy/jetson/logs/session
+  mkdir -p "$root"/{$SESSION,20261203_101500,2026120_3101500,20261203_101500.bak}
+  run jetson/slice.sh --match gate_pass
+  ok 'slice.sh：成功' rc 0
+  ok 'slice.sh：用最近的場次' called 'bag_slice /sessions/20261203_101500 --match gate_pass$'
+  run jetson/fc_logs.sh csv
+  ok 'fc_logs.sh csv：成功' rc 0
+  ok 'fc_logs.sh csv：用最近的場次' called 'bin_time.py /sessions/20261203_101500$'
+  rm -r "$root"
+  run jetson/slice.sh --match gate_pass
+  ok 'slice.sh 沒有場次：結束碼 2' rc 2
+  ok 'slice.sh 沒有場次：有說' said '找不到場次'
+  run jetson/fc_logs.sh csv
+  ok 'fc_logs.sh csv 沒有場次：結束碼 1' rc 1
+  ok 'fc_logs.sh csv 沒有場次：有說' said '找不到場次'
+}
+
+# 標記裡的程式版本：Finder 產生的 .DS_Store 不算修改
+test_git_version() {
+  setup
+  export GIT_CONFIG_GLOBAL=/dev/null           # 使用者自己的設定可能本來就忽略 .DS_Store
+  cp "$REPO/.gitignore" "$BOX/"
+  git -C "$BOX" init -q
+  git -C "$BOX" add .
+  git -C "$BOX" -c user.name=t -c user.email=t@t commit -qm t
+  version() { (cd "$BOX/deploy/jetson" && source ../common.sh && session_git_version) > "$STATE/out"; }
+  touch "$BOX/src/.DS_Store" "$BOX/tools/.DS_Store"
+  version
+  ok '只多了 .DS_Store：沒有 +dirty' grep -qx '[0-9a-f]\{7\}' "$STATE/out"
+  touch "$BOX/src/new.py"
+  version
+  ok '多了程式：+dirty' said '+dirty$'
+  unset GIT_CONFIG_GLOBAL
+}
+
+# 下載權重：sha256 對的才放進 weights/
+test_fetch_weights() {
+  setup
+  local out=$BOX/ml/rfdetr/weights/checkpoint_best_total.pth
+  echo 權重 > "$STATE/served"
+  sed "s/^SHA256=.*/SHA256=$(sha256sum "$STATE/served" | cut -c1-64)/" "$REPO/ml/rfdetr/fetch_weights.sh" > "$BOX/ml/rfdetr/fetch_weights.sh"
+  rm "$out"
+  run ../ml/rfdetr/fetch_weights.sh
+  ok '沒有權重：成功' rc 0
+  ok '沒有權重：下載' cmp "$STATE/served" "$out"
+  run ../ml/rfdetr/fetch_weights.sh
+  ok '已經有了：成功' rc 0
+  ok '已經有了：不下載' not called curl
+  echo 壞的 > "$out"
+  run ../ml/rfdetr/fetch_weights.sh
+  ok '現有的檔案不對：重新下載' cmp "$STATE/served" "$out"
+  rm "$out"
+  echo 壞的 > "$STATE/served"
+  run ../ml/rfdetr/fetch_weights.sh
+  ok '下載到不對的檔案：失敗' failed
+  ok '下載到不對的檔案：不放進 weights/' not test -e "$out"
+}
+
 # 水池測試跑到一半關掉終端機（ssh 斷線）：要送 SIGTERM 給容器裡的程式
 test_pool_test() {
   setup
@@ -431,8 +594,9 @@ test_sync() {
     return
   fi
   setup
-  local dst=$REMOTE/workspace/orca f
-  mkdir -p "$dst"/{old,ml/rfdetr/weights,deploy/jetson/logs/session/$SESSION} "$BOX"/deploy/mac/{.pixi,.native} "$BOX/.claude"
+  unset JETSON
+  local dst=$REMOTE/workspace/orca f args sessions=workspace/orca/deploy/jetson/logs/session
+  mkdir -p "$dst"/{old,ml/rfdetr/weights,deploy/jetson/logs/session/{20251231_235959,$SESSION}} "$BOX"/deploy/mac/{.pixi,.native} "$BOX/.claude"
   for f in rfdetr-large.onnx rfdetr-large.json check_reference.json x.engine x.engine.checked; do
     echo jetson > "$dst/ml/rfdetr/weights/$f"
   done
@@ -440,7 +604,7 @@ test_sync() {
   rm "$BOX"/ml/rfdetr/weights/{rfdetr-large.json,check_reference.json}
   echo 'laptop 的新模型' > "$BOX/ml/rfdetr/weights/rfdetr-large.onnx"
   git -C "$BOX" init -q
-  git -C "$BOX" add docker
+  git -C "$BOX" add docker deploy
   git -C "$BOX" -c user.name=t -c user.email=t@t commit -qm t
   : > "$STATE/log"
   # UTF-8 語系：macOS 的 bash 在這種語系下，變數後面接全形標點要有大括號
@@ -455,14 +619,37 @@ test_sync() {
     ok "同步：Jetson 上的 $f 還在" test -f "$dst/ml/rfdetr/weights/$f"
   done
   for f in deploy/mac/.pixi deploy/mac/.native .claude; do ok "同步：不帶 $f" not test -e "$dst/$f"; done
-  for f in '' $SESSION; do
-    rm -rf "$BOX/deploy/jetson/logs"
+  git -C "$BOX" worktree add -q "$BOX.worktree"
+  LC_ALL=en_US.UTF-8 PATH=$TMP/bin:$PATH bash "$BOX.worktree/deploy/jetson/sync.sh" > "$STATE/out" 2>&1
+  RC=$?
+  ok '從 worktree 同步：擋下來' rc 1
+  ok '從 worktree 同步：說怎麼做' said 'git switch --detach'
+  ok '從 worktree 同步：Jetson 的 .git 還是資料夾' test -d "$dst/.git"
+
+  for f in '' $SESSION latest; do
+    rm -rf "$BOX/deploy/jetson/logs" "$STATE/rsync"
     # shellcheck disable=SC2086
     LC_ALL=en_US.UTF-8 PATH=$TMP/bin:$PATH bash "$BOX/deploy/jetson/pull.sh" $f > "$STATE/out" 2>&1
     RC=$?
     ok "拉紀錄 ${f}：成功" rc 0
     ok "拉紀錄 ${f}：有拉到" test -f "$BOX/deploy/jetson/logs/session/$SESSION/x.csv"
+    case $f in
+      '') args="-a --stats --exclude current orin:$sessions/ logs/session/" ;;
+      latest) args="-a --stats --partial --progress orin:$sessions/$SESSION logs/session/" ;;
+      *) args="-a --stats orin:$sessions/$f logs/session/" ;;
+    esac
+    ok "拉紀錄 ${f}：rsync 的參數" grep -qxe "$args" "$STATE/rsync"
   done
+  ok '拉紀錄 latest：只拉最近的' not test -e "$BOX/deploy/jetson/logs/session/20251231_235959"
+  rm -r "$dst/deploy/jetson/logs/session/"*
+  run jetson/pull.sh latest
+  ok '拉紀錄 latest、沒有場次：失敗' rc 1
+  ok '拉紀錄 latest、沒有場次：有說' said 'orin 上沒有場次'
+  touch "$STATE/ssh_fails"
+  run jetson/pull.sh latest
+  ok '拉紀錄 latest、連不上：失敗' failed
+  ok '拉紀錄 latest、連不上：說原因' said 'Could not resolve hostname'
+  ok '拉紀錄 latest、連不上：不說沒有場次' not said '沒有場次'
 }
 
 # 更新 RPi 的 cam_relay.py：在跑的服務要換成新的
@@ -504,11 +691,105 @@ test_sim() {
   ok 'detect_sweep.sh：先 build 偵測的映像再拍' \
     test "$(grep -n 'build object_detector' "$STATE/log" | cut -d: -f1)" -lt "$(grep -n 'run --rm sim_sweep' "$STATE/log" | cut -d: -f1)"
   ok 'detect_sweep.sh：映像有指紋' grep -q ' [0-9a-f]\{16\}$' "$STATE/image/orca-perception"
+
+  setup
+  touch "$STATE/mac"
+  local s
+  for s in run mission referee_check detect_sweep; do
+    ORCA_HOST_IP='' GUI=0 run sim/$s.sh
+    ok "Mac 上直接跑 $s.sh：擋下來" rc 1
+    ok "Mac 上直接跑 $s.sh：指到 deploy/mac" said 'deploy/mac/ 底下的同名腳本'
+    ok "Mac 上直接跑 $s.sh：不碰 docker" test ! -s "$STATE/log"
+  done
+  ORCA_HOST_IP=127.0.0.1 run sim/referee_check.sh sauvc_qual.sdf
+  ok 'deploy/mac 起的 referee_check.sh：照跑' called referee_check.py
 }
 
-ALL=(test_engine test_recreate test_fc_params test_fc_logs test_pool_test test_sync test_rpi_deploy test_sim)
-if (( $# )); then ALL=("$@"); fi
-for t in "${ALL[@]}"; do
+# Jetson 遙控：平常（ssh -X）的跑法，和 Mac 的視窗（ORCA_WINDOW，deploy/mac/jetson_teleop.sh）
+test_jetson_teleop() {
+  setup
+  printf '#!/bin/bash\nmkdir -p logs/session/%s/info\necho %s > logs/session/current\n' $SESSION $SESSION > "$BOX/deploy/jetson/up.sh"
+  local x11=$STATE/xauth run_args='^compose --profile tools run --rm --no-deps -e ORCA_GIT=[^/]*'
+  local name='--run-name teleop_[0-9]*_[0-9]*'
+  touch "$x11"
+  DISPLAY=localhost:10.0 XAUTHORITY=$x11 run jetson/teleop.sh --gain 0.4
+  ok 'ssh -X：成功' rc 0
+  ok 'ssh -X：X11 視窗、每秒 5 次、參數照傳' called "$run_args -e DISPLAY -e XAUTHORITY=/tmp/.Xauthority -v $x11:/tmp/.Xauthority:ro gui_tools python3 /orca/tools/teleop/keyboard.py $name --draw-hz 5 --gain 0.4\$"
+  ok 'ssh -X：不用鎖' not called flock
+  DISPLAY='' run jetson/teleop.sh
+  ok '沒有 DISPLAY：結束碼 1' rc 1
+  ok '沒有 DISPLAY：說怎麼連' said 'ssh -X -t orin'
+  ok '沒有 DISPLAY：不開遙控' not called gui_tools
+  DISPLAY=localhost:10.0 XAUTHORITY=$STATE/none run jetson/teleop.sh
+  ok '沒有 X11 的授權：不開遙控' not called gui_tools
+  [[ ! ${1:-} ]] || return 0
+  DISPLAY='' ORCA_WINDOW=127.0.0.1:50000 run jetson/teleop.sh --gain 0.4
+  ok 'Mac 的視窗：成功' rc 0
+  ok 'Mac 的視窗：不用 X11，參數照傳' called "$run_args -e ORCA_WINDOW -v $BOX/deploy/jetson/../mac/box:/mac:ro gui_tools python3 /mac/teleop_remote.py $name --draw-hz 20 --gain 0.4\$"
+  echo closing > "$STATE/lock"
+  DISPLAY='' ORCA_WINDOW=127.0.0.1:50000 run jetson/teleop.sh
+  ok '上一次還在收尾：等它完再開' called /mac/teleop_remote.py
+  ok '上一次還在收尾：說在等' said '上一次遙控還在收尾'
+  ok '沒有人在等：拉飛控紀錄' said '- 飛控的 .BIN'
+  touch "$STATE/next"
+  DISPLAY='' ORCA_WINDOW=127.0.0.1:50000 run jetson/teleop.sh
+  ok '下一次已經在等：這次不拉飛控紀錄' not said '- 飛控的 .BIN'
+  ok '下一次已經在等：說怎麼補拉，也記在場次裡' grep -q 'fc_logs.sh fetch' "$BOX/deploy/jetson/logs/session/$SESSION/info/closed.txt"
+  rm "$STATE/next"
+  echo busy > "$STATE/lock"
+  DISPLAY='' ORCA_WINDOW=127.0.0.1:50000 run jetson/teleop.sh
+  ok '另一個遙控還開著：結束碼 1' rc 1
+  ok '另一個遙控還開著：有說' said '另一個遙控還開著'
+  ok '另一個遙控還開著：不開遙控' not called gui_tools
+  rm "$STATE/lock"
+  touch "$STATE/mission"
+  DISPLAY='' ORCA_WINDOW=127.0.0.1:50000 run jetson/teleop.sh
+  ok '任務在跑：不開遙控' not called gui_tools
+}
+
+# 看 Jetson 畫面的埠轉發：筆電的埠有人在用要先說，連不上要說原因
+test_view() {
+  setup
+  local port
+  touch "$STATE/ssh_fails"
+  mkdir "$STATE/ss"
+  printf '#!/bin/bash\n[[ $* != "-Hltn sport = :1234" ]] || echo LISTEN\n' > "$STATE/ss/ss"
+  chmod +x "$STATE/ss/ss"
+  PATH=$STATE/ss:$PATH PORT=1234 run jetson/view.sh
+  ok 'ss 說埠被佔用：結束碼 1' rc 1
+  ok 'ss 說埠被佔用：說換一個' said '筆電的 1234 埠已經有人在聽'
+
+  PATH=$TMP/bin:$PATH PORT=1 bash "$BOX/deploy/jetson/view.sh" > "$STATE/out" 2>&1 &
+  for _ in {1..200}; do
+    [[ $(grep -c '秒後重試' "$STATE/out") -lt 2 ]] || break
+    /bin/sleep 0.05
+  done
+  kill $!
+  wait $!
+  RC=$?
+  ok '連不上：一直重試，Ctrl-C 才結束' rc 0
+  ok '連不上：說原因' said 'Could not resolve hostname orin'
+
+  # 真的佔一個埠。CI 的容器 ss、lsof 都沒有
+  command -v ss > /dev/null || command -v lsof > /dev/null || return 0
+  exec 4< <(exec python3 -c 'import socket, time
+s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1], flush=True); time.sleep(20)')
+  read -r -u 4 port
+  PORT=$port run jetson/view.sh
+  exec 4<&-
+  ok '埠被佔用：結束碼 1' rc 1
+  ok '埠被佔用：說換一個' said "筆電的 $port 埠已經有人在聽"
+}
+
+# 筆電上直接跑的腳本：用 macOS 內建的 bash 3.2、BSD 工具也要能跑
+LAPTOP=(test_latest_session test_fc_logs_usage test_fetch_weights test_view test_sync)
+ALL=(test_engine test_stale_onnx test_recreate test_fc_params test_fc_logs test_git_version test_pool_test test_jetson_teleop
+     "${LAPTOP[@]}" test_rpi_deploy test_sim)
+case ${1:-} in
+  '') set -- "${ALL[@]}" ;;
+  laptop) set -- "${LAPTOP[@]}" ;;
+esac
+for t in "$@"; do
   echo "$t"
   $t
 done

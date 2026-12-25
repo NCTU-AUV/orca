@@ -5,7 +5,7 @@
 #
 # 產生（都在 weights/，不進 git；Jetson 由 deploy/jetson/sync.sh 帶過去）：
 #   rfdetr-large.onnx        輸入 1×3×704×704，輸出 dets（300×4）、labels（300×9）
-#   rfdetr-large.json        類別名稱、輸入解析度（Jetson 的偵測節點讀這個）
+#   rfdetr-large.json        類別名稱、輸入解析度（Jetson 的偵測節點讀這個）、權重的 sha256（up.sh 看模型舊了沒）
 #   check_reference.json     PyTorch 版 predict() 在 docs/sim/reference/*.jpg 上的結果，Jetson 上用來比對 TensorRT
 #
 # 驗證：同樣的影像用 ONNX Runtime ＋ src/orca_perception/orca_perception/rfdetr_trt.py 的前後處理跑一次，
@@ -37,15 +37,16 @@ docker run --rm --gpus all --entrypoint bash \
   -v "$ROOT/docs/sim/reference:/images:ro" \
   -v orca_torch-cache:/root/.cache \
   orca-rfdetr-export -c '
-set -e
+set -eo pipefail
 python3 - << EOF 2>&1 | grep -vE "Warning|warn\(|^  "
-import json
+import hashlib, json
 from rfdetr import RFDETRLarge
 m = RFDETRLarge(pretrain_weights="/model/checkpoint_best_total.pth", num_classes=8)
 p = m.export(output_dir="/model", verbose=False)
 res = m.model_config.resolution if hasattr(m, "model_config") else 704
 json.dump({"class_names": list(m.class_names), "resolution": int(res),
-           "source": "checkpoint_best_total.pth", "rfdetr": "1.12.0"},
+           "source": "checkpoint_best_total.pth", "rfdetr": "1.12.0",
+           "weights_sha256": hashlib.sha256(open("/model/checkpoint_best_total.pth", "rb").read()).hexdigest()},
           open("/model/rfdetr-large.json", "w"), ensure_ascii=False, indent=1)
 print("匯出", p)
 EOF

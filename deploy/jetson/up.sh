@@ -37,6 +37,14 @@ for f in rfdetr-large.onnx rfdetr-large.json check_reference.json; do
   fi
 done
 
+# 換了權重、還沒重新匯出 ONNX 的話，Jetson 會一直用舊的模型。只提醒，不擋。
+# .json 沒有 weights_sha256 的是舊版 export_onnx.sh 匯出的，權重都是 rfdetr-v2 那一份
+WANT=$(sed -n 's/^SHA256=//p' ../../ml/rfdetr/fetch_weights.sh 2> /dev/null || true)
+HAVE=$(sed -n 's/.*"weights_sha256": *"\([0-9a-f]*\)".*/\1/p' "$WEIGHTS/rfdetr-large.json" 2> /dev/null || true)
+if [[ -n $WANT && ${HAVE:-0c8eccf88c103515d8616087738252aef2e6c69e9a1ff06bb184a28adba9c2c8} != "$WANT" ]]; then
+  echo '警告：偵測的 ONNX 不是從 fetch_weights.sh 指定的權重匯出的，可能是舊的模型。不是故意換的話，在筆電上跑 ml/rfdetr/fetch_weights.sh、ml/rfdetr/export_onnx.sh，再 deploy/jetson/sync.sh' >&2
+fi
+
 # ---------- 映像 ----------
 
 RECREATE=0

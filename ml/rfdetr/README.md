@@ -50,6 +50,8 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install "rfdetr==1.12.0"     # 跟訓練時同版本
 ```
 
+要 Python 3.10 以上。Mac 內建的太舊，不用自己裝：`deploy/mac/setup.sh` 已經裝好同一版，用 `deploy/mac/py.sh` 代替 `python3`。
+
 ```python
 from rfdetr import RFDETRLarge
 from PIL import Image

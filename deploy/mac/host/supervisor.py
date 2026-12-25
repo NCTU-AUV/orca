@@ -7,7 +7,8 @@ simulator 容器（box/simulator.py）連進來就開始模擬，連線斷掉（
 
 只聽 127.0.0.1（OrbStack 會把容器的 host.docker.internal 轉過來）。一行一個 JSON：
     {"cmd": "sim", "world": "sauvc_qual.sdf", "underwater": "1", "gui": "0", "gz_ip": "...", "gz_partition": "..."}
-    {"cmd": "ping"}     回 {"root": ..., "pid": ...}
+    {"cmd": "gui"}      Gazebo 視窗被關掉了就再開一個（run.sh）
+    {"cmd": "ping"}     回 {"root": ..., "pid": ..., "rev": 啟動時程式的指紋}，common.sh 靠它判斷要不要重開
     {"cmd": "quit"}     關掉模擬與自己
 sim 連線之後一直回傳文字：各程式的輸出；ArduSub 可以連了會有一行 @READY。
 由 common.sh 的 native_up 啟動，down.sh 結束。
@@ -27,6 +28,7 @@ ENV = MAC / '.pixi' / 'envs' / 'gz'
 INFER_PYTHON = MAC / '.pixi' / 'envs' / 'infer' / 'bin' / 'python3'    # 跟 Gazebo 分開，見 pixi.toml
 NATIVE = MAC / '.native'
 WORLDS = ROOT / 'sim' / 'worlds'
+REV = os.environ.get('ORCA_MAC_REV', '')
 LOGS = ROOT / 'deploy' / 'sim' / 'logs' / 'sim'     # 跟 Linux 的 simulator 容器（/logs）同一個地方
 PORT = int(os.environ.get('ORCA_MAC_PORT', '5790'))
 MAVLINK_PORT = 5760                         # ArduSub SITL 的 SERIAL0
@@ -68,6 +70,19 @@ def gz_env(req):
     return env
 
 
+def patched(env, *libs):
+    """載入修正 Gazebo 的小程式（plugins/）。要直接用 ruby 執行 gz：經過 #!/usr/bin/env 的話 macOS 會拿掉 DYLD_* 變數。"""
+    return {**env, 'DYLD_INSERT_LIBRARIES': ':'.join(str(NATIVE / 'build' / f'lib{lib}.dylib') for lib in libs)}
+
+
+def build_thrust_curve(env):
+    """sim/plugins 改過就重編，跟 Linux 上每次都會 build 映像一樣。沒改的話 0.02 秒。"""
+    r = subprocess.run([str(ENV / 'bin' / 'cmake'), '--build', str(NATIVE / 'build' / 'thrust_curve')], env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode:
+        raise ValueError('sim/plugins/thrust_curve 編譯失敗：\n' + r.stdout.decode(errors='replace')[-3000:])
+
+
 def world_file(req):
     path = (WORLDS / req['world']).resolve()
     if WORLDS not in path.parents or not path.is_file():
@@ -96,15 +111,14 @@ class Sim:
         self.emit = emit
         self.lock = threading.Lock()
         self.core, self.all = [], []
+        self.gui, self.stopped = None, False
         check_discovery_ports()
         world, env = world_file(req), gz_env(req)
-        gz = str(ENV / 'bin' / 'gz')
-        self.spawn('gz', [gz, 'sim', '-s', '-r', '-v', '3', str(world)], env, core=True)
+        self.gz, self.env = [str(ENV / 'bin' / 'ruby'), str(ENV / 'bin' / 'gz'), 'sim'], env
+        build_thrust_curve(env)
+        self.spawn('gz', [*self.gz, '-s', '-r', '-v', '3', str(world)], patched(env, 'inet_ntoa'), core=True)
         if str(req.get('gui', '0')) == '1':
-            # 關掉視窗不影響模擬。直接用 ruby 執行 gz：經過 #!/usr/bin/env 的話 macOS 會拿掉 DYLD_* 變數
-            hide = NATIVE / 'build' / 'libhide_ogre_window.dylib'       # 見 plugins/hide_ogre_window.m
-            self.spawn('gui', [str(ENV / 'bin' / 'ruby'), gz, 'sim', '-g', '-v', '2'],
-                       {**env, 'DYLD_INSERT_LIBRARIES': str(hide)} if hide.is_file() else env)
+            self.gui = self.spawn_gui()
         run = LOGS / 'ardusub'
         run.mkdir(parents=True, exist_ok=True)
         # 參數同 sim/start.sh
@@ -112,6 +126,8 @@ class Sim:
             str(NATIVE / 'bin' / 'ardusub'), '-S', '-w', '--model', 'JSON', '--speedup', '1',
             '--defaults', str(ROOT / 'firmware' / 'ardusub' / 'sitl.parm'), '-I0'], env, core=True, cwd=run,
             log=run / 'ardusub.out')
+        # 用電池時，沒人碰的 Mac 幾分鐘就睡著，任務會莫名逾時。闔上螢幕還是會睡
+        self.spawn('caffeinate', ['/usr/bin/caffeinate', '-i', '-w', str(self.ardusub.pid)], env)
 
     def spawn(self, name, cmd, env, core=False, cwd=None, log=None):
         out = open(log, 'wb') if log else subprocess.PIPE
@@ -125,6 +141,15 @@ class Sim:
         if core:
             self.core.append((name, p))
         return p
+
+    def spawn_gui(self):
+        return self.spawn('gui', [*self.gz, '-g', '-v', '2'], patched(self.env, 'inet_ntoa', 'hide_ogre_window'))
+
+    def reopen_gui(self):
+        """視窗關掉了（不影響模擬）就再開一個。一開始沒開視窗的不管：GUI=0 改成 GUI=1 時，compose 會重建 simulator，整個重開。"""
+        with self.lock:
+            if self.gui and self.gui.poll() is not None and not self.stopped:
+                self.gui = self.spawn_gui()
 
     def pump(self, name, p):
         for line in p.stdout:
@@ -144,6 +169,7 @@ class Sim:
 
     def stop(self):
         with self.lock:
+            self.stopped = True
             # 直接 KILL，它們都沒有要收尾的東西。Gazebo 的訊號 handler 會配置記憶體，SIGINT 剛好落在 malloc 途中時
             # macOS 會讓它當掉、跳出「ruby 意外結束」；ardusub 等不到 Gazebo 的資料時不理 SIGTERM
             for _, p in self.all:
@@ -183,7 +209,13 @@ class Supervisor:
                 req = json.loads(f.readline() or b'{}')
                 cmd = req.get('cmd')
                 if cmd == 'ping':
-                    conn.sendall(json.dumps({'root': str(ROOT), 'pid': os.getpid()}).encode() + b'\n')
+                    conn.sendall(json.dumps({'root': str(ROOT), 'pid': os.getpid(), 'rev': REV},
+                                            ensure_ascii=False).encode() + b'\n')
+                elif cmd == 'gui':
+                    with self.sim_lock:
+                        if self.sim:
+                            self.sim.reopen_gui()
+                    conn.sendall(b'{"ok": true}\n')
                 elif cmd == 'quit':
                     conn.sendall(b'{"ok": true}\n')
                     self.quit.set()
@@ -249,19 +281,21 @@ class Supervisor:
         server.settimeout(0.5)
         threading.Thread(target=self.keep_infer, daemon=True).start()
         print(f'supervisor {os.getpid()} 聽 127.0.0.1:{PORT}', flush=True)
-        while not self.quit.is_set():
-            try:
-                conn, _ = server.accept()
-            except TimeoutError:
-                continue
-            conn.settimeout(None)
-            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
-        server.close()
-        if self.sim:
-            self.sim.stop()
-        if self.infer and self.infer.poll() is None:
-            self.infer.terminate()
-            self.infer.wait()
+        try:
+            while not self.quit.is_set():
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    continue
+                conn.settimeout(None)
+                threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+        finally:
+            server.close()
+            if self.sim:
+                self.sim.stop()
+            if self.infer and self.infer.poll() is None:
+                self.infer.terminate()
+                self.infer.wait()
 
 
 if __name__ == '__main__':
