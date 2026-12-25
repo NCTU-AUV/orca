@@ -169,7 +169,7 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 cd src/orca_mission
 python3 -m pytest test                   # 行為樹測試：含用簡化模型跑完整過門的情境，CI 也會跑；要有 py_trees（或在 mission 容器裡跑）
 cd ../orca_bridge
-python3 -m pytest test                   # auv_adapter、bridge.sh 的上鎖：只能在 mission 容器裡跑，沒有 ROS、mavros_msgs 就跳過
+python3 -m pytest test                   # auv_adapter、bridge.sh 的上鎖：只能在 mission 容器裡跑，缺套件就跳過
 ```
 
 - `src/` 會掛進容器，而且 workspace 用 `--symlink-install` build，改 `.py` 之後重開該服務就生效。改了 `.msg`、`package.xml`、`setup.py` 或 Dockerfile 才要 `docker compose build`。

@@ -1,7 +1,7 @@
 """上鎖不能漏：auv_adapter 收到 DISARM、被停掉、上層停送指令時，一定要送出上鎖；bridge.sh 要等它上鎖才停 mavros。
 
 跑真的 auv_adapter、bridge.sh（子行程）對一個假的 mavros，經過真的 ROS，所以要在容器裡跑（orca-mission 有 pytest），
-沒有 ROS 的環境整個檔案跳過。用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
+缺套件的環境（例如 CI）整個檔案跳過。用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
 
     cd src/orca_bridge && python3 -m pytest test
 """
@@ -14,23 +14,27 @@ import time
 
 import pytest
 
-rclpy = pytest.importorskip('rclpy')
-for name in ('orca_msgs.msg', 'mavros_msgs.msg'):
-    pytest.importorskip(name)
+try:
+    import rclpy
+    from mavros_msgs.msg import ManualControl, State
+    from mavros_msgs.srv import CommandBool, SetMode
+    from orca_msgs.msg import AuvControl
+    from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
+    from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Imu
+    ARM, DISARM, NO_CHANGE = AuvControl.ARM, AuvControl.DISARM, AuvControl.ARM_NO_CHANGE
+    MISSING = ''
+except ImportError as e:
+    MISSING = str(e)
 
-from mavros_msgs.msg import ManualControl, State  # noqa: E402
-from mavros_msgs.srv import CommandBool, SetMode  # noqa: E402
-from orca_msgs.msg import AuvControl  # noqa: E402
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup  # noqa: E402
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor  # noqa: E402
-from rclpy.qos import qos_profile_sensor_data  # noqa: E402
-from sensor_msgs.msg import Imu  # noqa: E402
+# 不用 pytest.importorskip，理由見 src/orca_mission/test/test_interrupt.py
+pytestmark = pytest.mark.skipif(bool(MISSING), reason=f'要在 mission 容器裡跑：{MISSING}')
 
 DOMAIN = 60 + os.getpid() % 40
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHILD = os.path.join(HERE, 'adapter_child.py')
 BRIDGE_SH = os.path.join(HERE, '..', 'scripts', 'bridge.sh')
-ARM, DISARM, NO_CHANGE = AuvControl.ARM, AuvControl.DISARM, AuvControl.ARM_NO_CHANGE
 
 # bridge.sh 用到的 ros2：pkg prefix 給測試的資料夾，run mavros 換成只記下「被停掉」時間的程式。
 # mavros_dies 這個檔案存在時就自己結束（當掉）
