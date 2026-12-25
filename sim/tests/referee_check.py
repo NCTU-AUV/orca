@@ -6,6 +6,7 @@
 以及該擋住的有擋住（門、起始區的框）、該撞得動的撞得動（flare 被撞歪、橘色 flare 自己回正）。
 不經過飛控：ArduSub 在跑但沒解鎖，推進器不出力，船完全由這支程式擺布，所以結果可以重現。
 推船用世界檔裡的 ApplyLinkWrench（/world/<名稱>/wrench/persistent），瞬移用 /world/<名稱>/set_pose。
+推多久、等多久都用模擬時間算：機器跑不到即時（real_time_factor < 1）時，船被推的距離還是一樣。
 
 用 deploy/sim/referee_check.sh 跑（它會把兩個世界各起一次；SEED=7 時決賽用隨機佈局）。flare 的順序、
 drum 的種類從世界檔讀，所以隨機佈局也能檢查。單獨跑：
@@ -40,6 +41,7 @@ SIM_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SIM_DIR)
 from gzreq import Requester  # noqa: E402
 HOLD_Z = -4.3           # 抵銷船的淨浮力的力 [N]（帶著球時約 4.2 N、放掉後約 5.8 N）
+STALL_S = 20.0          # 模擬時間這麼久（牆上時間）沒前進，當成模擬停了
 
 
 def yaw_quat(yaw):
@@ -73,6 +75,7 @@ class Check(Node):
         self.events = []
         self.state = {}
         self.poses = {}
+        self.sim_t = None       # 模擬時間 [s]（dynamic_pose/info 的時間戳記）
         self.lock = threading.Lock()
         latched = QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -102,6 +105,7 @@ class Check(Node):
         self.state = json.loads(msg.data)
 
     def on_poses(self, msg):
+        self.sim_t = msg.header.stamp.sec + msg.header.stamp.nsec * 1e-9
         for p in msg.pose:
             if p.name == 'tube':            # 橘色 flare 的浮管（名稱只有它一個）
                 q = p.orientation
@@ -112,9 +116,23 @@ class Check(Node):
                 self.poses[p.name] = (p.position.x, p.position.y, p.position.z, tilt)
 
     def spin(self, seconds):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
+        """等 seconds 秒（模擬時間）。"""
+        self.spin_until(lambda: False, seconds)
+
+    def spin_until(self, done, timeout):
+        """等到 done() 不是 None／False，或過了 timeout 秒（模擬時間）。回傳 done() 的值。"""
+        start = last = self.sim_t
+        moved = time.monotonic()
+        while True:
+            result = done()
+            if result or (start is not None and last - start >= timeout):
+                return result
             rclpy.spin_once(self, timeout_sec=0.02)
+            if self.sim_t != last:
+                last, moved = self.sim_t, time.monotonic()
+                start = last if start is None else start
+            elif time.monotonic() - moved > STALL_S:
+                raise RuntimeError(f'模擬時間 {STALL_S:.0f} 秒沒有前進：模擬有在跑嗎？')
 
     def release_ball(self):
         """呼叫 /ball_dropper/set_hold false（sim_dropper），等回覆最多 5 秒。"""
@@ -206,16 +224,12 @@ class Check(Node):
 
     # ---- 斷言
     def wait(self, event, timeout, **match):
-        """等到一個符合的事件（從上一次 reset 之後算起）。回傳事件或 None。"""
-        end = time.monotonic() + timeout
-        while True:
+        """等到一個符合的事件（從上一次 reset 之後算起），最多 timeout 秒模擬時間。回傳事件或 None。"""
+        def find():
             with self.lock:
-                for e in self.events:
-                    if e['event'] == event and all(e.get(k) == v for k, v in match.items()):
-                        return e
-            if time.monotonic() > end:
-                return None
-            rclpy.spin_once(self, timeout_sec=0.02)
+                return next((e for e in self.events if e['event'] == event
+                             and all(e.get(k) == v for k, v in match.items())), None)
+        return self.spin_until(find, timeout)
 
     def expect(self, title, event, timeout=8.0, **match):
         e = self.wait(event, timeout, **match)
@@ -257,6 +271,15 @@ class Check(Node):
         self.expect('碰到導航門扣 2 分', 'penalty_gate', points=-2)
         v = self.vehicle_arena()
         self.record('導航門的柱子把船擋住', v[1] < gate[1], f'船在 arena y = {v[1]:.2f}，門在 y = {gate[1]:.2f}')
+        # 橫桿（水面下 0.52 m）：z = -0.71 時只碰得到浮力體高出 CAD 外框的那 7 cm，外框在桿子底下約 3 cm。
+        # 推力不要加大：桿子勾住船頂會讓船傾斜，傾太多外框的邊緣也會碰到，就測不到這一段了。
+        # 要在放球之前做：球放掉後 HOLD_Z 抵銷不完浮力，船會慢慢上浮，高度就不對了
+        for n, (way, heading) in enumerate((('正面', math.pi / 2), ('側面', 0.0)), start=2):
+            self.teleport(gate[0], gate[1] - 0.5, -0.71, heading)
+            self.push(fy=15, seconds=3.0)
+            v = self.vehicle_arena()
+            self.expect(f'{way}撞到導航門的橫桿（只碰到船頂）扣 2 分', 'penalty_gate', 2.0, points=-2, touches=n)
+            self.record(f'導航門的橫桿把船擋住（{way}）', v[1] < gate[1], f'船在 arena y = {v[1]:.2f}、z = {v[2]:.2f}，門在 y = {gate[1]:.2f}')
         self.teleport(gate[0], gate[1] - 1.0, -1.2, math.pi / 2)
         self.push(fy=25, seconds=3.0)       # 約到 y = 13.5：再遠可能撞到隨機擺在 y ≥ 14.4 m 的 flare
         self.expect('穿過導航門 15 分', 'gate_passed', points=15)
@@ -307,7 +330,7 @@ class Check(Node):
         e = self.expect('在 Surfacing Square 內上浮、沒碰框：5 + 20 分', 'surfaced', 15.0, points=25)
         end = self.expect('上浮後這次結束', 'run_ended', reason='surfaced')
         score = end['score'] if end else None
-        want = 15 - 2 - 5 - 5 + 60 + 60 + drum_pts + 25
+        want = 15 - 3 * 2 - 5 - 5 + 60 + 60 + drum_pts + 25
         self.record(f'總分 = {want}', score == want, f'裁判的分數 {score}')
 
         # 橘色 flare：碰到就 abort；放開後自己回正

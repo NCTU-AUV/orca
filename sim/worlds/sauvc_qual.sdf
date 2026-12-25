@@ -40,7 +40,7 @@
     <!-- 更新模型裡的 IMU 感測器（ArduPilotPlugin 讀它） -->
     <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
 
-    <!-- 碰撞事件：船的 contact sensor（model://orca_cam 的 bumper_link）→ gz topic /orca/contacts -->
+    <!-- 碰撞事件：船的 contact sensor（model://orca_cam 的 bumper_link、model://orca 的浮力體）→ gz topic /orca/contacts -->
     <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
 
     <!-- 對物體施力（測試、排錯時推船用；sim/tests/referee_check.py 靠它）。平常沒人發指令就沒有作用：
