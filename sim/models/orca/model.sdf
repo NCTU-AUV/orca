@@ -21,10 +21,14 @@
         <inertia><ixx>0.2</ixx><iyy>0.5</iyy><izz>0.5</izz></inertia>
       </inertial>
 
-      <!-- 唯一的 collision，同時是 Buoyancy 計算排水體積的形狀：0.024 m^3 → 浮力約 235 N -->
+      <!-- 唯一的 collision，同時是 Buoyancy 計算排水體積的形狀：0.024 m^3 → 浮力約 235 N。
+           直立圓柱，高度與水平截面積（0.12 m^2）同原本 0.6 x 0.2 x 0.2 的盒子，浮在水面的深度不變。
+           **不要改回 box**：gz-math 7.6～7.7 算 box 的浮心時，roll 或 pitch 很小但不是 0（約 1e-7 rad 以下）會算到
+           好幾公里外，船在水面會突然被甩飛。半徑也不要隨便改：0.1953125 = 25/128，平方在 double 裡沒有捨入誤差；
+           arm64 上大約一半的半徑（例如 0.195441）會算出 NaN。見 docs/sim/notes.md「資格賽出發時船被甩飛」。 -->
       <collision name="main_body_buoyancy">
         <pose>0 0 0.115 0 0 0</pose>
-        <geometry><box><size>0.6 0.2 0.2</size></box></geometry>
+        <geometry><cylinder><radius>0.1953125</radius><length>0.200263</length></cylinder></geometry>
       </collision>
 
       <!-- 外觀：CAD 的網格，pose 由 tools/cad/sldasm_mesh.py 印出。推進器的外殼也放在 base_link
