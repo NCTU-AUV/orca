@@ -13,7 +13,7 @@
 AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、浮上來；另外人可以拿掉磁鐵（kill switch）讓船上鎖：
 
 1. `orca_mission`：樹結束（完成、逾時、失敗）、程式出錯、收到 SIGTERM（`./stop.sh`）都會 MANUAL、全 0、上鎖。
-2. `auv_adapter`：上層 5 秒沒送 `/auv_control`（mission 被強制結束、沒走收尾）就上鎖。
+2. `auv_adapter`：上層 5 秒沒送 `/auv_control`（mission 被強制結束、沒走收尾）就上鎖。`fc_adapter` 容器被停掉時也先送中位、上鎖，才停 mavros。
 3. 飛控：3 秒收不到搖桿指令（`FS_PILOT_INPUT 2`，mavros 或 adapter 掛掉、Jetson 當機）、5 秒沒有地面站心跳（`FS_GCS_ENABLE 2`）就上鎖。
 
 閉迴路放在飛控，是因為飛控內部約 400 Hz，而上層經 mavproxy 拿到的遙測只有 20 Hz，還多了 USB 網卡和筆電的延遲，不適合在上層做姿態和深度的閉迴路。水平方向（前後、左右）目前沒有感測器，是開迴路。

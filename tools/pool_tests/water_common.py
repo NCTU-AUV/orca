@@ -85,6 +85,7 @@ class Tester(Node):
 
         # 收到的資料
         self.state = None
+        self.state_t = -math.inf    # 收到 state 的時間（monotonic）
         self.pwm = None
         self.fc_depth = None        # 飛控座標，往下為正
         self.yaw_enu = None         # rad，ROS 慣例：逆時針為正
@@ -94,8 +95,7 @@ class Tester(Node):
 
         self.pub = self.create_publisher(AuvControl, '/auv_control', 10)
         self.zero_client = self.create_client(Trigger, '/auv_adapter/zero')
-        self.create_subscription(State, '/mavros/state',
-                                 lambda m: setattr(self, 'state', m), qos_profile_sensor_data)
+        self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
         self.create_subscription(RCOut, '/mavros/rc/out',
                                  lambda m: setattr(self, 'pwm', list(m.channels[:8])),
                                  qos_profile_sensor_data)
@@ -134,6 +134,10 @@ class Tester(Node):
 
     # ---------- 接收與換算 ----------
 
+    def on_state(self, msg):
+        self.state = msg
+        self.state_t = time.monotonic()     # 最後才設：disarmed_since() 在另一條執行緒讀
+
     def on_imu(self, msg):
         q = msg.orientation
         self.yaw_enu = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
@@ -152,6 +156,11 @@ class Tester(Node):
 
     def armed(self):
         return self.state is not None and self.state.armed
+
+    def disarmed_since(self, t):
+        """t（time.monotonic()）之後收到的狀態顯示已上鎖。/mavros/state 跟著飛控心跳，只有 1 Hz，手上那筆可能是
+        解鎖前的；沒連線時的 armed=false 也不算（mavros 跟飛控斷線時會發一筆）。"""
+        return self.state_t > t and self.state.connected and not self.state.armed
 
     def depth(self):
         if self.fc_depth is None or self.surface is None:
@@ -255,7 +264,8 @@ class Tester(Node):
         self.mode = MANUAL
         self.sending = True
         self.send_arm(AuvControl.DISARM)
-        ok = wait_until(lambda: not self.armed(), 5.0)
+        settle = time.monotonic() + 0.5     # 至少送 0.5 秒，之後收到的狀態才算數
+        ok = wait_until(lambda: self.disarmed_since(settle), 5.0)
         print('飛控已上鎖，船會浮上來' if ok else '飛控沒有上鎖！用 QGC 或 kill switch 處理')
 
 

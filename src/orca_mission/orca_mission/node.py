@@ -75,6 +75,8 @@ TICK_HZ = 10
 SURFACE_DEPTH = 0.05    # 收尾等上浮：深度（相對歸零時的水面）≤ 這個值、
 SURFACE_HOLD_S = 1.0    # 持續這麼久算浮上來了
 SURFACE_TIMEOUT = 30.0  # 最多等幾秒
+FINISH_MIN_S = 0.5      # 收尾：至少送這麼久的 MANUAL，這之後收到的飛控狀態才算數
+NEXT_STATE_S = 1.5      # /mavros/state 跟著飛控心跳，1 Hz：最多等這麼久會有下一筆
 KILL_SWITCH_STALE_S = 1.0   # /kill_switch 是 10 Hz，超過這麼久沒收到當成不知道
 MODES = {'MANUAL': AuvControl.MODE_MANUAL, 'DEPTH_HOLD': AuvControl.MODE_DEPTH_HOLD}
 ARMS = {'': AuvControl.ARM_NO_CHANGE, 'ARM': AuvControl.ARM, 'DISARM': AuvControl.DISARM}
@@ -146,6 +148,7 @@ class MissionNode(Node):
         self.flare_order = ''           # 水下通訊收到的 flare 順序（config 的 comms.flare_order_topic）
         self.snap = self.snapshot()
         self.was_armed = False
+        self.state_seen = -math.inf     # 最後一次收到 /mavros/state（time.monotonic()）
         self.done = None                # (成功與否, 訊息)，樹結束或中止後才有
         self.last_tip = None
 
@@ -205,6 +208,7 @@ class MissionNode(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def on_state(self, m):
+        self.state_seen = time.monotonic()
         self.vehicle.on_state(self.now(), m.connected, m.armed, m.mode)
 
     def on_imu(self, m):
@@ -463,25 +467,29 @@ def main(argv=None):
         node.end(False, f'程式出錯：{type(e).__name__}: {e}')
     finally:
         # 收尾：TaskRunner 繼續送 MANUAL＋DISARM，等飛控上鎖（最多 5 秒）。
-        # 再按 Ctrl-C 就不等上鎖，但至少送 0.5 秒：連按兩次時 DISARM 也一定送得出去
+        # 上鎖沒有只看收尾開始 FINISH_MIN_S 之後收到的狀態：之前的可能是舊的（剛解鎖、還沒更新），
+        # 沒連線時的 armed=false 也不算（mavros 跟飛控斷線時會發一筆）。
+        # 再按 Ctrl-C 就不等上鎖，只等到下一筆狀態。至少送 FINISH_MIN_S：連按兩次時 DISARM 也一定送得出去
         if node.done is None:
             node.end(False, '結束')
         finishing = node.runner.mode == Mode.FINISH
         deadline = time.monotonic() + 5.0
-        settle = time.monotonic() + 0.5
-        skip = False
+        settle = time.monotonic() + FINISH_MIN_S
+        skip = disarmed = False
         while finishing and time.monotonic() < deadline:
             try:
                 executor.spin_once(timeout_sec=0.05)
             except Exception:
                 traceback.print_exc()
             skip = interrupted() or skip
-            if time.monotonic() > settle and (skip or not node.vehicle.armed):
+            fresh = node.state_seen > settle
+            disarmed = fresh and node.vehicle.connected and not node.vehicle.armed
+            if disarmed or skip and (fresh or time.monotonic() > settle + NEXT_STATE_S):
                 break
         if finishing:
-            print('飛控已上鎖，船會浮上來' if not node.vehicle.armed
+            print('飛控已上鎖，船會浮上來' if disarmed
                   else '飛控沒有上鎖！用 QGC 或 kill switch 處理', flush=True)
-            if not node.vehicle.armed:
+            if disarmed:
                 wait_surface(node, executor)
         print(f'記錄在 {log_path}', flush=True)
         ok = node.done[0]

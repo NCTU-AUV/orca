@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # 一起跑 mavros 與 auv_adapter，給容器當 command 用：bridge.sh <rpi_relay|sitl|serial>
 #
-# 停止時（docker compose stop/down 送 SIGTERM）先 SIGINT 給 auv_adapter，讓它走 Ctrl-C 的收尾
-# （送中位、上鎖），等它結束再停 mavros（上鎖要經過 mavros）。任何一個自己結束，整個就結束。
+# 停止時（docker compose stop/down 送 SIGTERM）先停 auv_adapter，讓它走收尾（送中位、上鎖），
+# 等它結束再停 mavros（上鎖要經過 mavros）。任何一個自己結束，整個就結束，容器的 restart 才會重開。
+# 收尾通常不到 1 秒，最久約 8 秒（mavros 掛掉，見 auv_adapter 的 shutdown），compose 的 stop_grace_period 給 20 秒。
+#
+# 停 auv_adapter 用 SIGTERM，不用 SIGINT：用 & 啟動的程式一開始會忽略 SIGINT，auv_adapter 還在載入、
+# 沒裝好 handler 時（約 1 秒）收到的就不見了，下面會永遠卡在 wait。SIGTERM 在那時會直接結束它，還沒送過任何指令，沒關係。
 set -u
 LINK=${1:?usage: bridge.sh <rpi_relay|sitl|serial>}
 SHARE=$(ros2 pkg prefix orca_bridge)/share/orca_bridge
@@ -13,7 +17,7 @@ ros2 run mavros mavros_node --ros-args --params-file "$SHARE/config/mavros_$LINK
 MAVROS=$!
 "$ADAPTER_BIN" &
 ADAPTER=$!
-trap 'kill -INT $ADAPTER; wait $ADAPTER; kill -TERM $MAVROS; wait $MAVROS; exit 0' TERM INT
+trap 'kill -TERM $ADAPTER; wait $ADAPTER; kill -TERM $MAVROS; wait $MAVROS; exit 0' TERM INT
 wait -n
-kill -INT $ADAPTER 2>/dev/null; wait $ADAPTER
+kill -TERM $ADAPTER 2>/dev/null; wait $ADAPTER
 kill -TERM $MAVROS 2>/dev/null; wait $MAVROS
