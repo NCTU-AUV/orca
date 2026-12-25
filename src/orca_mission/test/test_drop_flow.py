@@ -13,12 +13,13 @@ import os
 import pytest
 from py_trees.common import Status
 
-from harness import BOTTOM, FXB, Done, DrumWorld, Harness, World
+from harness import BOTTOM, FRONT, FXB, Done, DrumWorld, Harness, World
 from orca_mission.bt.loader import read
 from orca_mission.task_runner import Mode
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
 DROP_BALL = os.path.join(TREES, 'drop_ball.yaml')
+DROP_BALL_MAT = os.path.join(TREES, 'drop_ball_mat.yaml')
 DROP_TEST = os.path.join(TREES, 'drop_test.yaml')
 
 
@@ -258,3 +259,101 @@ def test_approach_ramps_surge_and_sways_hard_enough():
     swaying = [c.sway for c in cmds if c.sway]
     assert swaying and swaying[0] >= 0.1, swaying[:5]                 # 先往右
     assert all(abs(v) >= 0.1 for v in swaying), swaying               # 不會小到落在死區
+
+
+class MatDrumWorld(DrumWorld):
+    """8×2 m 綠墊橫放在船前方（x ∈ [mat_x-1, mat_x+1], y ∈ [-4, +4]），前視只看得到 target_mat。
+
+    模擬傳統 CV 的「前視只追綠墊 → 底部沿綠墊掃出 blue_drum → 正上方放球」。
+    """
+
+    def __init__(self, mat_xy=(5.0, 0.0), drum_xy=(5.0, -3.0), has_drum=True, **kw):
+        super().__init__(drum_xy=drum_xy, **kw)
+        self.mat_xy = mat_xy
+        self.has_drum = has_drum
+
+    def _project_mat(self, cam_fn):
+        mx, my = self.mat_xy
+        pts = [cam_fn(mx + dx, my + dy) for dx in (-1.0, 1.0) for dy in (-4.0, 4.0)]
+        pts = [p for p in pts if p is not None]
+        if len(pts) < 2:
+            return None
+        u1 = max(0.0, min(p[0] for p in pts))
+        u2 = min(640.0, max(p[0] for p in pts))
+        v1 = max(0.0, min(p[1] for p in pts))
+        v2 = min(480.0, max(p[1] for p in pts))
+        if u2 - u1 < 15.0 or v2 - v1 < 10.0:
+            return None
+        return ('target_mat', 0.85, (u1 + u2) / 2.0, (v1 + v2) / 2.0, u2 - u1, v2 - v1)
+
+    def detect(self):
+        c, s = math.cos(math.radians(self.yaw)), math.sin(math.radians(self.yaw))
+        out = {FRONT.frame_id: [], BOTTOM.frame_id: []}
+
+        def proj_front(px, py):
+            dx, dy = px - self.x, py - self.y
+            fwd, right = dx * c + dy * s, -dx * s + dy * c
+            if fwd <= 0.3:
+                return None
+            down = self.floor - self.depth
+            return 320.0 + 462.0 * right / fwd, 240.0 + 462.0 * down / fwd
+
+        def proj_bottom(px, py):
+            h = self.floor - self.depth
+            if h <= 0.1:
+                return None
+            dx, dy = px - self.x, py - self.y
+            fwd, right = dx * c + dy * s, -dx * s + dy * c
+            return 320.0 + FXB * right / h, 240.0 - FXB * fwd / h
+
+        mat_front = self._project_mat(proj_front)
+        if mat_front is not None:
+            out[FRONT.frame_id].append(mat_front)
+        mat_bot = self._project_mat(proj_bottom)
+        if mat_bot is not None:
+            out[BOTTOM.frame_id].append(mat_bot)
+
+        if self.has_drum:
+            dx, dy = self.drum_xy[0] - self.x, self.drum_xy[1] - self.y
+            fwd, right = dx * c + dy * s, -dx * s + dy * c
+            h = self.floor - 0.3 - self.depth
+            if h > 0.1:
+                u, v, w = 320.0 + FXB * right / h, 240.0 - FXB * fwd / h, FXB * 0.6 / h
+                if 0 <= u <= 640 and 0 <= v <= 480:
+                    out[BOTTOM.frame_id].append((self.label, 0.9, u, v, w, w))
+        return out
+
+
+def test_drop_ball_mat_sweeps_left_and_drops():
+    """前視只看 target_mat 接近，到底部後往左掃出偏左 3 m 的藍桶並準確放球。"""
+    w = MatDrumWorld(mat_xy=(5.0, 0.0), drum_xy=(5.0, -3.0))
+    h = Harness(w, read(DROP_BALL_MAT))
+    h.run(max_s=150)
+    assert h.status == Status.SUCCESS, h.logs
+    assert h.task_order() == ['Dive', 'AlignTo', 'ApproachTarget', 'SweepMat', 'CenterOver', 'Hold'], h.task_order()
+    assert h.drop_xy is not None and not h.dropper_holding
+    miss = math.dist(h.drop_xy, w.drum_xy)
+    assert miss < 0.06, f'放球位置離 drum 中心 {miss:.2f} m'
+
+
+def test_drop_ball_mat_reverses_at_edge_to_find_right_drum():
+    """藍桶在右側 3 m：先往左掃到地毯盡頭後折返往右找到並投球。"""
+    w = MatDrumWorld(mat_xy=(5.0, 0.0), drum_xy=(5.0, 3.0))
+    h = Harness(w, read(DROP_BALL_MAT, {'sweep_sway': 0.3}))
+    h.run(max_s=180)
+    assert h.status == Status.SUCCESS, h.logs
+    assert h.drop_xy is not None and not h.dropper_holding
+    assert math.dist(h.drop_xy, w.drum_xy) < 0.06
+    sweep_sways = [c.sway for c in h.cmds('SweepMat')]
+    assert min(sweep_sways) < 0 and max(sweep_sways) > 0, '應先往左再折返往右'
+
+
+def test_drop_ball_mat_no_drum_fails_without_drop():
+    """綠墊上完全沒有目標藍桶：折返掃完後安全失敗，不放球。"""
+    w = MatDrumWorld(mat_xy=(5.0, 0.0), has_drum=False)
+    h = Harness(w, read(DROP_BALL_MAT, {'sweep_sway': 0.35}))
+    h.run(max_s=200)
+    assert h.status == Status.FAILURE, h.logs
+    assert h.drop_xy is None and h.dropper_holding, '沒找到目標不能放球'
+    assert 'CenterOver' not in h.task_order()
+    assert h.runner.mode == Mode.FINISH and not h.armed

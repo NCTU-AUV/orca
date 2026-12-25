@@ -179,3 +179,98 @@ class CenterOver(Task):
         if err <= p.tol:
             return stop
         return Command(-self.effort(ey, dy), self.effort(ex, dx), depth, self.yaw)
+
+
+class SweepMat(Task):
+    """鎖住深度與航向，沿著底部相機看到的綠色地毯左右平移（sway）掃描目標 drum。
+
+    前視在遠處對準整個 target_mat 接近後，船會停在地毯上方某處；
+    此時用底部相機左右掃描 8×2 m 的地毯找 blue_drum，同時依 target_mat 的 offset_y
+    微調 surge 讓船維持在 2 m 寬的地毯帶上。
+    一旦看到目標持續 confirm_s 秒即停船成功，交棒給 CenterOver 精準對位。
+    走到地毯邊緣（target_mat 消失 edge_lost_s 秒）或單程超時就反向，最多折返 max_reversals 次。
+    """
+
+    @dataclasses.dataclass
+    class Params:
+        labels: list = dataclasses.field(default_factory=lambda: ['blue_drum'])
+        mat_labels: list = dataclasses.field(default_factory=lambda: ['target_mat'])
+        camera: str = 'bottom'
+        min_score: float = 0.35
+        mat_min_score: float = 0.35
+        max_age: float = 0.5
+        confirm_s: float = 0.25         # 看到目標連續這麼久才算確認
+        sway: float = 0.20              # 左右掃描推力
+        initial_dir: float = -1.0       # -1 先往左、+1 先往右、0 依初始 mat.offset_x 決定
+        surge_gain: float = 0.35        # 依 mat.offset_y 修正前後位置，維持在地毯帶內
+        surge_min: float = 0.10
+        surge_max: float = 0.15
+        surge_deadband: float = 0.15
+        edge_lost_s: float = 1.0        # target_mat 消失這麼久視為走到地毯邊緣
+        reenter_s: float = 1.5          # 折返後至少過這麼久才允許再觸發邊緣折返
+        leg_timeout_s: float = 40.0     # 單程掃描上限（8 m 地毯在 sway 0.2 下約 20~30 s）
+        max_reversals: int = 2
+
+    def on_start(self, snap):
+        p = self.p
+        self.yaw = self.hold.target_yaw
+        if p.initial_dir == 0.0:
+            mat = snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
+            self.dir = math.copysign(1.0, mat.offset_x) if (mat is not None and mat.offset_x != 0.0) else -1.0
+        else:
+            self.dir = math.copysign(1.0, p.initial_dir)
+        self.reversals = 0
+        self.leg_t = snap.now
+        self.mat_lost_t = None
+        self.last_rev_t = snap.now
+        self.seen_mat_since_rev = True
+
+    def step(self, snap):
+        p = self.p
+        depth = self.hold.target_depth
+        stop = Command(0.0, 0.0, depth, self.yaw)
+        labels = _labels(p.labels)
+        target = snap.best(labels, p.camera, p.max_age, p.min_score)
+        if self.held(target is not None, snap.now, p.confirm_s):
+            return self.succeed(
+                f'{p.camera} 掃到 {target.label}（offset {target.offset_x:+.2f}, {target.offset_y:+.2f}）',
+                stop,
+            )
+        if target is not None:
+            self.feedback = f'確認 {target.label} 中（{target.score:.2f}）'
+            return stop
+
+        mat = snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
+        surge = 0.0
+        if mat is not None:
+            self.mat_lost_t = None
+            self.seen_mat_since_rev = True
+            if abs(mat.offset_y) > p.surge_deadband:
+                surge = -math.copysign(
+                    min(max(p.surge_gain * abs(mat.offset_y), p.surge_min), p.surge_max),
+                    mat.offset_y,
+                )
+        elif self.mat_lost_t is None:
+            self.mat_lost_t = snap.now
+
+        hit_edge = (
+            self.seen_mat_since_rev
+            and self.mat_lost_t is not None
+            and (snap.now - self.mat_lost_t) >= p.edge_lost_s
+            and (snap.now - self.last_rev_t) >= p.reenter_s
+        )
+        leg_done = (snap.now - self.leg_t) >= p.leg_timeout_s
+        if hit_edge or leg_done:
+            self.reversals += 1
+            if self.reversals > p.max_reversals:
+                return self.fail(f'沿綠墊掃描 {self.reversals - 1} 次折返仍找不到 {"/".join(labels)}', stop)
+            self.dir = -self.dir
+            self.leg_t = snap.now
+            self.last_rev_t = snap.now
+            self.mat_lost_t = None
+            self.seen_mat_since_rev = False
+
+        side = '右' if self.dir > 0 else '左'
+        mat_state = f'mat y={mat.offset_y:+.2f}' if mat is not None else f'離墊 {snap.now - (self.mat_lost_t or snap.now):.1f}s'
+        self.feedback = f'往{side}掃綠墊（折返 {self.reversals}/{p.max_reversals}，{mat_state}）'
+        return Command(surge, self.dir * p.sway, depth, self.yaw)

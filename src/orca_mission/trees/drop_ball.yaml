@@ -28,7 +28,7 @@ vars:
   blind_s: 15.0         # 前視看不到 drum 之後最多再直走幾秒等底部相機看到（0.5 m 深時模擬實測約 10 秒）
   aim_x: 0.0            # 電磁鐵正下方在底部相機畫面的位置（畫面中央 0、右緣／下緣 +1），裝好後在岸上量
   aim_y: 0.0
-  align_tol: 1.5        # 轉向對準的門檻 [deg]（drum 在前方 5 m 時約 13 cm）；接近時 sway 會再修
+  align_tol: 3.0        # 轉向對準的門檻 [deg]（drum 在前方 5 m 時約 26 cm）；接近時 sway 會再修
   center_tol: 0.08      # 正上方的門檻：drum 中心到 aim 的距離 [drum 直徑]，0.08 × 60 cm ≈ 5 cm
   confirm_drop: false   # true：開始前等 /ball_dropper/holding 回報吸住、放球要確認放開（要有 ball_dropper）
   ready_timeout: 60

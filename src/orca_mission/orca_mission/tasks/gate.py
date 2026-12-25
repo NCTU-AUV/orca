@@ -25,6 +25,9 @@ class AlignTo(Task):
     """原地轉 yaw，讓目標中心落在畫面水平中央。
 
     每一筆新的偵測：目標航向 = 拍攝當下的航向 + yaw_gain × 方位角（最多 yaw_step_max 度）。
+    方位超過 tol 且 yaw_step_min > 0 時至少領先 yaw_step_min 度：小角度誤差讓飛控輸出的 PWM
+    落在 T200 ±28 µs 死區裡轉不動（2026-12-11 drop_rfdetr 模擬：yaw_gain 0.5 在剩 -3.1° 時
+    只給飛控 -1.55°，PWM 落在 ±17 µs 死區卡了約 10 秒）。
     對準的判斷看「最近 stable_s 秒內看到的幀」，不要求連續：至少 min_frames 幀，而且這些幀的方位
     （絕對方位減掉現在的航向；拍攝當下的航向不知道時用畫面上的方位角）的中位數在 ± tol 內，
     就把目前的航向鎖成目標航向後結束。偶爾掉幾幀不會重新計時；只有一兩幀的誤判也不會被當成對準。
@@ -42,7 +45,8 @@ class AlignTo(Task):
         camera: str = 'front'
         min_score: float = 0.5
         max_age: float = 0.5            # 偵測超過這麼久就當作現在沒看到
-        yaw_gain: float = 0.5
+        yaw_gain: float = 0.8
+        yaw_step_min: float = 3.5       # 還沒進 tol 時目標航向至少領先這麼多度，避免掉進 T200 ±28 µs 死區（0 = 不設）
         yaw_step_max: float = 15.0
         tol: float = 3.0
         stable_s: float = 1.5           # 看最近這麼久的幀
@@ -75,7 +79,10 @@ class AlignTo(Task):
             if s.frame != self.last_frame:
                 self.last_frame = s.frame
                 base = s.heading if math.isfinite(s.heading) else snap.heading
-                self.target = wrap(base + clamp(p.yaw_gain * s.bearing, p.yaw_step_max))
+                step = clamp(p.yaw_gain * s.bearing, p.yaw_step_max)
+                if abs(s.bearing) > p.tol and p.yaw_step_min > 0:
+                    step = math.copysign(min(max(abs(step), p.yaw_step_min), p.yaw_step_max), s.bearing)
+                self.target = wrap(base + step)
                 self.recent.append((s.t, s.abs_bearing, s.bearing))
         self.recent = [r for r in self.recent if snap.now - r[0] <= p.stable_s]
         hold = Command(0.0, 0.0, self.hold.target_depth, self.target)

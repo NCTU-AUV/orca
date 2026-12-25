@@ -10,13 +10,15 @@
     START=drop SEED=7 WORLD=sauvc_final.sdf ./mission.sh flare_hit
 
 出發位置：
-    drop    投完球的位置：藍 drum 正上方的水面，船頭朝 arena +y（跟起始區一樣，所以歸零後的航向跟正式比賽相同）。
-            模擬「過門、投球之後接著撞柱」：
-            - 球已經投掉了：拿掉船底的球（model://dropper_ball）和吸住它的 DetachableJoint；
-            - 導航已經完成：<orca:referee after_navigation="true">，sim/referee.py 一開始就把 flare 順序
-              發到 /comms/flare_order，flare 的分數照算（不用先過門）。
-    drum    投球前的位置：藍 drum 前方 DRUM_AHEAD 公尺的水面，船頭朝 arena +y（正對 drum）。
-            單獨測投球（drop_ball）：球還吸在船上；導航一樣當作已經完成，投進 drum 的分數照算。
+    drop         投完球的位置：藍 drum 正上方的水面，船頭朝 arena +y（跟起始區一樣，所以歸零後的航向跟正式比賽相同）。
+                 模擬「過門、投球之後接著撞柱」：
+                 - 球已經投掉了：拿掉船底的球（model://dropper_ball）和吸住它的 DetachableJoint；
+                 - 導航已經完成：<orca:referee after_navigation="true">，sim/referee.py 一開始就把 flare 順序
+                   發到 /comms/flare_order，flare 的分數照算（不用先過門）。
+    drum         投球前的位置：藍 drum 前方 DRUM_AHEAD 公尺的水面，船頭朝 arena +y（正對 drum）。
+                 單獨測投球（drop_ball）：球還吸在船上；導航一樣當作已經完成，投進 drum 的分數照算。
+    before_drop  綠墊與藍 drum 中間前方 5.5 公尺的水面，船頭朝 arena +y，保留船底的球與電磁鐵接頭，
+                 並加上 after_navigation="true"，方便同時比較傳統 CV（drop_ball_mat）與 RF-DETR（drop_ball）。
 
 （XML 註解裡不能有兩個連續的減號，產生的註解不要寫指令列的選項。）
 輸出在 sim/worlds/generated/<輸入的檔名去掉 .sdf>_<出發位置>.sdf（不進 git），旁邊的 .start.json 是出發位置
@@ -33,7 +35,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from layout import GENERATED, WORLDS, extract, find  # noqa: E402
 
-STARTS = ('drop', 'drum')
+STARTS = ('drop', 'drum', 'before_drop')
 DRUM_AHEAD = 4.0     # START=drum：船在藍 drum 前方幾公尺出發（前視相機 0.5 m 深時看得到）
 
 
@@ -85,11 +87,22 @@ def to_drum(text):
                                         where=f'{blue["name"]} 前方 {DRUM_AHEAD:g} m')
 
 
+def to_before_drop(text):
+    lay = extract(text)
+    mx = sum(d['x'] for d in lay['drums']) / len(lay['drums'])
+    my = sum(d['y'] for d in lay['drums']) / len(lay['drums'])
+    blue = blue_drum(text)
+    x, y = (mx + blue['x']) / 2.0, my - 5.5
+    text = move_arena(text, x, y)
+    return after_navigation(text), dict(at='before_drop', x=x, y=y, heading='arena +y',
+                                        mat_center=[mx, my], where='綠墊正前方 5.5 m')
+
+
 def generate(world, at):
     src = os.path.join(WORLDS, world)
     with open(src) as f:
         text = f.read()
-    text, start = {'drop': to_drop, 'drum': to_drum}[at](text)
+    text, start = {'drop': to_drop, 'drum': to_drum, 'before_drop': to_before_drop}[at](text)
     stem = os.path.splitext(os.path.basename(world))[0]
     rel = f'{GENERATED}/{stem}_{at}.sdf'
     head = (f'<!--\n  由 tools/sim/start_at.py 從 sim/worlds/{world} 產生（出發位置 {at}），不要手改。\n'

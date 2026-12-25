@@ -6,6 +6,8 @@
 import math
 from types import SimpleNamespace
 
+import pytest
+
 from orca_mission.tasks import Status
 from orca_mission.tasks.flare import ApproachFlare
 from orca_mission.tasks.gate import AlignTo
@@ -90,6 +92,18 @@ def test_align_give_up_succeeds_only_if_recently_seen():
     task = AlignTo(labels=['red_flare'], tol=3.0, give_up_s=5.0, find_timeout=20.0)
     run(task, lambda i, t: sighting(t, i, bearing=10.0) if t < 2.0 else None, 10)
     assert task.status == Status.FAILED
+
+
+def test_align_pushes_past_yaw_deadzone():
+    """方位超過 tol 時目標航向至少領先 yaw_step_min，避免飛控掉進 T200 死區；進 tol 後不加領先角。"""
+    task = AlignTo(labels=['blue_drum'], tol=3.0, yaw_gain=0.8, yaw_step_min=3.5)
+    _, cmds = run(task, lambda i, t: sighting(t, i, label='blue_drum', bearing=-3.1), 0.3)
+    assert cmds[-1].target_yaw <= -3.5
+
+    task_in = AlignTo(labels=['blue_drum'], tol=3.0, yaw_gain=0.8, yaw_step_min=3.5)
+    _, cmds_in = run(task_in, lambda i, t: sighting(t, i, label='blue_drum', bearing=-1.0), 0.3)
+    assert abs(cmds_in[-1].target_yaw) < task_in.p.yaw_step_min
+    assert cmds_in[-1].target_yaw == pytest.approx(-0.8)
 
 
 # ---------- ApproachFlare ----------

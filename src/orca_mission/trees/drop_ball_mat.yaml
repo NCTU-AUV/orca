@@ -1,0 +1,95 @@
+# 沿綠墊投球（行為樹）：遠距前視只追穩定的綠色地毯（target_mat），到地毯上方後用底部相機掃出藍桶再對準放球。
+# 專為傳統 CV（tools/cv/drum_cv.py）設計，繞開前視遠距藍桶易與泳池青藍牆混淆的問題。
+#
+#   ros2 run orca_mission mission drop_ball_mat --no-checklist
+#   ros2 run orca_mission mission drop_ball_mat -p labels=[red_drum] -p depth=0.5
+name: drop_ball_mat
+description: >
+  歸零 → 解鎖 → 下潛 → 前視對準並接近綠墊（target_mat）直到底部相機看到綠墊 →
+  沿綠墊左右平移掃描直到找到目標 drum → 停在正上方 → 放球 → 停 → 上鎖。
+
+vars:
+  depth: 0.5
+  labels: [blue_drum]
+  mat_labels: [target_mat]
+  min_score: 0.5
+  bottom_min_score: 0.35
+  mat_min_score: 0.35
+  surge: 0.20
+  blind_s: 15.0
+  sweep_sway: 0.20
+  aim_x: 0.0
+  aim_y: 0.0
+  align_tol: 3.0
+  center_tol: 0.08
+  confirm_drop: false
+  ready_timeout: 60
+
+root:
+  type: Sequence
+  name: 沿綠墊投球
+  children:
+    - type: WaitReady
+      name: 等就緒
+      cameras: [front, bottom]
+      detections: true
+      dropper: $confirm_drop
+      timeout: $ready_timeout
+
+    - type: Confirm
+      name: 檢查清單
+      checklist:
+        - 球裝在電磁鐵上、吸住了
+        - 船浮在水面、靜止，船頭大致朝向綠墊，前視相機看得到 target_mat
+        - 繩子綁好，kill switch 在手邊
+        - QGC 的 joystick 關閉
+
+    - {type: Zero, name: 歸零}
+    - {type: Arm, name: 解鎖, depth: $depth}
+
+    - type: Sequence
+      name: 下水之後
+      timeout: 300
+      children:
+        - type: Dive
+          name: 下潛
+          depth: $depth
+          tol: 0.05
+          stable_s: 2.0
+          timeout: 60
+
+        - type: AlignTo
+          name: 轉向對準綠墊
+          labels: $mat_labels
+          min_score: $min_score
+          tol: $align_tol
+
+        - type: ApproachTarget
+          name: 接近綠墊
+          labels: $mat_labels
+          min_score: $min_score
+          stop_min_score: $mat_min_score
+          surge: $surge
+          blind_s: $blind_s
+          timeout: 90
+
+        - type: SweepMat
+          name: 沿綠墊掃描 drum
+          labels: $labels
+          mat_labels: $mat_labels
+          min_score: $bottom_min_score
+          mat_min_score: $mat_min_score
+          sway: $sweep_sway
+          timeout: 120
+
+        - type: CenterOver
+          name: 停到 drum 正上方
+          labels: $labels
+          min_score: $bottom_min_score
+          aim_x: $aim_x
+          aim_y: $aim_y
+          tol: $center_tol
+
+        - {type: DropBall, name: 放球, wait_s: 3.0, confirm: $confirm_drop}
+        - {type: Hold, name: 停, seconds: 2.0}
+        - {type: Finish, name: 上鎖}
