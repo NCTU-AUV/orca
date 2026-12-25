@@ -45,6 +45,8 @@
 怎麼判斷：
     碰撞   model://orca_cam 的 bumper_link 上有 contact sensor，訊息裡有對方 collision 的名稱
            （模型::link::collision）。模型是哪一種道具，從世界檔的 <include><uri> 查。
+           浮力體（model://orca 的 main_body_buoyancy）也有一顆，發到同一個 topic：它比外框高約 7 cm，
+           細的橫桿可能只碰到這一段。兩邊同時碰到同一個道具只算一次。
            放球機構的球（model://dropper_ball）也有 contact sensor（/orca/ball_contacts）：球還吸在船上時
            它是船最低的一點，它的接觸算成船的（vehicle_part = ball）；放開之後就不算了。
            同一個東西 0.5 秒內的斷續接觸算同一次。

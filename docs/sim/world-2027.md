@@ -142,12 +142,12 @@ docker compose exec sim_referee bash -ic 'ros2 topic echo /sim/referee/events'
 | `ball_in_drum` | 球停在 drum 裡：藍 30、裝 pinger 的紅 50、其他紅 10（只算第一顆） | 球靜止後在 drum 內側的圓柱範圍內；停在外面發 `ball_missed` |
 | `surfaced` | 上浮 +5，這次結束；過門後在 Surfacing Square 內上浮且整趟沒碰到框，再 +20 | 船下潛過、又在水面停 1 秒。附 `inside_square`、`square_touched` |
 | `submerged`、`left_start_zone` | 決賽：完全下潛、離開起始區（`submerged: false` 表示沒先下潛就走） | |
-| `contact_begin`、`contact_end` | 每一段接觸，含碰到的模型、collision、船的哪個部位 | |
+| `contact_begin`、`contact_end` | 每一段接觸，含碰到的模型、collision、船的哪個部位 | 船的部位（`vehicle_part`）是 `main_body_buoyancy` 時，碰到的是浮力體高出 CAD 外框的那約 7 cm |
 | `run_ended` | 這次結束（`surfaced`、`abort`、`failed`、`completed`），之後的事件 `points` 都是 0 | 資格賽附 `qual_points`（這次的資格賽分數） |
 
 規則沒寫清楚、這裡自己決定的：資格賽過門後上浮當成「結束、保留分數」；「過門之前做其他任務不算分」事件照發但 `points` 是 0、`counted: false`；`left_start_zone` 只回報，不扣分（規則沒有罰則）。
 
-**驗收**：`./referee_check.sh` 把兩個世界各起一次，用外力把船推去撞每一樣東西，檢查事件、分數，以及該擋住的有擋住（門、池壁、起始區的框）、該撞得動的撞得動（flare 被撞倒、橘色 flare 回正）。細節見 [`sim/tests/referee_check.py`](../../sim/tests/referee_check.py)。
+**驗收**：`./referee_check.sh` 把兩個世界各起一次，用外力把船推去撞每一樣東西，檢查事件、分數，以及該擋住的有擋住（門的柱子與橫桿、池壁、起始區的框）、該撞得動的撞得動（flare 被撞倒、橘色 flare 回正）。細節見 [`sim/tests/referee_check.py`](../../sim/tests/referee_check.py)。
 
 ## 放球
 

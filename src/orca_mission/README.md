@@ -60,7 +60,7 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 | `orca_mission/bt/loader.py` | YAML → py_trees，載入時檢查（節點種類、參數名稱、必填、型別） |
 | `orca_mission/bt/render.py` | YAML → Mermaid 流程圖（`render_tree` 指令） |
 | `config/orca.yaml` | 相機（frame_id、camera_info topic、安裝角度）、指令上限、水下通訊的 topic（`comms.flare_order_topic`） |
-| `test/` | 單元測試，以及用平面模型跑完整過門流程的測試（不需要 ROS） |
+| `test/` | 單元測試，以及用平面模型跑完整過門流程的測試（不需要 ROS）；`test_interrupt.py` 跑真的 mission，測中斷、出錯時會上鎖（要 ROS） |
 
 規則：
 
@@ -93,7 +93,7 @@ docker compose --profile mission run --rm mission render_tree gate_pass --svg /l
 ## 測試
 
 ```bash
-cd src/orca_mission && python3 -m pytest test        # 要有 py_trees；或在 mission 容器裡跑
+cd src/orca_mission && python3 -m pytest test        # 要有 py_trees；或在 mission 容器裡跑（test_interrupt.py 只有在這裡才會跑，沒有 ROS 就跳過）
 ```
 
 ## 已知限制
