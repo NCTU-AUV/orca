@@ -1,7 +1,7 @@
 """中斷（Ctrl-C、Ctrl-Z、SIGTERM）和程式出錯時，mission 一定要送出 MANUAL＋DISARM。
 
 跑真的 mission（子行程，mission_child.py）對一個假的飛控＋adapter，經過真的 ROS，所以要在 mission 容器裡跑；
-沒有 ROS 的環境整個檔案跳過。用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
+缺套件的環境（例如 CI）整個檔案跳過。用獨立的 ROS_DOMAIN_ID、只走本機：這些測試會送解鎖，不能碰到真的 fc_adapter。
 """
 import fcntl
 import os
@@ -14,17 +14,23 @@ import time
 
 import pytest
 
-rclpy = pytest.importorskip('rclpy')
-for name in ('orca_msgs.msg', 'mavros_msgs.msg', 'py_trees_ros', 'orca_session.session'):
-    pytest.importorskip(name)
+try:
+    import orca_session.session  # noqa: F401
+    import py_trees_ros  # noqa: F401
+    import rclpy
+    from mavros_msgs.msg import ManualControl, State
+    from orca_msgs.msg import AuvControl
+    from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Imu
+    from std_msgs.msg import Float64
+    from std_srvs.srv import Trigger
+    MISSING = ''
+except ImportError as e:
+    MISSING = str(e)
 
-from mavros_msgs.msg import ManualControl, State  # noqa: E402
-from orca_msgs.msg import AuvControl  # noqa: E402
-from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor  # noqa: E402
-from rclpy.qos import qos_profile_sensor_data  # noqa: E402
-from sensor_msgs.msg import Imu  # noqa: E402
-from std_msgs.msg import Float64  # noqa: E402
-from std_srvs.srv import Trigger  # noqa: E402
+# 不用 pytest.importorskip：它在 import 時就丟 Skipped，裝了 ROS 的 launch_testing 外掛時會讓整個 test/ 都收集不到
+pytestmark = pytest.mark.skipif(bool(MISSING), reason=f'要在 mission 容器裡跑：{MISSING}')
 
 DOMAIN = 60 + os.getpid() % 40
 CHILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mission_child.py')
