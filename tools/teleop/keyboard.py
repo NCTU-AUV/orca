@@ -87,6 +87,7 @@ class Teleop(Node):
         self.rec = False        # recorder 在不在（RECORDER_CHECK 秒查一次）
         self.rec_t = None
         self.state = None
+        self.state_t = -math.inf    # 收到 state 的時間（monotonic）
         self.fc_depth = None    # 飛控座標，往下為正
         self.yaw_enu = None     # rad，ROS 慣例：逆時針為正
         self.surface = None     # 歸零時的 fc_depth
@@ -100,13 +101,16 @@ class Teleop(Node):
         self.marker = Marker(self, 'keyboard')
         self.marks = 0
         self.zero_client = self.create_client(Trigger, '/auv_adapter/zero')
-        self.create_subscription(State, '/mavros/state',
-                                 lambda m: setattr(self, 'state', m), qos_profile_sensor_data)
+        self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
         self.create_subscription(Float64, '/mavros/global_position/rel_alt',
                                  lambda m: setattr(self, 'fc_depth', -m.data), qos_profile_sensor_data)
         self.create_subscription(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: setattr(self, 'adapter_t', time.monotonic()), 10)
+
+    def on_state(self, msg):
+        self.state = msg
+        self.state_t = time.monotonic()     # 最後才設：disarmed_since() 在另一條執行緒讀
 
     def on_imu(self, msg):
         q = msg.orientation
@@ -123,6 +127,11 @@ class Teleop(Node):
 
     def armed(self):
         return self.state is not None and self.state.armed
+
+    def disarmed_since(self, t):
+        """t（time.monotonic()）之後收到的狀態顯示已上鎖。/mavros/state 跟著飛控心跳，只有 1 Hz，手上那筆可能是
+        解鎖前的；沒連線時的 armed=false 也不算（mavros 跟飛控斷線時會發一筆）。"""
+        return self.state_t > t and self.state.connected and not self.state.armed
 
     def recording(self):
         """recorder（ros2 bag record）有沒有在跑。查節點清單要一點時間，隔 RECORDER_CHECK 秒才查一次。"""
@@ -392,13 +401,13 @@ def step(t, ui, max_depth):
 def finish(t):
     """MANUAL、全 0、DISARM，等飛控確認上鎖。"""
     print('結束：送 MANUAL、全 0、DISARM')
-    end = time.monotonic() + 5.0
+    start = time.monotonic()
     first = True
-    while time.monotonic() < end:
+    while time.monotonic() < start + 5.0:
         t.pub.publish(AuvControl(control_source=M.SW_MANUAL, mode=M.MODE_MANUAL,
                                  arm_command=M.DISARM if first else M.ARM_NO_CHANGE))
         first = False
-        if not t.armed() and time.monotonic() > end - 4.5:   # 至少送 0.5 秒
+        if t.disarmed_since(start + 0.5):   # 至少送 0.5 秒，之後收到的狀態才算數
             print('飛控已上鎖')
             return
         time.sleep(1.0 / RATE_HZ)
