@@ -46,6 +46,16 @@ def test_black_and_white():
         check(np.full((480, 640, 3), value, np.uint8), 704, 704)
 
 
+def test_writes_into_the_given_buffer():
+    """偵測節點給模型的輸入緩衝區，直接寫進去。每次都要整個蓋掉，不能留下上一張的。"""
+    out = np.full((1, 3, 704, 704), np.nan, np.float32)
+    rng = np.random.default_rng(1)
+    for _ in range(2):
+        rgb = rng.integers(0, 256, (480, 640, 3), np.uint8)
+        assert preprocess(rgb, 704, 704, out) is out
+        assert (out == preprocess(rgb, 704, 704)).all()
+
+
 @pytest.mark.parametrize('path', REFERENCE, ids=os.path.basename)
 def test_reference_image(path):
     check(cv2.cvtColor(cv2.imread(path), cv2.COLOR_BGR2RGB), 704, 704)

@@ -14,10 +14,17 @@
 模型只載入一次，各相機的影像輪流推論；每台只處理最新的一幀（佇列深度 1），
 推論比相機慢時舊幀直接丟掉，延遲不會累積。沒接的相機不會有影像，不影響其他台。
 
-畫框的影像只在有人訂閱時才產生（原始、JPEG 各自判斷），沒人看就不花時間。
+畫框的影像只在有人訂閱時才產生（原始、JPEG 各自判斷），沒人看就不花時間。畫框、壓 JPEG 在另一條執行緒做，
+不佔推論的時間；來不及時每台相機只留最新的一張。
 
 參數：weights（/model/checkpoint_best_total.pth）、threshold（0.4）、
-      image_topics、annotated_topics、publish_image（true）、jpeg_quality（80）
+      image_topics、annotated_topics、publish_image（true）、jpeg_quality（80）、
+      cv_threads（1：OpenCV 用幾條執行緒。影像小，多條省不了多少時間，CPU 卻多用將近一倍）
+
+每 5 秒印一次每台相機的幀率和各段的時間：
+  wait    拍攝到開始處理（曝光、USB、相機節點、傳輸、排隊）
+  infer   推論，TensorRT 時再分成前處理、GPU、後處理
+  total   拍攝到 /detections 發出去，和這段時間裡最久的一次
 
 推論後端看 weights 的副檔名：
   .pth    PyTorch（rfdetr 套件），筆電（deploy/laptop、deploy/sim）
@@ -26,6 +33,7 @@
 兩種的前後處理一樣，結果只差在 FP16 的數值誤差（ml/rfdetr/check_export.py 驗證）。
 """
 
+import threading
 import time
 
 import cv2
@@ -66,6 +74,68 @@ def load_model(weights):
     return TorchModel(weights)
 
 
+class Annotator:
+    """在另一條執行緒做畫框、壓 JPEG、發布。每台相機只留最新的一張，不會排隊。"""
+
+    def __init__(self, work, on_error):
+        self.work, self.on_error = work, on_error
+        self.jobs = {}                      # 相機 → 還沒做的那一張
+        self.wake = threading.Condition()
+        self.closed = False
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def put(self, camera, *job):
+        with self.wake:
+            self.jobs[camera] = job
+            self.wake.notify()
+
+    def run(self):
+        while True:
+            with self.wake:
+                self.wake.wait_for(lambda: self.jobs or self.closed)
+                if self.closed:
+                    return
+                job = self.jobs.pop(next(iter(self.jobs)))
+            try:
+                self.work(*job)
+            except Exception as e:          # 畫不出來只少一張圖，偵測照跑
+                self.on_error(e)
+
+    def close(self):
+        with self.wake:
+            self.closed = True
+            self.wake.notify()
+        self.thread.join(2.0)
+
+
+class Stats:
+    """一台相機這 5 秒的時間統計 [s]。"""
+
+    def __init__(self):
+        self.n = 0
+        self.wait = self.infer = self.total = self.worst = 0.0
+        self.stages = [0.0, 0.0, 0.0]
+
+    def add(self, wait, infer, total, stages):
+        self.n += 1
+        self.wait += wait
+        self.infer += infer
+        self.total += total
+        self.worst = max(self.worst, total)
+        for i, s in enumerate(stages or ()):
+            self.stages[i] += s
+
+    def line(self, seconds):
+        ms = [f'{s / self.n * 1000:.0f}' for s in (self.wait, self.infer, self.total)]
+        parts = ''
+        if any(self.stages):
+            pre, gpu, post = (f'{s / self.n * 1000:.1f}' for s in self.stages)
+            parts = f' (pre {pre}, gpu {gpu}, post {post})'
+        return (f'{self.n / seconds:.1f} fps, wait {ms[0]} ms, infer {ms[1]} ms{parts}, '
+                f'total {ms[2]} ms, worst {self.worst * 1000:.0f} ms')
+
+
 class Detector(Node):
     def __init__(self):
         super().__init__('detector')
@@ -79,6 +149,7 @@ class Detector(Node):
             raise ValueError('annotated_topics 要跟 image_topics 一樣多')
         self.publish_image = self.declare_parameter('publish_image', True).value
         self.jpeg_quality = int(self.declare_parameter('jpeg_quality', 80).value)
+        cv2.setNumThreads(int(self.declare_parameter('cv_threads', 1).value))
 
         self.get_logger().info(f'loading {weights} ...')
         self.model = load_model(weights)
@@ -96,23 +167,26 @@ class Detector(Node):
                     self.create_publisher(CompressedImage, out + '/compressed', 1))
             self.create_subscription(Image, topic, lambda m, p=pubs: self.on_image(m, p), qos)
 
-        self.n = 0
-        self.infer_sum = 0.0
-        self.lat_sum = 0.0
+        self.annotator = Annotator(self.annotate, lambda e: self.get_logger().error(
+            f'annotated image: {e}', throttle_duration_sec=5))
+        self.stats = {}                     # frame_id → Stats
+        self.report_t = time.monotonic()
         self.create_timer(5.0, self.report)
         self.get_logger().info(f'waiting for images on {", ".join(topics)}')
 
     def on_image(self, msg, pubs):
+        t0 = time.time()
         if msg.encoding not in ('rgb8', 'bgr8'):
             self.get_logger().warn(f'unsupported encoding {msg.encoding}', throttle_duration_sec=5)
             return
+        camera = msg.header.frame_id
         img = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)[:, :msg.width * 3]
-        img = img.reshape(msg.height, msg.width, 3)
-        rgb = img if msg.encoding == 'rgb8' else img[:, :, ::-1]
+        img = np.ascontiguousarray(img.reshape(msg.height, msg.width, 3))
+        rgb = img if msg.encoding == 'rgb8' else cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
-        t0 = time.time()
-        det = self.model.predict(np.ascontiguousarray(rgb), self.threshold)
         t1 = time.time()
+        det = self.model.predict(rgb, self.threshold)
+        t2 = time.time()
 
         out = Detection2DArray()
         out.header = msg.header
@@ -130,20 +204,22 @@ class Detector(Node):
             out.detections.append(d)
         self.pub_det.publish(out)
 
+        taken = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
+        self.stats.setdefault(camera, Stats()).add(
+            t0 - taken, t2 - t1, time.time() - taken, getattr(self.model, 'stages', None))
+        if self.publish_image and any(p.get_subscription_count() for p in pubs):
+            self.annotator.put(camera, rgb, det, msg.header, pubs)
+
+    def annotate(self, rgb, det, header, pubs):
+        """畫框的影像（原始、JPEG 各自有人訂閱才做）。在 Annotator 的執行緒跑。"""
         pub_img, pub_jpeg = pubs
-        want_raw = pub_img.get_subscription_count() > 0
-        want_jpeg = pub_jpeg.get_subscription_count() > 0
-        if self.publish_image and (want_raw or want_jpeg):
-            bgr = self.draw(rgb, det)
-            if want_raw:
-                pub_img.publish(self.to_image(bgr, msg.header))
-            jpeg = self.to_jpeg(bgr, msg.header) if want_jpeg else None
+        bgr = self.draw(rgb, det)
+        if pub_img.get_subscription_count():
+            pub_img.publish(self.to_image(bgr, header))
+        if pub_jpeg.get_subscription_count():
+            jpeg = self.to_jpeg(bgr, header)
             if jpeg is not None:
                 pub_jpeg.publish(jpeg)
-
-        self.n += 1
-        self.infer_sum += t1 - t0
-        self.lat_sum += time.time() - Time.from_msg(msg.header.stamp).nanoseconds / 1e9
 
     def draw(self, rgb, det):
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
@@ -178,15 +254,13 @@ class Detector(Node):
         return m
 
     def report(self):
-        n = self.n
-        if n:
-            self.get_logger().info(
-                f'{n / 5:.1f} fps, inference {self.infer_sum / n * 1000:.0f} ms, '
-                f'capture->detections {self.lat_sum / n * 1000:.0f} ms')
-        else:
+        now = time.monotonic()
+        seconds, self.report_t = now - self.report_t, now
+        stats, self.stats = self.stats, {}
+        for camera, st in sorted(stats.items()):
+            self.get_logger().info(f'{camera}: {st.line(seconds)}')
+        if not stats:
             self.get_logger().warn('no images in the last 5 s')
-        self.n = 0
-        self.infer_sum = self.lat_sum = 0.0
 
 
 def main():
@@ -197,6 +271,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        node.annotator.close()
         node.destroy_node()
         rclpy.try_shutdown()
 
