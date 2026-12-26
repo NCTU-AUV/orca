@@ -5,8 +5,9 @@
 - 讀飛控狀態、深度、航向、8 顆馬達的 PWM，約 5 Hz 記錄到 <名稱>_<日期_時間>.csv。
   實機在目前場次的 pool_tests/（deploy/laptop/logs/session/<場次>/pool_tests/），
   模擬在容器的 /logs（deploy/sim/logs/fc_adapter/）。
-- 開始、結束各插一筆標記（/session/marker），開始的標記帶程式版本（deploy/laptop/pool_test.sh 傳進來）。
+- 開始、結束各插一筆標記（/session/marker），開始的標記帶程式版本（deploy/pool_test.sh 傳進來）。
 - 開始前：確認 mavros、adapter 在跑、飛控上鎖，請使用者確認檢查清單，呼叫 /auv_adapter/zero 歸零。
+  沒有深度計也能跑的（water_qual、water_dive）給 run() depth=False：不歸零，只記下目前的航向當 0。
 - 結束時（正常結束、Ctrl-C、Ctrl-Z、Ctrl-\\、關終端機、SIGTERM、程式出錯都一樣）：送 MANUAL、全 0、DISARM，確認上鎖。
   上鎖後船靠浮力浮上來。收尾時再按 Ctrl-C 不理，收尾最多約 6 秒。
 
@@ -26,7 +27,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from mavros_msgs.msg import ManualControl, RCOut, State
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Float64
+from std_msgs.msg import Bool, Float64
 from std_srvs.srv import Trigger
 from orca_msgs.msg import AuvControl
 from orca_session.session import Marker, git_version, log_dir
@@ -64,6 +65,10 @@ def wait_until(cond, timeout):
     return cond()
 
 
+class Disarmed(Exception):
+    """途中上鎖了（拿開 kill switch 的磁鐵、failsafe）：流程到這裡結束，不算出錯。"""
+
+
 class Tester(Node):
     def __init__(self, name, log_path):
         super().__init__(name)
@@ -92,6 +97,9 @@ class Tester(Node):
         self.surface = None         # 歸零時的 fc_depth
         self.yaw0 = None            # 歸零時的 yaw_enu
         self.adapter_t = None
+        self.kill = None            # /kill_switch：True 是磁鐵拿開了，None 是沒收到過
+        self.kill_t = -math.inf     # 收到的時間（monotonic）
+        self.mark = lambda text: None       # 插標記，run() 設
 
         self.pub = self.create_publisher(AuvControl, '/auv_control', 10)
         self.zero_client = self.create_client(Trigger, '/auv_adapter/zero')
@@ -104,6 +112,7 @@ class Tester(Node):
         self.create_subscription(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: setattr(self, 'adapter_t', time.monotonic()), 10)
+        self.create_subscription(Bool, '/kill_switch', self.on_kill, 10)
         self.create_timer(1.0 / RATE_HZ, self.on_timer)
         self.create_timer(0.2, self.on_log)
 
@@ -137,6 +146,10 @@ class Tester(Node):
     def on_state(self, msg):
         self.state = msg
         self.state_t = time.monotonic()     # 最後才設：disarmed_since() 在另一條執行緒讀
+
+    def on_kill(self, msg):
+        self.kill = msg.data
+        self.kill_t = time.monotonic()
 
     def on_imu(self, msg):
         q = msg.orientation
@@ -231,6 +244,39 @@ class Tester(Node):
         print('已解鎖')
         return True
 
+    def not_ready(self, kill_switch):
+        """現在不能解鎖的原因，都好就是空字串。倒數完再問一次：這段時間可能斷線、磁鐵可能掉了。"""
+        if self.state is None or not self.state.connected or time.monotonic() - self.state_t > 3.0:
+            return '收不到 /mavros/state 或飛控沒連線，mavros 有在跑嗎？'
+        if not self.adapter_alive():
+            return '沒收到 adapter 送的 MANUAL_CONTROL，adapter 有在跑嗎？'
+        if self.armed():
+            return '飛控是解鎖狀態，先上鎖再跑'
+        if self.yaw_enu is None:
+            return '收不到姿態（/mavros/imu/data）'
+        if kill_switch and time.monotonic() - self.kill_t > 1.0:
+            return '收不到 /kill_switch，kill_switch 服務有在跑嗎？'
+        return ''
+
+    def stabilize(self):
+        """切 STABILIZE 後解鎖。不用深度計：垂直方向是開迴路，自己給 heave；yaw 給 0 時飛控鎖住當下的航向。失敗回傳 False。"""
+        self.sending = True
+        if not self.set_mode(AuvControl.MODE_STABILIZE):
+            print(f'沒有切進 STABILIZE（目前 {self.state.mode}）')
+            return False
+        if not self.arm(True):
+            print('解鎖失敗（看 QGC 的 PreArm 訊息）')
+            return False
+        print('已解鎖')
+        return True
+
+    def stage(self, seconds, label):
+        """插一筆標記，維持目前的指令 seconds 秒。中途上鎖就丟 Disarmed。"""
+        self.mark(label)
+        self.hold(seconds, label, until=lambda: not self.armed(), armed=False)
+        if not self.armed():
+            raise Disarmed
+
     def hold(self, seconds, label, until=None, armed=True):
         """維持目前的指令 seconds 秒（until() 為 True 時提早結束），每 0.5 秒印一次狀態。
 
@@ -308,8 +354,12 @@ def on_signal(signum, frame):
     raise KeyboardInterrupt
 
 
-def run(name, body):
-    """共用的開始與收尾。body(t) 是各測試的流程。"""
+def run(name, body, checklist=CHECKLIST, depth=True, kill_switch=False, countdown=0, ask=True, note=''):
+    """共用的開始與收尾。body(t) 是各測試的流程：回傳 False 是中止，回傳文字是結果，其他是跑完。
+
+    depth=False：不用深度計，不歸零。kill_switch=True：要收得到 /kill_switch，而且解鎖前磁鐵要在。
+    countdown：確認之後倒數幾秒才開始。ask=False：不等 Enter（背景執行）。note：加在開始標記後面。
+    """
     global CLOSING
     # Ctrl-Z 預設會把程式暫停在背景，最後一筆指令會被 adapter 一直沿用；Ctrl-\（SIGQUIT）、關終端機（SIGHUP）、
     # SIGTERM（pool_test.sh 在終端機關掉時送的）預設直接結束，不會上鎖。都改成跟 Ctrl-C 一樣
@@ -327,30 +377,44 @@ def run(name, body):
     spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
     print(f'記錄到 {log_path}')
-    mark = Marker(t, 'pool_test')
-    mark(f'{run_name} 開始（{git_version()}）', wait=1.0)
+    mark = t.mark = Marker(t, 'pool_test')
+    mark(f'{run_name} 開始（{git_version()}）{note}', wait=1.0)
 
     started = False     # 開始送指令後才需要收尾
     outcome = '沒開始'  # 結束標記的內容
     try:
-        if not wait_until(lambda: t.state is not None and t.state.connected, 5.0):
-            print('收不到 /mavros/state 或飛控沒連線，mavros 有在跑嗎？')
-            return
-        if not wait_until(t.adapter_alive, 3.0):
-            print('沒收到 adapter 送的 MANUAL_CONTROL，adapter 有在跑嗎？')
-            return
-        if t.armed():
-            print('飛控是解鎖狀態，先上鎖再跑')
+        wait_until(lambda: t.armed() or not t.not_ready(kill_switch), 8.0)
+        if t.not_ready(kill_switch):
+            print(t.not_ready(kill_switch))
             return
         print('開始前確認：')
-        for item in CHECKLIST:
+        for item in checklist:
             print(f'  - {item}')
-        input('  >>> 都確認了按 Enter（Ctrl-C 取消）')
-        if not t.zero():
+        if ask:
+            input('  >>> 都確認了按 Enter（Ctrl-C 取消）')
+        for i in range(countdown, 0, -1):
+            if i <= 10 or i % 10 == 0:
+                print(f'  {i}…' + ('（kill switch 的磁鐵還沒放上）' if kill_switch and t.kill else ''), flush=True)
+            time.sleep(1.0)
+        wait_until(lambda: not t.not_ready(kill_switch), 1.0)
+        problem = t.not_ready(kill_switch) or ('kill switch 讀到 kill（磁鐵沒放上？）' if kill_switch and t.kill else '')
+        if problem:
+            outcome = f'不解鎖：{problem}'
+            print(outcome)
             return
+        if depth:
+            if not t.zero():
+                return
+        else:       # CSV 有零點才開始記（on_log），所以深度也記一個，沒有深度計時那一欄沒有意義
+            t.yaw0 = t.yaw_enu
+            t.surface = t.fc_depth if t.fc_depth is not None else 0.0
         started = True
-        outcome = '中止' if body(t) is False else '跑完'
-        print(f'\n測試流程{outcome}')
+        result = body(t)
+        outcome = result if isinstance(result, str) else '中止' if result is False else '跑完'
+        print(f'\n測試流程{outcome}' if outcome is not result else f'\n結束：{outcome}')
+    except Disarmed:
+        outcome = '拿開磁鐵，kill switch 上鎖' if t.kill else '飛控自己上鎖了（failsafe？看 QGC 或 fc_adapter 的 log）'
+        print(f'\n結束：{outcome}')
     except KeyboardInterrupt:
         outcome = 'Ctrl-C 中止'
         print('\nCtrl-C，中止')

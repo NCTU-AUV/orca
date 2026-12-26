@@ -15,7 +15,7 @@
 視窗關掉後停止錄影、場次收尾。
 畫面右上的 REC 顯示 recorder 有沒有在跑（看 ROS 裡有沒有 rosbag2_recorder 節點），沒在錄時是紅色的 NOT REC。
 開始（連上 mavros 與 adapter）和結束各插一筆標記，開頭是 --run-name（預設 teleop_<時間>），
-./slice.sh --match <名稱> 就能從場次的 rosbag 切出這次遙控。
+deploy/slice.sh --match <名稱> 就能從場次的 rosbag 切出這次遙控。
 
 安全：
 - /auv_control 由主迴圈直接發（20 Hz），不用 ROS timer。畫面卡住發送就停，
@@ -26,9 +26,9 @@
 - mavros 沒連上或 adapter 沒在跑時不發任何指令；開始發送時的模式沿用飛控目前的模式。
 
 用法：
-  deploy/laptop/teleop.sh [--gain 0.3] [--max-depth 0.25]          # 實機（RPi 轉接）
-  ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh            # 實機（Jetson），視窗轉回筆電
-  docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py   # 模擬（主機先跑 xhost +SI:localuser:root）
+  deploy/teleop.sh [--gain 0.3] [--max-depth 0.25]      # 真船（Jetson），視窗開在筆電上
+  deploy/teleop.sh sim                                  # 模擬
+  deploy/teleop.sh old                                  # 舊機體（筆電＋RPi）
 - --draw-hz：畫面更新頻率（預設 20），只影響畫面，/auv_control 照樣 20 Hz。視窗經 ssh 轉發時調低，
   每次更新都要傳整張畫面。
 """
@@ -54,7 +54,7 @@ from orca_msgs.msg import AuvControl
 from orca_session.session import Marker, git_version
 
 RATE_HZ = 20
-GAIN_STEP, GAIN_MIN, GAIN_MAX = 0.1, 0.1, 1.0
+GAIN_STEP, GAIN_MIN, GAIN_MAX = 0.05, 0.1, 1.0
 TARGET_RATE = 0.05      # 定深時按住 R/F，目標深度每秒移動幾公尺
 ADAPTER_TIMEOUT = 0.5   # 這麼久沒看到 adapter 送的 MANUAL_CONTROL 就當它沒在跑
 RECORDER_NODE = 'rosbag2_recorder'     # ros2 bag record 的節點名稱
@@ -438,7 +438,7 @@ def main():
     ap.add_argument('--max-depth', type=float, default=0.25,
                     help='upper limit of depth-hold target [m] (test pool is 0.25 m)')
     ap.add_argument('--run-name', default=time.strftime('teleop_%Y%m%d_%H%M%S'),
-                    help='name at the start of the start/end markers (./slice.sh --match <name>)')
+                    help='name at the start of the start/end markers (deploy/slice.sh --match <name>)')
     ap.add_argument('--draw-hz', type=float, default=RATE_HZ,
                     help=f'screen refresh rate (default {RATE_HZ}); lower it when the window is forwarded over ssh. '
                          f'/auv_control is always {RATE_HZ} Hz')

@@ -30,6 +30,8 @@ try:
     from orca_msgs.msg import AuvControl
     from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
     from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Imu
+    from std_msgs.msg import Bool
     from std_srvs.srv import Trigger
     MISSING = ''
 except ImportError as e:
@@ -51,6 +53,7 @@ class FakeVehicle:
         self.on_disarm, self.armed, self.connected = on_disarm, False, True
         self.commands = []
         self.state_t = 0.0
+        self.mode = 'ALT_HOLD'
         self.pub = node.create_publisher(State, '/mavros/state', qos_profile_sensor_data)
         # 佇列開大：測試機忙的時候這個行程會超過 0.5 秒沒輪到，只留 10 筆的話 DISARM 那一筆會被後面的擠掉
         node.create_subscription(AuvControl, '/auv_control', self.on_cmd, 1000)
@@ -58,6 +61,7 @@ class FakeVehicle:
 
     def on_cmd(self, m):
         self.commands.append((m.mode, m.arm_command))
+        self.mode = 'STABILIZE' if m.mode == AuvControl.MODE_STABILIZE else 'ALT_HOLD'
         if m.arm_command == AuvControl.ARM:
             self.armed = True
         if m.arm_command == AuvControl.DISARM:
@@ -70,7 +74,7 @@ class FakeVehicle:
 
     def send_state(self):
         self.state_t = time.monotonic()
-        self.pub.publish(State(connected=self.connected, armed=self.armed, mode='ALT_HOLD'))
+        self.pub.publish(State(connected=self.connected, armed=self.armed, mode=self.mode))
 
 
 def make_keyboard(tmp_path):
@@ -169,25 +173,35 @@ CASES = {f'{tool} {name}': (tool, signals) for tool in ('pool_test', 'keyboard')
     'SIGHUP': [(0, HUP)],
 }.items()}
 CASES['pool_test 跑完'] = ('pool_test', [])
+# 沒有深度計的兩支。MAGNET：拿開 kill switch 的磁鐵，飛控被上鎖。等 1.5 秒：/mavros/state 是 1 Hz，工具要先看到解鎖
+MAGNET = 'magnet'
+CASES.update({f'{tool} {name}': (tool, [(1.5 if sig == MAGNET else 0, sig)]) for tool in ('water_dive', 'water_qual') for name, sig in {
+    'Ctrl-C': INT, 'SIGTERM': signal.SIGTERM, '拿開磁鐵': MAGNET}.items()})
 
 
 class Child:
     """一支工具的子行程，加上它自己的假飛控（各用一個 ROS_DOMAIN_ID，才能同時跑）。"""
 
-    def __init__(self, domain, tool, seconds, log_dir, **popen):
+    def __init__(self, domain, tool, seconds, log_dir, killed=False, **popen):
         self.context = rclpy.Context()
         rclpy.init(context=self.context, domain_id=domain)
         self.node = rclpy.create_node('fake_vehicle', context=self.context)
         self.vehicle = FakeVehicle(self.node, 'ok')
         sticks = self.node.create_publisher(ManualControl, '/mavros/manual_control/send', 10)
         self.node.create_timer(0.05, lambda: sticks.publish(ManualControl()))
+        attitude = self.node.create_publisher(Imu, '/mavros/imu/data', qos_profile_sensor_data)
+        self.node.create_timer(0.05, lambda: attitude.publish(Imu()))
+        self.killed = killed            # None：沒有 kill switch
+        kill = self.node.create_publisher(Bool, '/kill_switch', 10)
+        self.node.create_timer(0.1, lambda: self.killed is None or kill.publish(Bool(data=self.killed)))
         self.node.create_service(Trigger, '/auv_adapter/zero', self.on_zero)
         self.executor = SingleThreadedExecutor(context=self.context)
         self.executor.add_node(self.node)
         self.spinner = threading.Thread(target=self.executor.spin, daemon=True)
         self.spinner.start()
         self.tool = tool
-        args = ['-c', POOL_TEST, str(seconds)] if tool == 'pool_test' else KEYBOARD
+        args = {'pool_test': ['-c', POOL_TEST, str(seconds)], 'keyboard': KEYBOARD}.get(
+            tool, [os.path.join(HERE, '..', 'pool_tests', f'{tool}.py'), '--countdown', '1'])
         self.proc = subprocess.Popen(
             [sys.executable, '-u', *args], **popen,
             env=dict(os.environ, ROS_DOMAIN_ID=str(domain), ROS_LOCALHOST_ONLY='1', ORCA_LOG_DIR=str(log_dir),
@@ -229,7 +243,10 @@ def run_case(i, name, log_dir):
             c.wait_armed()
         for delay, sig in signals:
             time.sleep(delay)
-            c.proc.send_signal(sig)
+            if sig == MAGNET:
+                c.killed, c.vehicle.armed = True, False
+            else:
+                c.proc.send_signal(sig)
         text = c.proc.communicate(timeout=30)[0].decode()
         return dict(armed=c.vehicle.armed, disarms=c.disarms(), confirmed='飛控已上鎖' in text,
                     returncode=c.proc.returncode), text
@@ -253,6 +270,22 @@ def test_always_disarms(results, name):
         raise results[name]
     got, text = results[name]
     assert got == dict(armed=False, disarms=1, confirmed=True, returncode=0), text
+    assert ('結束：拿開磁鐵，kill switch 上鎖' in text) == (MAGNET in [s for _, s in CASES[name][1]]), text
+
+
+def test_kill_switch_needed(tmp_path):
+    """磁鐵沒放上、kill switch 沒在跑：不解鎖，什麼指令都不送。"""
+    def run(i, killed):
+        c = Child(CHILD_DOMAIN + len(CASES) + 1 + i, 'water_qual', 0, tmp_path / str(i), killed=killed,
+                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            return c.proc.communicate(b'\n', timeout=40)[0].decode(), c.vehicle.commands
+        finally:
+            c.close()
+    with ThreadPoolExecutor(2) as pool:
+        (off, off_commands), (missing, missing_commands) = pool.map(run, range(2), (True, None))
+    assert '不解鎖：kill switch 讀到 kill' in off and not off_commands
+    assert '收不到 /kill_switch' in missing and not missing_commands
 
 
 @pytest.mark.parametrize('tool', ['pool_test', 'keyboard'])
