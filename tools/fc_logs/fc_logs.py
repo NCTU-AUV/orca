@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """用 MAVFTP 列出、下載飛控 SD 卡上的 DataFlash 紀錄（/APM/LOGS/*.BIN）。
-deploy/common.sh 呼叫（down.sh、teleop.sh、fc_logs.sh），平常不用手動跑。兩種跑法：
+deploy/lib/session.sh 呼叫（down.sh、teleop.sh、fc_logs.sh），平常不用手動跑。兩種跑法：
 
     # RPi（deploy/laptop）：deploy/rpi-relay/deploy.sh 複製到 RPi 的 ~/workspace/fc-logs/，筆電經 ssh 呼叫
     ~/mavproxy-venv/bin/python ~/workspace/fc-logs/fc_logs.py list

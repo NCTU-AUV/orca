@@ -1,4 +1,4 @@
-# 遙控視窗（host/teleop_window.m）：編譯、打開。用 source 載入，給 teleop.sh（模擬）、jetson_teleop.sh（實機）用。
+# 遙控視窗（host/teleop_window.m）：編譯、打開。用 source 載入，給 env.sh（模擬）、../lib/remote.sh（真船）用。
 # 不需要 OrbStack、pixi，macOS 內建的 bash 3.2 也能跑。
 
 # open_window：打開視窗，WINDOW_PORT 是它在 127.0.0.1 聽的埠。第一次跑、程式改過之後先編譯。

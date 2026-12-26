@@ -6,7 +6,7 @@
 #
 #   ros2 run orca_mission mission flare_hit                     # 實機（會列檢查清單、等 Enter）
 #   ros2 run orca_mission mission flare_hit --no-checklist      # 模擬
-#   START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit     # 模擬，從藍 drum 正上方出發（deploy/sim）
+#   deploy/mission.sh sim flare_hit --start drop     # 模擬，從藍 drum 正上方出發
 #
 # 深度固定（depth），整段不換深度。每一支：PickFlare（決定顏色）→ Search（原地掃一圈，沒看到就照 legs
 #   走一段再掃；之前看過的先往推算的位置走；走的時候前面近處有 flare 就停下來掃，不會順手撞掉別支，
@@ -50,7 +50,7 @@ vars:
   # 推算位置（localizer.py）：看過的 flare 會記在地圖上，之後要找它時先往那裡走，到了再掃（不用盲走 legs）。
   # 走的範圍限制在泳池座標（arena，原點在資格賽起點那面牆的角落，x 沿長邊 0～50、y 沿短邊 0～25）：
   arena_origin: [28.1, 22.9]    # 歸零（出發）時船在 arena 的位置，船頭朝 arena +y。預設是固定佈局的藍 drum
-                                # （drum_1）；模擬 START=drop 時 mission.sh 自動換成這次的藍 drum。正式比賽從起始區
+                                # （drum_1）；模擬 --start drop 時 mission.sh 自動換成這次的藍 drum。正式比賽從起始區
                                 # 出發時是 [35.7, 1.2]
   arena_bounds: [22.5, 48.0, 13.0, 23.0]  # 可以走的範圍 [xmin, xmax, ymin, ymax]：主場地 x 22～50（離 x = 50 的
                                           # 池壁 2 m）、y 在導航門（y = 12）之後 1 m、離 y = 25 的池壁 2 m。

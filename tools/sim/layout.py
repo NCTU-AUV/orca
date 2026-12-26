@@ -6,8 +6,8 @@
     python3 tools/sim/layout.py sauvc_final.sdf --seed random   # 隨機挑一個 seed
     python3 tools/sim/layout.py sauvc_final.sdf --print         # 只印範本現在的（固定）佈局
 
-平常不用直接跑：deploy/sim 的腳本看到環境變數 SEED 就會呼叫它（deploy/sim/seed.sh），例如
-    SEED=7 WORLD=sauvc_final.sdf ./mission.sh gate_pass_yaw -p depth=1.0
+平常不用直接跑：deploy/ 的指令看到 --seed 就會呼叫它（deploy/sim/env.sh 的 random_layout），例如
+    deploy/mission.sh sim gate_pass_yaw --seed 7 -p depth=1.0
 
 輸出（都在 sim/worlds/generated/，不進 git）：
     <範本>_seed<N>.sdf          世界檔。以 sim/worlds/<範本> 為底，只改下面「隨機」的那幾項，其他（註解、格式）原封不動
@@ -168,7 +168,7 @@ def main():
     a = ap.parse_args()
     template = os.path.basename(a.world)
     if template not in TEMPLATES or os.path.dirname(a.world) not in ('', '.'):
-        print(f'{a.world} 沒有隨機佈局。目前只有決賽主場地：WORLD=sauvc_final.sdf SEED=<數字> ./mission.sh …',
+        print(f'{a.world} 沒有隨機佈局。目前只有決賽主場地：deploy/mission.sh sim --world final --seed <數字> …',
               file=sys.stderr)
         return 2
     if a.print:
@@ -185,7 +185,7 @@ def main():
         ap.error(f'--seed 要是 ≥ 0 的整數或 random，收到 {a.seed!r}')
     rel, layout = generate(template, seed)
     print(f'隨機佈局 seed={seed}：{summary(layout)}', file=sys.stderr)
-    print(f'  世界檔 sim/worlds/{rel}（重現：SEED={seed}）', file=sys.stderr)
+    print(f'  世界檔 sim/worlds/{rel}（重現：--seed {seed}）', file=sys.stderr)
     print(rel)
     return 0
 

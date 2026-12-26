@@ -166,7 +166,7 @@ class WaitReady(Leaf):
 class Confirm(Leaf):
     """列出檢查清單，等人按 Enter。interactive 為 false 時不問：有 start_delay 就倒數那麼多秒，沒有就直接成功。
 
-    倒數給 AUV 獨自跑用（deploy/jetson/mission.sh）：檢查清單在岸上、啟動任務前就確認過了，
+    倒數給 AUV 獨自跑用（真船的 deploy/mission.sh）：檢查清單在岸上、啟動任務前就確認過了，
     任務在背景跑，倒數期間拔掉網路線、放船下水，倒數完才歸零、解鎖。
     """
     PARAMS = {'checklist': []}

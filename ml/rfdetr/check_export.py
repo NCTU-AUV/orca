@@ -7,7 +7,7 @@
 
 onnx、trt 用的前後處理是 orca_perception/rfdetr_trt.py（Jetson 的偵測節點用的同一份），所以這個比對同時驗證了
 匯出的模型和我們自己寫的前後處理。一般由 ml/rfdetr/export_onnx.sh（reference、onnx）和
-deploy/jetson/up.sh（第一次轉引擎後跑 trt）呼叫。
+deploy/jetson/engine.sh（第一次轉引擎後跑 trt）呼叫。
 
 比對：參考答案裡分數 ≥ 0.4（偵測節點的門檻）的每個框，在受測結果裡找同類別、IoU 最大的框。
 - ONNX（FP32）：每個框都要找到，IoU ≥ 0.98、分數差 ≤ 0.02

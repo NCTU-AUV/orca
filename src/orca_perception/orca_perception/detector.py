@@ -22,7 +22,7 @@
 推論後端看 weights 的副檔名：
   .pth    PyTorch（rfdetr 套件），筆電（deploy/laptop、deploy/sim）
   .onnx   TensorRT（orca_perception/rfdetr_trt.py），Jetson（deploy/jetson）。實際載入的是這台對應的引擎檔，
-          要先用 build_engine 轉好（deploy/jetson/up.sh 會做）
+          要先用 build_engine 轉好（deploy/up.sh 會做）
 兩種的前後處理一樣，結果只差在 FP16 的數值誤差（ml/rfdetr/check_export.py 驗證）。
 """
 

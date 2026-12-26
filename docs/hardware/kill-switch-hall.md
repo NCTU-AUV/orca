@@ -7,6 +7,7 @@
 - **感測器**：Keyes KY-003。霍爾元件是 A3144，開集極輸出，板上有接到 VCC 的 10 kΩ 上拉電阻。低電位有效（active low）：有磁鐵時輸出 0。只對南極有反應。
 - **主機**：Orin NX，載板 Seeed reComputer J401 v1.0。
 - **訊號腳**：J401 排針 Pin 29（`GPIO01`，`PQ.05`）＝ `gpiochip0` line 105。
+  - orin2 從 2026-12-10 起接在 Pin 11（`UART1_RTS`，`PR.04`）＝ line 112，已用 `gpiomon` 實測，移動磁鐵時有邊緣。腳位寫在 orin2 自己的 `deploy/jetson/.env`（`KILL_SWITCH_LINE=112`），見 [`compose.yaml`](../../deploy/jetson/compose.yaml) 開頭。這個檔案不在了的話，orin2 會去讀沒有接線的 Pin 29，**kill switch 沒有作用**：`docker compose logs kill_switch` 看它開的是哪個 line。
 
 ## 接線
 
@@ -76,8 +77,18 @@ J401 的 GPIO 是 3.3V 邏輯，官方文件沒有寫可以承受 5V，所以一
 2026-12-03 改成**有磁鐵 = 正常運行，沒磁鐵 = kill**（讀值 0 = 運行，1 = kill），用法跟拔掉安全鑰匙一樣。11-26 原本定的是有磁鐵 = kill。
 
 - kill 時 `kill_switch` 直接經 mavros 讓飛控上鎖，不經 adapter，見 [`kill_switch.py`](../../src/orca_safety/orca_safety/kill_switch.py)。
-- kill 後鎖住（latch）：任務在飛控被上鎖時就結束了，磁鐵放回去也不會自動解鎖，要重新跑 `./mission.sh`。
+- kill 後鎖住（latch）：任務在飛控被上鎖時就結束了，磁鐵放回去也不會自動解鎖，要重新跑 `deploy/mission.sh`。
 - 極性反過來之後，斷線表格的意義跟著變：S 或 VCC 鬆脫讀 0，被當成正常運行，kill 失效；GND 鬆脫讀 1，會 kill，是安全的方向。
+
+## 磁鐵會影響磁力計
+
+隊友 2026-12-11 發現：推拉 kill switch 的磁鐵，飛控的磁力計讀數會差約 1500（平常的雜訊約 15）。EKF 在水裡因此重新對準航向，STABILIZE 就把船轉向舊的航向。當時先把飛控的 `COMPASS_USE*` 設成 0。
+
+要看影響有多大，岸上、船不動，推拉磁鐵時看「變化」那一欄（在 Jetson 的 `deploy/jetson`，服務要開著）：
+
+```bash
+docker compose exec fc_adapter /entrypoint.sh python3 /orca/tools/hw_tests/mag_watch.py
+```
 
 ## 待辦
 
@@ -100,6 +111,6 @@ docker compose exec kill_switch bash -ic 'ros2 topic echo /kill_switch'         
 `kill_switch` 沒在跑時（`docker compose stop kill_switch`）直接讀 GPIO：
 
 ```bash
-gpioget gpiochip0 105    # 讀目前的值
+gpioget gpiochip0 105    # 讀目前的值（orin2 是 112）
 gpiomon gpiochip0 105    # 即時看邊緣：FALLING = 磁鐵靠近，RISING = 磁鐵移開
 ```

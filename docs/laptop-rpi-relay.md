@@ -38,41 +38,47 @@ RPi 上 mavproxy.service 的三個輸出：`udp:127.0.0.1:14570` 給 bcast-relay
 
 ## 筆電端
 
-日常的指令（開工、檢查飛控、過門、鍵盤、看畫面、標記、收工）在 [README 的「實機（筆電＋RPi）」](../README.md#實機筆電rpi)。以下是不常用的：
+日常的指令（鍵盤、任務、中止、看畫面、收工）在 [README 的「日常指令」](../README.md#日常指令)，用 `deploy/` 底下那幾支、後面寫 `old`，例如 `deploy/up.sh old`。這份文件裡的 `up.sh`、`mission.sh`、`down.sh` 都是指它們。不常用的：
 
 ```bash
-cd deploy/laptop
-../../ml/rfdetr/fetch_weights.sh           # 下載偵測模型權重（./up.sh 沒有權重時也會自己下載）
-./up.sh --build                            # 不管指紋，全部重 build；映像有變的容器重開
-docker compose up -d front_camera object_detector   # 只跑影像與偵測（飛控沒接時；不開場次、不錄）
-docker compose logs -f object_detector     # 每 5 秒印 fps 與延遲
-docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera/camera/color/image_raw   # 相機的原始影像
-./pool_test.sh water_depth                 # 水池測試：定深，預設 0.15 → 0.20 → 0.10 m；深度可以接在後面，例如 water_depth 0.1 0.2
-./pool_test.sh water_heading               # 水池測試：定深 0.15 m，航向 90 → 0 → −90 → 0°；角度可以接在後面，例如 water_heading 45 0
-./pool_test.sh water_mission               # 水池測試：下潛到 0.30 m、鎖航向停 15 秒、上鎖（直走、轉 180° 暫時註解掉了，見下面）
-./slice.sh --match gate_pass_20261120_101500   # 從場次的 rosbag 切出一次任務（./mission.sh 結束時會印出這行）
-./fc_logs.sh csv                           # 把這個場次的飛控 .BIN 轉成帶 ROS 時間的 CSV（down.sh 會自動做；見「飛控的 DataFlash」）
-./fc_logs.sh est                           # 估每顆推進器的推力、電流、轉速（down.sh 會自動做；見「飛控的 DataFlash」）
+ml/rfdetr/fetch_weights.sh                 # 下載偵測模型權重（沒有權重時 up.sh 也會自己下載）
+deploy/up.sh old --build                   # 不管指紋，全部重 build；映像有變的容器重開
+deploy/up.sh old --record                  # 起服務，順便開始錄影。跑水池測試之前用
+deploy/pool_test.sh old water_depth        # 水池測試：定深，預設 0.15 → 0.20 → 0.10 m；深度可以接在後面，例如 water_depth 0.1 0.2
+deploy/pool_test.sh old water_heading      # 水池測試：定深 0.15 m，航向 90 → 0 → −90 → 0°；角度可以接在後面，例如 water_heading 45 0
+deploy/pool_test.sh old water_mission      # 水池測試：下潛到 0.30 m、鎖航向停 15 秒、上鎖（直走、轉 180° 暫時註解掉了，見下面）
+deploy/slice.sh old --match gate_pass_20261120_101500   # 從場次的 rosbag 切出一次任務（mission.sh 結束時會印出這行）
+deploy/fc_logs.sh old csv                  # 把這個場次的飛控 .BIN 轉成帶 ROS 時間的 CSV（down.sh 會自動做；見「飛控的 DataFlash」）
+deploy/fc_logs.sh old est                  # 估每顆推進器的推力、電流、轉速（down.sh 會自動做；見「飛控的 DataFlash」）
 ```
 
-- 水池測試腳本是 `tools/pool_tests/water_*.py`，要先 `./up.sh`。開頭會列檢查清單、歸零（以浮在水面時的深度與航向為 0），CSV 寫進場次資料夾。目標深度的上限 0.50 m（`water_common.py` 的 `MAX_DEPTH`）只是軟體的限制，不是池深，池子比較淺時要自己給小一點的深度。
+直接用 `docker compose` 的在 `deploy/laptop/` 底下跑：
+
+```bash
+docker compose up -d front_camera object_detector   # 只跑影像與偵測（飛控沒接時）
+docker compose logs -f object_detector     # 每 5 秒印 fps 與延遲
+docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera/camera/color/image_raw   # 相機的原始影像
+```
+
+- 水池測試腳本是 `tools/pool_tests/water_*.py`，要先 `deploy/up.sh old --record`。開頭會列檢查清單、歸零（以浮在水面時的深度與航向為 0），CSV 寫進場次資料夾。目標深度的上限 0.50 m（`water_common.py` 的 `MAX_DEPTH`）只是軟體的限制，不是池深，池子比較淺時要自己給小一點的深度。
 - `water_mission.py` 的直走、轉 180°、走回來在 `body()` 裡註解掉了。要打開的話，先看 `FORWARD_S`（每段 10 秒）跟池子的長度合不合。
 - 中止水池測試：Ctrl-C；關掉終端機也會中止、上鎖。
 - 鍵盤操控時按 M 插標記。
 - 上岸檢查飛控時（不要解鎖），QGC 也要同時連得上。README 的指令加了 `--qos-durability volatile`，不加的話，印出來的可能是幾秒前的舊狀態（見「踩過的坑」）。
 
-### 啟動與收工流程（`./up.sh`、`./mission.sh`、`./down.sh`）
+### 啟動與收工流程（`up.sh`、`mission.sh`、`down.sh`）
 
-- `./up.sh`：沒有權重就先下載 → 映像不存在或過期才 build → 決定場次（見「紀錄」）→ 起 `front_camera`、`object_detector`、`fc_adapter`、`recorder`、`marker_log` → 等飛控連線（60 秒）、相機（60 秒）、偵測（300 秒）、開始錄影（30 秒）→ 新場次的話拍飛控參數快照（順便檢查失聯上鎖、推力大小那幾個參數，不對會印警告，不擋）、記下飛控 SD 卡上已有的 `.BIN`、插「場次開始」標記。已經在跑、映像沒換的容器不重開，mavros 的連線不會斷。不起 `mission`。
-- 「過期」是指映像的 `orca.build-hash` label 跟 [`docker/build-hash.sh`](../docker/build-hash.sh) 現在算出來的不同：改了 Dockerfile、`package.xml`、`setup.py`、msg，或 `src/` 新增、刪除、改名檔案才會重 build；改 `.py`、樹的 yaml 不會（`src/` 掛進容器，重跑任務就生效）。要強制重 build 用 `./up.sh --build`。
-- 模擬的 `./run.sh`、`./mission.sh` 跟實機共用映像，build 時也會蓋上同樣的指紋，跑過模擬再回來跑實機不會白 build。
-- `./mission.sh [樹] [-p 變數=值 ...]`：先跑 `./up.sh`（沿用場次）→ 跑行為樹（列檢查清單、等 Enter）→ 樹結束、上鎖、船浮上水面 → 印出切出這次任務的指令。開始、結束都會插標記。
-- `./down.sh`：場次收尾（插「場次結束」標記、停 `recorder` 並確認每個 bag 都有收尾 → 各容器的終端輸出存成 `containers.log` → 拍結束時的飛控參數快照 → 記下收尾方式、刪掉 `current`）→ 拉這個場次的飛控 `.BIN`、算飛控時間對照（見「飛控的 DataFlash」）→ `docker compose down`（所有 profile）。
+- `up.sh`：沒有權重就先下載 → 映像不存在或過期才 build → 起 `front_camera`、`object_detector`、`fc_adapter`、`marker_log` → 等飛控連線（60 秒）、相機（60 秒）、偵測（300 秒）。已經在跑、映像沒換的容器不重開，mavros 的連線不會斷。不錄影、不起 `mission`。
+- `up.sh --record`：除了上面的，再決定場次（見「紀錄」）、起 `recorder`，等開始錄影（30 秒）→ 新場次的話拍飛控參數快照（順便檢查失聯上鎖、推力大小那幾個參數，不對會印警告，不擋）、記下飛控 SD 卡上已有的 `.BIN`、插「場次開始」標記。`mission.sh`、`teleop.sh` 會自己先做這一步。
+- 「過期」是指映像的 `orca.build-hash` label 跟 [`docker/build-hash.sh`](../docker/build-hash.sh) 現在算出來的不同：改了 Dockerfile、`package.xml`、`setup.py`、msg，或 `src/` 新增、刪除、改名檔案才會重 build；改 `.py`、樹的 yaml 不會（`src/` 掛進容器，重跑任務就生效）。要強制重 build 用 `up.sh --build`。
+- 模擬跟實機共用映像，build 時也會蓋上同樣的指紋，跑過模擬再回來跑實機不會白 build。
+- `mission.sh [樹] [-p 變數=值 ...]`：先做 `up.sh --record`（已經有場次就沿用）→ 跑行為樹（列檢查清單、等 Enter）→ 樹結束、上鎖、船浮上水面 → 印出切出這次任務的指令。開始、結束都會插標記。
+- `down.sh`：場次收尾（插「場次結束」標記、停 `recorder` 並確認每個 bag 都有收尾 → 各容器的終端輸出存成 `containers.log` → 拍結束時的飛控參數快照 → 記下收尾方式、刪掉 `current`）→ 拉這個場次的飛控 `.BIN`、算飛控時間對照（見「飛控的 DataFlash」）→ `docker compose down`（所有 profile）。
 - 改了 `compose.yaml` 要套用到已經在跑的容器：`docker compose up -d <服務>`。
 
 ## 紀錄
 
-一次下水的全部紀錄放在一個場次（session）資料夾：`./up.sh` 開始，`./down.sh` 結束。中間不管跑行為樹、水池測試，還是只在岸上調東西，rosbag 都在錄。例外是鍵盤遙控：`./teleop.sh` 開遙控時開始（或沿用）場次，關掉遙控就停止錄影、場次收尾（容器不關），所以一次遙控一個場次。
+一次下水的全部紀錄放在一個場次（session）資料夾：第一次 `mission.sh`（或 `up.sh --record`）開始，`down.sh` 結束。中間不管跑行為樹、水池測試，還是只在岸上調東西，rosbag 都在錄。例外是鍵盤遙控：`teleop.sh` 開遙控時開始（或沿用）場次，關掉遙控就停止錄影、場次收尾（容器不關），所以一次遙控一個場次。
 
 路徑都在 `deploy/laptop/logs/session/` 底下，`current` 是目前場次的名稱（場次名稱是開始時間）：
 
@@ -80,27 +86,27 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 |---|---|---|
 | `<場次>/bag_<時間>/` | 全程 rosbag（MCAP），每 5 分鐘一個 `.mcap`。recorder 每次啟動（包括出錯後自動重開）開一個新資料夾 | `recorder` |
 | `<場次>/markers.csv` | 標記：時間、來源、內容 | `marker_log` |
-| `<場次>/mission/<樹>_<時間>.csv` | 行為樹的紀錄（20 Hz） | `./mission.sh` |
-| `<場次>/pool_tests/<腳本>_<時間>.csv` | 水池測試腳本的紀錄（5 Hz） | `./pool_test.sh` |
-| `<場次>/info/start.txt`、`git.txt`、`git.diff` | 開始時間、主機、開機 ID；開始時的 commit、`git status`、未提交的修改 | `./up.sh` |
-| `<場次>/info/fc_params_start.parm`、`fc_params_end.parm` | 開始、結束時的飛控參數，格式同 `firmware/ardusub/real.parm`，可以直接 diff | `./up.sh`、`./down.sh` |
-| `<場次>/info/fc_logs_start.txt`、`fc_logs_end.txt` | 開始、拉檔時飛控 SD 卡上的 `.BIN`（編號 大小），用來判斷哪些是這個場次的 | `./up.sh`、`./down.sh` |
-| `<場次>/info/fc_time.csv` | 飛控開機時間 → ROS 時間的對照 | `./down.sh`（`orca_session fc_time`） |
-| `<場次>/fc_logs/<編號>.BIN` | 這個場次的飛控 DataFlash | `./down.sh` |
-| `<場次>/fc_logs/<編號>/<類型>.csv` | `.BIN` 轉成的 CSV，多一欄 `ros_time` | `./down.sh`，或 `./fc_logs.sh csv` |
-| `<場次>/fc_logs/<編號>/thrusters.csv` | 每顆推進器的推力、電流、轉速（估計，見「每顆推進器」） | `./down.sh`，或 `./fc_logs.sh est` |
-| `<場次>/info/closed.txt` | 怎麼收尾的 | `./down.sh`，或下一次 `./up.sh` 補救 |
-| `<場次>/containers.log` | 各容器的終端輸出 | `./down.sh` |
-| `<場次>/slices/<名稱>/` | 切出來的片段 | `./slice.sh` |
+| `<場次>/mission/<樹>_<時間>.csv` | 行為樹的紀錄（20 Hz） | `mission.sh` |
+| `<場次>/pool_tests/<腳本>_<時間>.csv` | 水池測試腳本的紀錄（5 Hz） | `pool_test.sh` |
+| `<場次>/info/start.txt`、`git.txt`、`git.diff` | 開始時間、主機、開機 ID；開始時的 commit、`git status`、未提交的修改 | 開場次時 |
+| `<場次>/info/fc_params_start.parm`、`fc_params_end.parm` | 開始、結束時的飛控參數，格式同 `firmware/ardusub/real.parm`，可以直接 diff | 開場次時、`down.sh` |
+| `<場次>/info/fc_logs_start.txt`、`fc_logs_end.txt` | 開始、拉檔時飛控 SD 卡上的 `.BIN`（編號 大小），用來判斷哪些是這個場次的 | 開場次時、`down.sh` |
+| `<場次>/info/fc_time.csv` | 飛控開機時間 → ROS 時間的對照 | `down.sh`（`orca_session fc_time`） |
+| `<場次>/fc_logs/<編號>.BIN` | 這個場次的飛控 DataFlash | `down.sh` |
+| `<場次>/fc_logs/<編號>/<類型>.csv` | `.BIN` 轉成的 CSV，多一欄 `ros_time` | `down.sh`，或 `fc_logs.sh csv` |
+| `<場次>/fc_logs/<編號>/thrusters.csv` | 每顆推進器的推力、電流、轉速（估計，見「每顆推進器」） | `down.sh`，或 `fc_logs.sh est` |
+| `<場次>/info/closed.txt` | 怎麼收尾的 | `down.sh`，或下一次開始錄影時補救 |
+| `<場次>/containers.log` | 各容器的終端輸出 | `down.sh` |
+| `<場次>/slices/<名稱>/` | 切出來的片段 | `slice.sh` |
 
 這個版本之前的紀錄留在原處（`logs/bag/`、`logs/mission/`、`logs/fc_adapter/`，更早的在 `logs/bridge/`），不會搬動。
 
 ### 場次的開始與結束
 
-- `./up.sh` 會被重複呼叫（`./mission.sh` 每次都先跑它）。已經有場次、`recorder` 還在錄，就沿用。
+- 開始錄影這一步會重複做（`mission.sh` 每次都做）。已經有場次、`recorder` 還在錄，就沿用。
 - 沒有場次就開新的：記開始資訊和程式版本，起服務後拍參數快照、插「場次開始」標記。
-- 沒用 `./down.sh` 收尾（直接 `docker compose down`、重開機、斷電）的話，下一次 `./up.sh` 會看到 `current` 還在，但 `recorder` 沒在錄（或開機 ID 不同），就先補做還能補的：停止錄影、確認 bag 收尾，飛控連上後補拍結束時的參數快照，寫進 `closed.txt`，再開新場次。容器的終端輸出這時已經沒了。
-- 重開機後，`recorder`、`marker_log`（`restart: unless-stopped`）會自己起來，繼續錄進原本的場次，直到下一次 `./up.sh` 把它收掉、開新場次。
+- 沒用 `down.sh` 收尾（直接 `docker compose down`、重開機、斷電）的話，下一次開始錄影時會看到 `current` 還在，但 `recorder` 沒在錄（或開機 ID 不同），就先補做還能補的：停止錄影、確認 bag 收尾，飛控連上後補拍結束時的參數快照，寫進 `closed.txt`，再開新場次。容器的終端輸出這時已經沒了。
+- 重開機後，`recorder`、`marker_log`（`restart: unless-stopped`）會自己起來，繼續錄進原本的場次，直到下一次開始錄影時把它收掉、開新場次。
 
 ### rosbag 錄什麼
 
@@ -116,27 +122,27 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - `MAV1_*` 只在飛控開機時套用（或收到 `REQUEST_DATA_STREAM` 時改掉）。實機改參數時先送了一次 `REQUEST_DATA_STREAM(ALL, 20)` 讓它當下生效，再設 `MAV1_OPTIONS`；開機時套用的路徑用 SITL 驗證過。
 - `SET_MESSAGE_INTERVAL`（`COMMAND_LONG`）不受 `MAV1_OPTIONS` 影響，目前沒有程式送它。要調整頻率改參數，不要另外送請求。
 - 實測（2026-11-19，實機）：bag 裡的 `/mavros/imu/data`、`imu/data_raw`、`rc/out`、`imu/static_pressure`、`battery`、`global_position/rel_alt` 從 4.07 Hz 變成 20.00 Hz；RPi 上直接收到的每種訊息都是 20.0 Hz。SITL 開機後 19.9 Hz。
-- 例外：mavros 拉飛控參數的時候（`up.sh` 開場次時的參數快照，約 10 秒），飛控會先送參數，遙測降到約 5 Hz。結束時的快照在停止錄影之後，不影響 bag。
+- 例外：mavros 拉飛控參數的時候（開場次時的參數快照，約 10 秒），飛控會先送參數，遙測降到約 5 Hz。結束時的快照在停止錄影之後，不影響 bag。
 
 ### 標記
 
 - 標記發到 `/session/marker`（`std_msgs/String`，內容是「來源: 文字」），會錄進 bag，同時由 `marker_log` 寫進 `markers.csv`。
 - 來源：
-  - `./mark.sh <文字>`。
+  - `deploy/mark.sh old <文字>`。
   - 鍵盤操控按 M，內容是編號 `#1`、`#2`…；開始、結束也各一筆，開頭是 `teleop_<時間>`。
   - 行為樹和水池測試：開始一筆，帶程式版本（commit 前 7 碼，有未提交的修改加 `+dirty`）；結束一筆，帶結果。
-  - `./up.sh` 的場次開始、`./down.sh` 的場次結束。
-- 容器裡沒有 `.git`，程式版本是主機上的腳本算好傳進去的。所以水池測試要用 `./pool_test.sh` 跑，直接 `docker compose exec` 跑的話，標記裡的版本是「未知」。
+  - 場次開始、場次結束。
+- 容器裡沒有 `.git`，程式版本是主機上的腳本算好傳進去的。所以水池測試要用 `deploy/pool_test.sh` 跑，直接 `docker compose exec` 跑的話，標記裡的版本是「未知」。
 
 ### 看紀錄、切片
 
 - 用 [Foxglove](https://foxglove.dev) 開 `.mcap`，layout 用 [`tools/foxglove/orca_mission_v2.json`](../tools/foxglove/orca_mission_v2.json)。
-- 只要某一段（例如一次任務）就先切出來：`./slice.sh --match <文字>` 從 `markers.csv` 找含這段文字的標記，從第一筆切到最後一筆（前後各多 2 秒），存成 `<場次>/slices/<名稱>/` 底下一個獨立的 `.mcap`。
-  - 給行為樹的 run 名稱（`<樹>_<時間>`，`./mission.sh` 結束時會印出整行指令）就是整次任務。
-  - 其他用法：`./slice.sh --match 'keyboard: #3' --duration 60`、`./slice.sh --start 10:15 --end 10:18:30`。不是目前場次的話，場次名稱放第一個參數。
+- 只要某一段（例如一次任務）就先切出來：`deploy/slice.sh old --match <文字>` 從 `markers.csv` 找含這段文字的標記，從第一筆切到最後一筆（前後各多 2 秒），存成 `<場次>/slices/<名稱>/` 底下一個獨立的 `.mcap`。
+  - 給行為樹的 run 名稱（`<樹>_<時間>`，`mission.sh` 結束時會印出整行指令）就是整次任務。
+  - 其他用法：`deploy/slice.sh old --match 'keyboard: #3' --duration 60`、`deploy/slice.sh old --start 10:15 --end 10:18:30`。不是目前場次的話，場次名稱放第一個參數。
   - 範圍裡有超過 1 秒沒有任何訊息的區間（斷電、recorder 重開）會列出來，切片照樣產生。
   - 正在錄的 `.mcap` 最後幾秒還在緩衝區、沒寫進檔案，切到「剛剛」會被拒絕，等一下或收工後再切。確定只要到目前為止的部分就加 `--partial`。
-- 回放：先 `./down.sh`，再 `docker compose run --rm gui_tools ros2 bag play /sessions/<場次>/slices/<名稱>`（`gui_tools` 把 `logs/session/` 掛在 `/sessions`）。
+- 回放：先 `deploy/down.sh old`，再到 `deploy/laptop/` 跑 `docker compose run --rm gui_tools ros2 bag play /sessions/<場次>/slices/<名稱>`（`gui_tools` 把 `logs/session/` 掛在 `/sessions`）。
 
 ### 飛控的 DataFlash（`.BIN`）
 
@@ -157,22 +163,22 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - ArduSub 4.7.2 寫的 `RATE` 的 `TimeUS` 一律是 0。它跟 `ATT` 在同一次呼叫裡寫，`bin_time.py` 改用前一筆 `ATT` 的時間。
 - 解鎖那一刻才開檔，所以第一次解鎖的 `ARM`（ArmState 1）有時沒寫進去，用 `MSG` 的「Arming motors」。
 
-**拉回場次資料夾**（`./down.sh` 第 2 步，或 `./fc_logs.sh fetch`）：
+**拉回場次資料夾**（`down.sh` 第 2 步，或 `fc_logs.sh fetch`）：
 
 - 筆電 ssh 到 RPi，RPi 上的 `fc_logs.py` 經 mavproxy 的 14551 用 MAVFTP 下載，再 `scp` 回 `<場次>/fc_logs/`，大小對得上才刪掉 RPi 上的暫存檔。飛控要上鎖。
-- 哪些是這個場次的：`up.sh` 開場次時記下 SD 卡上已有的檔（`info/fc_logs_start.txt`），收工時拉「開始時沒有的，或開始時就有但變大了」的檔。
+- 哪些是這個場次的：開場次時記下 SD 卡上已有的檔（`info/fc_logs_start.txt`），收工時拉「開始時沒有的，或開始時就有但變大了」的檔。
 - 下載前先等要拉的檔大小 2 秒內不變（上鎖後 15 秒內飛控還在寫），最多等 30 秒。
 - 速度（2026-11-19 實測，飛控 USB → RPi）：MAVFTP（burst 239 bytes）18.5 MB 約 43 秒，約 420 KiB/s；`LOG_REQUEST_DATA` 約 374 KiB/s。兩種方式下載的檔逐位元組相同。解鎖 1 小時的紀錄約 7 分鐘。
 - 沒選的做法：`LOG_REQUEST_DATA` 經 mavros 收發（`/uas1/mavlink_sink`、`mavlink_source`）不用動 RPi，但映像要加 pymavlink，而且每秒幾千筆 ROS 訊息；MAVLink 後端（mavproxy 的 `dataflash_logger` 即時收）要改 mavproxy.service，網路忙時會掉資料；拔 SD 卡要開艙。
 - 下載時 mavproxy 會把傳檔的封包也轉給 mavros、QGC，無害；`down.sh` 在停止錄影之後才拉，不會錄進 bag。
-- 手動：`./fc_logs.sh list` 列出飛控上的檔，`./fc_logs.sh fetch [場次] [編號...]` 拉指定的檔（場次沒收尾、`down.sh` 沒拉成功時用）。也可以用 QGC 的 Analyze Tools → Log Download。
+- 手動：`deploy/fc_logs.sh old list` 列出飛控上的檔，`deploy/fc_logs.sh old fetch [場次] [編號...]` 拉指定的檔（場次沒收尾、`down.sh` 沒拉成功時用）。也可以用 QGC 的 Analyze Tools → Log Download。
 
 **對時**（`info/fc_time.csv`）：
 
 - 船上沒有 GPS，飛控也沒有 RTC，`.BIN` 只有開機後的微秒數 `TimeUS`。bag 錄了飛控的原始 MAVLink（`/uas1/mavlink_source`），其中 `ATTITUDE.time_boot_ms` 跟 `TimeUS` 是同一個時鐘，mavros 收到時又蓋上 ROS 時間。`orca_session fc_time` 取兩者的差（時鐘偏移 + 傳輸延遲），每 10 秒取最小值（延遲最小的），再做直線擬合，得到偏移和時鐘漂移：`ros_time = offset_s + (1 + drift_ppm × 1e-6) × TimeUS / 1e6`。飛控重開機時分段。
 - 不用改飛控參數：`BRD_RTC_TYPES` 加上 MAVLink 的話，飛控解鎖期間不更新 RTC（`.BIN` 偏偏只記解鎖期間），時間也只能往前調。
 - 實測（2026-11-19，實機，兩個場次）：擬合殘差 ±0.6 ms 以內，飛控時鐘比筆電快 2.9～3.4 ppm（1 小時約 12 ms，所以要擬合斜率）。`.BIN` 的 6 次解鎖、上鎖換算成 ROS 時間後，都落在 mavros 送出 `COMMAND_LONG` 到收到 `COMMAND_ACK` 之間（區間寬 6～53 ms），比收到 ACK 早 0.2～7.5 ms。誤差上限是那個區間，實際約 1 ms（最小單程延遲）。
-- 轉成 CSV：`./fc_logs.sh csv [場次] [--types ATT,RCOU|all] [--bin 00000015.BIN]`，輸出 `<場次>/fc_logs/<編號>/<類型>.csv`，第一欄是 `ros_time`，可以直接跟 bag、`markers.csv` 對照。在 orca-base 映像裡跑（要 pymavlink），工具是 [`tools/fc_logs/bin_time.py`](../tools/fc_logs/bin_time.py)。預設只輸出這個場次期間的資料。`down.sh` 拉完 `.BIN`、算完對時後會自動轉（預設的訊息類型）。
+- 轉成 CSV：`deploy/fc_logs.sh old csv [場次] [--types ATT,RCOU|all] [--bin 00000015.BIN]`，輸出 `<場次>/fc_logs/<編號>/<類型>.csv`，第一欄是 `ros_time`，可以直接跟 bag、`markers.csv` 對照。在 orca-base 映像裡跑（要 pymavlink），工具是 [`tools/fc_logs/bin_time.py`](../tools/fc_logs/bin_time.py)。預設只輸出這個場次期間的資料。`down.sh` 拉完 `.BIN`、算完對時後會自動轉（預設的訊息類型）。
 
 **每顆推進器**（`fc_logs/<編號>/thrusters.csv`，[`tools/fc_logs/thruster_est.py`](../tools/fc_logs/thruster_est.py)）：
 
@@ -189,7 +195,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 
 ### 模擬的錄法不一樣
 
-模擬（`deploy/sim`）目前還是一次任務錄一個 bag（`deploy/sim/logs/bag/`），沒有場次，標記不會寫成 `markers.csv`（bag 裡還是有 `/session/marker`）。場次相關的腳本（[`deploy/common.sh`](../deploy/common.sh)、[`src/orca_session`](../src/orca_session)）寫成跟跑法無關，之後要統一實機和模擬的格式時，模擬可以直接用。
+模擬（`deploy/sim`）目前還是一次任務錄一個 bag（`deploy/sim/logs/bag/`），沒有場次，標記不會寫成 `markers.csv`（bag 裡還是有 `/session/marker`）。場次相關的腳本（[`deploy/lib/session.sh`](../deploy/lib/session.sh)、[`src/orca_session`](../src/orca_session)）寫成跟跑法無關，之後要統一實機和模擬的格式時，模擬可以直接用。
 
 ## 實測數字（2026-11-12）
 

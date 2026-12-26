@@ -3,7 +3,7 @@
 #
 #   ml/rfdetr/export_onnx.sh
 #
-# 產生（都在 weights/，不進 git；Jetson 由 deploy/jetson/sync.sh 帶過去）：
+# 產生（都在 weights/，不進 git；Jetson 由 deploy/update.sh 帶過去）：
 #   rfdetr-large.onnx        輸入 1×3×704×704，輸出 dets（300×4）、labels（300×9）
 #   rfdetr-large.json        類別名稱、輸入解析度（Jetson 的偵測節點讀這個）、權重的 sha256（up.sh 看模型舊了沒）
 #   check_reference.json     PyTorch 版 predict() 在 docs/sim/reference/*.jpg 上的結果，Jetson 上用來比對 TensorRT

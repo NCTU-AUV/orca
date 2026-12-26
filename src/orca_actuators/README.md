@@ -46,7 +46,7 @@ UART、SPI、I2S、PWM 共用。`python3 tools/hw_tests/magnet.py pins` 列出�
 ## 在 Jetson 上跑
 
 `ball_dropper` 是 [deploy/jetson/compose.yaml](../../deploy/jetson/compose.yaml) 的常駐服務（`restart: unless-stopped`），
-`./up.sh` 會把它跟其他服務一起起來，開機自動起（`./autostart.sh`）也有它。任務中別重開：節點結束時只放掉腳位，
+`deploy/up.sh` 會把它跟其他服務一起起來，開機自動起（`deploy/autostart.sh`）也有它。任務中別重開：節點結束時只放掉腳位，
 放掉之後的電位沒有保證。
 
 `magnet.py` 和 `ball_dropper` 不能同時用同一支腳（第二個會拿到 EBUSY）：岸上測試前先 `docker compose stop ball_dropper`。

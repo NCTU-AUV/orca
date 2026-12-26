@@ -1,6 +1,6 @@
 // 遙控視窗：畫出 keyboard.py 的畫面，把按鍵狀態送回去。操控的程式都在 keyboard.py，這裡只有畫面和鍵盤。
 //
-// 由 ../window.sh 編譯、啟動（../teleop.sh、../jetson_teleop.sh 都用它）。聽 127.0.0.1 的一個空埠，在 stdout 印「埠 PID」，等 ../box/teleop_remote.py 連進來
+// 由 ../window.sh 編譯、啟動（遙控模擬、真船都用它）。聽 127.0.0.1 的一個空埠，在 stdout 印「埠 PID」，等 ../box/teleop_remote.py 連進來
 // （協定見它的檔頭）。只接一條連線；連線斷了就結束，視窗關掉連線也跟著斷，那一頭會走收尾、上鎖。
 //
 // 放開的鍵不能當成還按著（船會一直出力），macOS 有幾種情況收不到放開的事件：

@@ -5,7 +5,7 @@
     python3 thruster_est.py /sessions/<場次> --bin 00000014.BIN
     python3 thruster_est.py /path/to/00000014.BIN                    # 單一個檔，不在場次裡（沒有 ROS 時間）
 
-平常不用手動跑：Jetson 的 teleop.sh、down.sh 拉完 .BIN 後會跑（../../deploy/common.sh 的 session_fc_logs_finish），
+平常不用手動跑：Jetson 的 teleop.sh、down.sh 拉完 .BIN 後會跑（../../deploy/lib/session.sh 的 session_fc_logs_finish），
 也可以 ./fc_logs.sh est [場次]。要 pymavlink（orca-base 映像裡有）。
 
 做法：

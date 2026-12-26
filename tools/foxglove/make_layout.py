@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""產生 Foxglove layout：orca_mission_v2.json（看 rosbag，也看 Jetson 的即時畫面：deploy/jetson/view.sh）。
+"""產生 Foxglove layout：orca_mission_v2.json（看 rosbag，也看 Jetson 的即時畫面：deploy/view.sh）。
 
     python3 tools/foxglove/make_layout.py      # 改了這個檔或 *.ts 之後重新產生
 

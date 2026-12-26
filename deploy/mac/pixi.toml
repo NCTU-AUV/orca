@@ -1,7 +1,7 @@
 # macOS 原生環境：只放「要用 Mac GPU」的東西（Gazebo 的算圖、RF-DETR 的推論）、編 ArduSub 和 gz 外掛的工具，
 # 還有 tools/、ml/ 的 Python 工具要的套件（py.sh）。
 # ROS 的程式不在這裡，跟 Ubuntu、Jetson 一樣跑在 Docker 裡；新的 ROS 相依請加進 docker/ 的 Dockerfile。
-# 版本鎖在 pixi.lock。改了這個檔案之後跑 ./setup.sh，會一起更新 pixi.lock。
+# 版本鎖在 pixi.lock。改了這個檔案之後跑 ./install.sh，會一起更新 pixi.lock。
 [workspace]
 name = "orca-mac"
 channels = ["conda-forge"]

@@ -5,9 +5,9 @@
     python3 tools/sim/start_at.py sauvc_final.sdf --at drop
     python3 tools/sim/start_at.py generated/sauvc_final_seed7.sdf --at drop
 
-平常不用直接跑：deploy/sim 的 mission.sh、run.sh 看到環境變數 START 就會呼叫它（deploy/sim/seed.sh），例如
-    START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit
-    START=drop SEED=7 WORLD=sauvc_final.sdf ./mission.sh flare_hit
+平常不用直接跑：deploy/ 的指令看到 --start 就會呼叫它（deploy/sim/env.sh 的 start_point），例如
+    deploy/mission.sh sim flare_hit --start drop
+    deploy/mission.sh sim flare_hit --start drop --seed 7
 
 出發位置：
     drop         投完球的位置：藍 drum 正上方的水面，船頭朝 arena +y（跟起始區一樣，所以歸零後的航向跟正式比賽相同）。
@@ -22,7 +22,7 @@
 
 （XML 註解裡不能有兩個連續的減號，產生的註解不要寫指令列的選項。）
 輸出在 sim/worlds/generated/<輸入的檔名去掉 .sdf>_<出發位置>.sdf（不進 git），旁邊的 .start.json 是出發位置
-（deploy/sim/mission.sh 讀它，樹有 arena_origin 變數時自動帶 -p arena_origin=[x, y]）；輸入旁邊有 .layout.json
+（deploy/sim/env.sh 讀它，樹有 arena_origin 變數時自動帶 -p arena_origin=[x, y]）；輸入旁邊有 .layout.json
 （隨機佈局的真值）的話也一起複製，加上 start 欄位。標準輸出只印世界檔相對 sim/worlds 的路徑。
 """
 import argparse
@@ -134,7 +134,7 @@ def main():
     a = ap.parse_args()
     with open(os.path.join(WORLDS, a.world)) as f:
         if not re.search(r'<orca:referee[^>]*mode="final"', f.read()):
-            print(f'{a.world} 不是決賽主場地，沒有 drum 可以當出發位置。用 WORLD=sauvc_final.sdf', file=sys.stderr)
+            print(f'{a.world} 不是決賽主場地，沒有 drum 可以當出發位置。用 --world final', file=sys.stderr)
             return 2
     rel, start = generate(a.world, a.at)
     print(f'出發位置 {a.at}：arena ({start["x"]:g}, {start["y"]:g})，{start["where"]}，船頭朝 arena +y',

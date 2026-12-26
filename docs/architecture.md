@@ -12,7 +12,7 @@
 
 AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、浮上來；另外人可以拿掉磁鐵（kill switch）讓船上鎖：
 
-1. `orca_mission`：樹結束（完成、逾時、失敗）、程式出錯、收到 SIGTERM（`./stop.sh`）都會 MANUAL、全 0、上鎖。
+1. `orca_mission`：樹結束（完成、逾時、失敗）、程式出錯、收到 SIGTERM（`deploy/stop.sh`）都會 MANUAL、全 0、上鎖。
 2. `auv_adapter`：上層 5 秒沒送 `/auv_control`（mission 被強制結束、沒走收尾）就上鎖。`fc_adapter` 容器被停掉時也先送中位、上鎖，才停 mavros。
 3. 飛控：3 秒收不到搖桿指令（`FS_PILOT_INPUT 2`，mavros 或 adapter 掛掉、Jetson 當機）、5 秒沒有地面站心跳（`FS_GCS_ENABLE 2`）就上鎖。
    - 心跳這一項只有 mavros 直接接飛控時（Jetson）才有用。RPi 轉接和模擬中間隔著 mavproxy，它自己每秒也送一次心跳，system id 跟 mavros 一樣是 255，飛控以為地面站還在，所以 mavros 掛掉、網路斷線時只剩 `FS_PILOT_INPUT` 這一項（看 mavproxy 的程式得知，沒有實測）。這兩種跑法不要因為「還有心跳那一項」就放寬 `FS_PILOT_INPUT`，模擬也測不到心跳這一項。

@@ -4,6 +4,8 @@
 /log/
 # 執行時產生
 deploy/*/logs/
+# 各台 Jetson 自己的設定（kill switch 的腳位、QGC），見 deploy/jetson/compose.yaml
+deploy/jetson/.env
 # 模型權重：放 GitHub Releases，用 ml/rfdetr/fetch_weights.sh 下載
 ml/*/weights/
 *.pth

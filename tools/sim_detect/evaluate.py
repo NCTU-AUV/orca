@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """偵測驗證，第二步：用 RF-DETR 跑 capture.py 拍的影像，算每個道具「在多遠、什麼角度、什麼深度偵測得到」。
 
-用 deploy/sim/detect_sweep.sh 跑（detect_eval 服務，orca-perception image，跟實機偵測節點同一套
+用 tools/sim_detect/detect_sweep.sh 跑（detect_eval 服務，orca-perception image，跟實機偵測節點同一套
 rfdetr 與權重）。也可以單獨對已經拍好的資料重算（例如換了權重）：
 
     docker compose --profile sweep run --rm detect_eval python3 -u /orca/tools/sim_detect/evaluate.py /out/<RUN>
