@@ -451,7 +451,8 @@ import os
 class RFDETRLarge:
     class_names = ['gate']
     def __init__(self, **kw): pass
-    def export(self, **kw):
+    def export(self, shape, **kw):
+        print('SHAPE', *shape)
         if os.path.exists(os.environ['STATE'] + '/export_fails'): raise RuntimeError('disk full')
 EOF
   cat > "$STATE/py/python3" << EOF
@@ -464,6 +465,7 @@ EOF
   PATH=$STATE/py:$PATH run ../ml/rfdetr/export_onnx.sh
   ok '匯出：成功' rc 0
   ok '匯出：有比對' count '^RAN .*check_export.py' 2
+  ok '匯出：預設的輸入大小' said 'SHAPE 704 704'
   echo "SHA256=$(sha256sum "$dir/weights/checkpoint_best_total.pth" | cut -c1-64)" > "$dir/fetch_weights.sh"
   on jetson up.sh
   ok '用新的權重匯出過：成功' rc 0
@@ -471,6 +473,12 @@ EOF
   echo SHA256=12ab > "$dir/fetch_weights.sh"
   on jetson up.sh
   ok '匯出之後又換了權重：提醒' said "$warning"
+  PATH=$STATE/py:$PATH run ../ml/rfdetr/export_onnx.sh 640
+  ok '匯出：指定輸入大小' said 'SHAPE 640 640'
+  ok '匯出：.json 記著輸入大小' grep -q '"resolution": 640' "$dir/weights/rfdetr-large.json"
+  PATH=$STATE/py:$PATH run ../ml/rfdetr/export_onnx.sh 700
+  ok '匯出：輸入大小不對就失敗' failed
+  ok '匯出：輸入大小不對，說原因' said '32 的倍數'
   touch "$STATE/export_fails"
   PATH=$STATE/py:$PATH run ../ml/rfdetr/export_onnx.sh
   ok '匯出失敗：失敗' failed
