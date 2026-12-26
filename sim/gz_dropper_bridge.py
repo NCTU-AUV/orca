@@ -10,7 +10,7 @@ sim/models/dropper_ball；放開之後球有沒有掉進 drum 由 sim/referee.py
 
 跟實機不同的地方：放開是一次性的。DetachableJoint 沒有設 attach topic，球放掉就吸不回去，
 set_hold true 會回 success=false。所以模擬重開（simulator 重建）時這個服務也要重開，
-狀態才會回到「吸著」：deploy/sim/mission.sh、referee_check.sh 都會一起重開。
+狀態才會回到「吸著」：deploy/mission.sh sim、tests/referee_check.sh 都會一起重開。
 沒有球的世界（sauvc_qual.sdf 等）一樣回報「吸著」，收到放開指令不會有事發生。
 
 在 orca-sim image 裡跑，見 deploy/sim/compose.yaml 的 sim_dropper 服務。

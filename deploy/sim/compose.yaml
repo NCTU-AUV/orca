@@ -1,18 +1,18 @@
 # 模擬：Gazebo 泳池 + ArduSub SITL，加上跟實機同一套 fc_adapter（只差 mavros 的 fcu_url）。
-# 用 ./run.sh 啟動。實機的水池測試腳本不用改就能對模擬跑：
+# 用 deploy/up.sh sim 啟動。實機的水池測試腳本不用改就能對模擬跑：
 #   docker compose exec fc_adapter bash -ic 'python3 /orca/tools/pool_tests/water_depth.py'
 # 過門（有門、相機、偵測的世界）：
-#   ./mission.sh                  行為樹（src/orca_mission/trees/gate_pass.yaml，mission 服務）
-#   sim_cameras、object_detector 在 vision profile（./run.sh 遇到有相機的世界會一起起），
-#   recorder 在 record profile、mission 在 mission profile，./run.sh 不會起它們
-# 偵測驗證（模擬畫面丟給 RF-DETR，量「哪個道具在多遠偵測得到」）：./detect_sweep.sh，見 tools/sim_detect/
+#   deploy/mission.sh sim         行為樹（src/orca_mission/trees/gate_pass.yaml，mission 服務）
+#   sim_cameras、object_detector 在 vision profile（up.sh 遇到有相機的世界會一起起），
+#   recorder 在 record profile、mission 在 mission profile，up.sh 不會起它們
+# 偵測驗證（模擬畫面丟給 RF-DETR，量「哪個道具在多遠偵測得到」）：tools/sim_detect/detect_sweep.sh
 #
-# 環境變數（./run.sh、./mission.sh 都吃）：
-#   WORLD=<檔名>            sim/worlds/ 底下的世界檔（run.sh 預設 orca_pool.sdf，mission.sh 預設 sauvc_qual.sdf）
+# 環境變數（由 env.sh 設；直接下 docker compose 指令時自己給）：
+#   WORLD=<檔名>            sim/worlds/ 底下的世界檔
 #   GUI=1|0                 開不開 Gazebo 視窗
 #   UNDERWATER=1|0          水下的樣子：世界裡的水面與水體霧、相機影像的水下後處理。0 = 全部關掉
 #   UNDERWATER_STRENGTH=1.0 相機影像水下效果的強度（0.5 更清澈、2 更混），細項見 sim/underwater.py
-#   SEED=<數字>|random      決賽主場地的隨機佈局（腳本用 seed.sh 產生 sim/worlds/generated/ 的世界檔，再把 WORLD 換成它）
+#   SEED=<數字>|random      決賽主場地的隨機佈局（env.sh 產生 sim/worlds/generated/ 的世界檔，再把 WORLD 換成它）
 #
 # 服務：
 #   simulator        Gazebo + ArduSub SITL + mavproxy
@@ -107,7 +107,7 @@ services:
   # /ball_dropper/command（std_msgs/Bool，同上、不回覆）、/ball_dropper/holding（std_msgs/Bool），
   # 跟實機的 ball_dropper（src/orca_actuators）同一套介面
   # → Gazebo 放開掛在船底的球。只有 sauvc_final.sdf 有球，其他世界收到指令不會有事發生。
-  # 球放掉就吸不回去，所以要跟 simulator 一起重開（mission.sh、referee_check.sh 會做）。
+  # 球放掉就吸不回去，所以要跟 simulator 一起重開（mission.sh、sim/tests/referee_check.sh 會做）。
   sim_dropper:
     image: orca-sim
     network_mode: host
@@ -122,7 +122,7 @@ services:
       - ../../sim:/sim:ro
     command: [bash, -c, "source /opt/ros/humble/setup.bash && exec python3 -u /sim/gz_dropper_bridge.py"]
 
-  # 臨時工具，不會隨 up 啟動。鍵盤操控（主機先跑 xhost +SI:localuser:root，./run.sh 會跑）：
+  # 臨時工具，不會隨 up 啟動。鍵盤操控（主機先跑 xhost +SI:localuser:root，平常用 deploy/teleop.sh sim）：
   #   docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py
   gui_tools:
     image: orca-base
@@ -193,8 +193,8 @@ services:
       - torch-cache:/root/.cache
     command: [ros2, run, orca_perception, detector]
 
-  # 把 topic 錄成 rosbag（MCAP），一個資料夾一次任務：./mission.sh 跑樹前開、樹結束且船浮上水面後停，
-  # 存在 logs/bag/<樹>_<時間>/，跟 logs/mission/<樹>_<時間>.csv 同名（RECORD=0 ./mission.sh 不錄）。
+  # 把 topic 錄成 rosbag（MCAP），一個資料夾一次任務：mission.sh 跑樹前開、樹結束且船浮上水面後停，
+  # 存在 logs/bag/<樹>_<時間>/，跟 logs/mission/<樹>_<時間>.csv 同名（mission.sh sim --no-record 不錄）。
   # 影像只錄畫好框的 JPEG（/detections/image/compressed、/detections/bottom_image/compressed），
   # 相機的原始影像（含其他壓縮格式）、畫好框的原始影像都不錄，一次過門（約 30 秒）約 12 MB。
   # 單獨錄（不經 mission.sh）：BAG_NAME=名稱 docker compose --profile record up -d recorder；
@@ -221,7 +221,7 @@ services:
         -x '^(/camera/camera/color/image_raw.*|/bottom_camera/image_raw.*|/detections/image|/detections/bottom_image)$$'
         -o /bags/$${BAG_NAME:-$$(date +%Y%m%d_%H%M%S)}
 
-  # 行為樹決策層。不隨 up 啟動，用 ./mission.sh 或：
+  # 行為樹決策層。不隨 up 啟動，用 deploy/mission.sh sim 或：
   #   docker compose --profile mission run --rm mission mission smoke_test --no-checklist
   # 改了 trees/*.yaml、config/、.py 不用重 build（src/ 掛進容器）；新增 .py 檔或改 setup.py 才要。
   # 即時看樹的狀態（另開終端機）：
@@ -248,7 +248,7 @@ services:
     stop_grace_period: 10s        # SIGTERM 時 mission 會先送 MANUAL＋DISARM 再結束
     command: [mission, gate_pass, --no-checklist]
 
-  # 偵測驗證（./detect_sweep.sh）：在 Gazebo 裡把相機擺到每個道具前面的固定位姿拍照（sim_sweep，
+  # 偵測驗證（tools/sim_detect/detect_sweep.sh）：在 Gazebo 裡把相機擺到每個道具前面的固定位姿拍照（sim_sweep，
   # tools/sim_detect/capture.py），再用實機同一套 RF-DETR 算偵測率（detect_eval，evaluate.py）。
   # 自己起一個 gz server（GZ_PARTITION=orca_sweep），不需要 simulator，跟正在跑的模擬也互不干擾。
   # 結果在 logs/detect/<RUN>/（summary.md、summary.json、results.csv、samples/、frames/）。

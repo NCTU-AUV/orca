@@ -1,1 +1,0 @@
-../laptop/fc_logs.sh

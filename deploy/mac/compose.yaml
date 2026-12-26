@@ -1,11 +1,11 @@
 # Mac（Apple 晶片）的模擬：疊在 ../sim/compose.yaml 上，只寫跟 Linux 不同的地方，其他服務原封不動。
-# 用 ./mission.sh、./run.sh 啟動；自己下 docker compose 指令時用 ./compose.sh（會設好 COMPOSE_FILE 和 IP）。
+# 用 deploy/up.sh sim、deploy/mission.sh sim 啟動；自己下 docker compose 指令時用 ./compose.sh（會設好 COMPOSE_FILE 和 IP）。
 #
 #   macOS 原生（用 Mac 的 GPU）             OrbStack 容器（跟 Ubuntu 同一份 Dockerfile）
 #   Gazebo、ArduSub、RF-DETR 推論   <──>   mavproxy、mavros、行為樹、偵測節點、相機橋接、裁判、放球、rosbag
 #
 # 相對路徑以 deploy/sim 為準（compose 用第一個檔案的資料夾），紀錄也一樣在 deploy/sim/logs/。
-# ORCA_HOST_IP、ORCA_BOX_IP 是 macOS、容器在 OrbStack 內部網段的位址，gz-transport 靠它們互通，common.sh 會查。
+# ORCA_HOST_IP、ORCA_BOX_IP 是 macOS、容器在 OrbStack 內部網段的位址，gz-transport 靠它們互通，env.sh 會查。
 
 x-gz: &gz
   GZ_IP: ${ORCA_BOX_IP:?用 deploy/mac/compose.sh，不要直接跑 docker compose}
@@ -20,7 +20,7 @@ services:
       <<: *gz
       ORCA_HOST_IP: ${ORCA_HOST_IP}
       MAC_GUI: ${MAC_GUI:-0}
-      # 這兩個用不到。值不一樣就會重建容器，模擬整個重來：DISPLAY 每個終端機可能不同，GUI 是 mission.sh、run.sh 給的不同
+      # 這兩個用不到。值不一樣就會重建容器，模擬整個重來：DISPLAY 每個終端機可能不同，GUI 看是誰起的
       DISPLAY: ""
       GUI: ""
     volumes: !override
@@ -34,7 +34,7 @@ services:
   sim_cameras:
     environment: *gz
 
-  # 偵測驗證的拍攝（./detect_sweep.sh）：自己開一個 Gazebo，用 CPU 算圖，跟跑著的模擬互不相干
+  # 偵測驗證的拍攝（tools/sim_detect/detect_sweep.sh）：自己開一個 Gazebo，用 CPU 算圖，跟跑著的模擬互不相干
   sim_sweep:
     gpus: !reset null
     network_mode: none
@@ -50,7 +50,7 @@ services:
       - ../mac/box:/mac:ro
     command: [python3, -u, /mac/detector_remote.py]
 
-  # 鍵盤操控（./teleop.sh）：程式是同一支 keyboard.py，視窗換成 macOS 原生的（/mac/teleop_remote.py），不用 X11
+  # 鍵盤操控（deploy/teleop.sh sim）：程式是同一支 keyboard.py，視窗換成 macOS 原生的（/mac/teleop_remote.py），不用 X11
   gui_tools:
     devices: !reset []
     volumes: !override

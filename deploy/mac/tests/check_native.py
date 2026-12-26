@@ -4,7 +4,7 @@
 
     deploy/mac/.pixi/envs/gz/bin/python3 deploy/mac/tests/check_native.py [TestSim.test_gui ...]
 
-跑真的 common.sh、supervisor.py，在一份暫存的 repo 裡，Gazebo、ArduSub、docker 都是假的，埠也不同，
+跑真的 up.sh、env.sh、supervisor.py，在一份暫存的 repo 裡，Gazebo、ArduSub、docker 都是假的，埠也不同，
 可以跟真的模擬同時跑。約 20 秒。../check.sh 會跑這個；檔名不是 test_ 開頭，容器裡的 pytest 才不會收進去。
 """
 import contextlib
@@ -31,11 +31,18 @@ echo "$*" >> "$FAKE/docker.log"
 case "$*" in
   info*) [[ ! -f $FAKE/no_docker ]] ;;
   *'--entrypoint hostname '*) echo 192.168.0.2 ;;
-  'ps --no-trunc '*) cat "$FAKE/running" 2> /dev/null || true ;;
-  'compose ps -q '*) echo id ;;
+  'ps --no-trunc '*orca-sitl*) cat "$FAKE/running" 2> /dev/null || true ;;
+  'ps -q '*project=orca-sitl*) [[ ! -f $FAKE/open ]] || echo id ;;      # 模擬的容器開著
+  'inspect -f '*) printf '%s\n' WORLD=orca_pool.sdf MAC_GUI=1 ;;
+  'logs id') echo 'MAG0 initial yaw alignment complete' ;;
+  'exec id '*' /mavros/state') echo 'connected: true' ;;
+  'exec id pgrep '*) exit 1 ;;
   'image inspect orca-base') exit 1 ;;
 esac
 '''
+
+
+LOAD = 'source ./lib/target.sh; which_target sim; load_env'
 
 
 def free_port():
@@ -85,12 +92,11 @@ class TestSim(Case):
     def setUp(self):
         super().setUp()
         self.root, self.mac = self.tmp / '工作 區', self.tmp / '工作 區' / 'deploy' / 'mac'
-        copy(self.root, 'deploy/mac/common.sh', 'deploy/mac/run.sh', 'deploy/mac/mission.sh', 'deploy/mac/down.sh',
-             'deploy/mac/teleop.sh', 'deploy/mac/window.sh', 'deploy/mac/host', 'deploy/sim/seed.sh', 'docker',
-             'ml/rfdetr/fetch_weights.sh')
+        copy(self.root, 'deploy/lib', 'deploy/up.sh', 'deploy/mission.sh', 'deploy/teleop.sh', 'deploy/down.sh',
+             'deploy/mac/env.sh', 'deploy/mac/window.sh', 'deploy/mac/host', 'deploy/sim/env.sh', 'docker',
+             'src/orca_mission/trees', 'ml/rfdetr/fetch_weights.sh')
         (self.root / 'sim/worlds').mkdir(parents=True)
         (self.root / 'sim/worlds/orca_pool.sdf').touch()
-        (self.root / 'src').mkdir()
         (self.root / '.dockerignore').touch()
         self.supervisor = self.mac / 'host/supervisor.py'
         text = self.supervisor.read_text()
@@ -113,8 +119,8 @@ class TestSim(Case):
         subprocess.run([*CLANG, '-dynamiclib', '-o', native / 'build/libinet_ntoa.dylib', MAC / 'plugins/inet_ntoa.c'],
                        check=True)
         shutil.copy(native / 'build/libinet_ntoa.dylib', native / 'build/libhide_ogre_window.dylib')
-        script(self.mac / 'setup.sh', '''#!/bin/bash
-echo "$*" >> "$FAKE/setup.log"
+        script(self.mac / 'install.sh', '''#!/bin/bash
+echo "$*" >> "$FAKE/install.log"
 cd "$(dirname "$0")"
 if [[ -f $FAKE/new_version ]]; then for f in .native/bin/ardusub .pixi/envs/gz/bin/ruby; do cp $f $f.new; mv $f.new $f; done; fi
 ''')
@@ -126,16 +132,16 @@ if [[ -f $FAKE/new_version ]]; then for f in .native/bin/ardusub .pixi/envs/gz/b
                     'ORCA_MAC_PORT': str(self.port), 'FAKE': str(self.tmp)}
         (self.tmp / 'link').symlink_to(self.root)
         self.addCleanup(self.kill_leftovers)
-        self.addCleanup(self.bash, 'source ./common.sh; native_down')
+        self.addCleanup(self.bash, f'{LOAD}; native_down')
 
     def bash(self, command, **env):
         # 用 cd 進去，不用 cwd=：這樣 pwd 才會是經過連結的路徑，跟在終端機裡一樣
-        return subprocess.run(['/bin/bash', '-c', f'cd "$FAKE/link/deploy/mac"; {command}'], env={**self.env, **env},
+        return subprocess.run(['/bin/bash', '-c', f'cd "$FAKE/link/deploy"; {command}'], env={**self.env, **env},
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               timeout=40)
 
     def up(self):
-        r = self.bash('source ./common.sh; native_up')
+        r = self.bash(f'{LOAD}; need_compose; native_up')
         self.assertEqual(r.returncode, 0, r.stdout)
         return r.stdout
 
@@ -175,25 +181,25 @@ if [[ -f $FAKE/new_version ]]; then for f in .native/bin/ardusub .pixi/envs/gz/b
         pid = self.ask({'cmd': 'ping'})['pid']
         self.assertEqual(self.up(), '')
         self.assertEqual(self.ask({'cmd': 'ping'})['pid'], pid)
-        self.assertIn('--if-changed', (self.tmp / 'setup.log').read_text())
+        self.assertIn('--if-changed', (self.tmp / 'install.log').read_text())
         with self.supervisor.open('a') as f:
             f.write('# 改過\n')
         self.assertIn('改過了，重開', self.up())
         self.assertIn('compose stop simulator', self.docker_log())
         self.assertNotEqual(self.ask({'cmd': 'ping'})['pid'], pid)
         (self.mac / '.native/bin/ardusub').unlink()
-        r = self.bash('source ./common.sh && echo 載入成功 && native_up')
+        r = self.bash(f'{LOAD}; echo 載入成功; native_up')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('載入成功', r.stdout)
-        self.assertIn('先跑 deploy/mac/setup.sh', r.stdout)
+        self.assertIn('先跑 deploy/setup.sh', r.stdout)
         (self.tmp / 'docker.log').write_text('')
-        r = self.bash('./mission.sh')
+        r = self.bash('./mission.sh sim')
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn('先跑 deploy/mac/setup.sh', r.stdout)
-        self.assertNotIn('compose', self.docker_log())              # 不要 build 完映像才說
+        self.assertIn('先跑 deploy/setup.sh', r.stdout)
+        self.assertNotRegex(self.docker_log(), '(?m)^compose')      # 不要 build 完映像才說
 
     def test_gui(self):
-        """視窗關掉了，再跑一次 GUI=1 ./run.sh 只補開視窗。"""
+        """視窗關掉了，再跑一次 ./up.sh sim 只補開視窗。"""
         self.up()
         s = self.sim()
         self.assertTrue(wait_until(lambda: self.running(' -g ') and self.running('ardusub')))
@@ -201,8 +207,11 @@ if [[ -f $FAKE/new_version ]]; then for f in .native/bin/ardusub .pixi/envs/gz/b
         environ = subprocess.run(['ps', 'eww', '-o', 'command=', '-p', str(server[0])], stdout=subprocess.PIPE,
                                  text=True).stdout
         self.assertIn('DYLD_INSERT_LIBRARIES', environ)
-        run = lambda: self.bash('./run.sh -d', GUI='1', WORLD='orca_pool.sdf')
-        self.assertEqual(run().returncode, 0)
+        (self.tmp / 'open').touch()
+        run = lambda: self.bash('./up.sh sim')
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn('沿用已經開著的模擬', r.stdout)
         self.assertEqual(self.running(' -g '), gui)                 # 還開著：不會開第二個
         os.kill(gui[0], signal.SIGTERM)
         self.assertTrue(wait_until(lambda: not self.running(' -g ')))
@@ -238,7 +247,7 @@ if [[ -f $FAKE/new_version ]]; then for f in .native/bin/ardusub .pixi/envs/gz/b
             reader = subprocess.Popen(['/bin/sleep', '60'], stdin=a, stdout=b)
         self.addCleanup(reader.wait)
         self.addCleanup(reader.kill)
-        self.assertEqual(self.bash('./down.sh').returncode, 0)
+        self.assertEqual(self.bash('./down.sh sim').returncode, 0)
         self.assertEqual(self.processes(), [])
         self.assertIsNone(reader.poll())
         # 當掉之後又更新了執行檔
@@ -250,8 +259,8 @@ if [[ -f $FAKE/new_version ]]; then for f in .native/bin/ardusub .pixi/envs/gz/b
         self.up()
         self.assertEqual(self.running(' -s ') + self.running('ardusub'), [])
         (self.tmp / 'no_docker').touch()
-        r = self.bash('./down.sh')
-        self.assertIn('先開 OrbStack', r.stdout)
+        r = self.bash('./down.sh sim')
+        self.assertIn('OrbStack 沒開', r.stdout)
         self.assertEqual(self.processes(), [])
 
     def test_weights_warning(self):
@@ -265,32 +274,34 @@ if [[ -f $FAKE/new_version ]]; then for f in .native/bin/ardusub .pixi/envs/gz/b
     def test_teleop_guard(self):
         """調 drum_cv、看行為樹時可以開；另一個 teleop、任務在跑時不行。"""
         fake_window(self.mac)
+        (self.tmp / 'open').touch()
         for command, message in (
                 ('"/entrypoint.sh python3 /orca/tools/cv/drum_cv.py --headless"', ''),
                 ('"/entrypoint.sh py-trees-tree-watcher"', ''),
-                ('"/entrypoint.sh mission gate_pass"', '行為樹還在跑'),
-                ('"/entrypoint.sh python3 /mac/teleop_remote.py"', '另一個 teleop')):
-            (self.tmp / 'running').write_text(command + '\n')
+                ('"/entrypoint.sh mission gate_pass"', '任務還在跑'),
+                ('"/entrypoint.sh python3 /mac/teleop_remote.py"', '鍵盤操控還在跑')):
+            service = 'mission' if ' mission ' in command else 'gui_tools'
+            (self.tmp / 'running').write_text(f'1a2b {service} {command}\n')
             (self.tmp / 'docker.log').write_text('')
-            r = self.bash('./teleop.sh --gain 0.4')
+            r = self.bash('./teleop.sh sim --gain 0.4')
             self.assertEqual(r.returncode, 1 if message else 0, r.stdout)
             self.assertIn(message, r.stdout)
-            self.assertEqual('teleop_remote.py --gain 0.4' in self.docker_log(), not message)
+            self.assertEqual('teleop_remote.py --max-depth 1.2 --gain 0.4' in self.docker_log(), not message)
 
 
-class TestSetup(Case):
-    """setup.sh --if-changed：下載、編譯 Gazebo 外掛是假的。"""
+class TestInstall(Case):
+    """install.sh --if-changed：下載、編譯 Gazebo 外掛是假的。"""
 
     def setUp(self):
         super().setUp()
         self.mac, self.env = self.tmp / 'deploy/mac', self.tmp / 'deploy/mac/.pixi/envs/gz/bin'
-        copy(self.tmp, 'deploy/mac/setup.sh', 'deploy/mac/pixi.toml', 'deploy/mac/pixi.lock', 'deploy/mac/plugins',
+        copy(self.tmp, 'deploy/mac/install.sh', 'deploy/mac/pixi.toml', 'deploy/mac/pixi.lock', 'deploy/mac/plugins',
              'docker/sim.Dockerfile')
         native = self.mac / '.native'
         args = dict(line[4:].split('=', 1) for line in (self.tmp / 'docker/sim.Dockerfile').read_text().splitlines()
                     if line.startswith('ARG ') and '=' in line)
         (native / 'stamp').mkdir(parents=True)
-        (native / 'stamp/pixi').write_text(re.search('^PIXI_VERSION=(.*)', (self.mac / 'setup.sh').read_text(), re.M)[1])
+        (native / 'stamp/pixi').write_text(re.search('^PIXI_VERSION=(.*)', (self.mac / 'install.sh').read_text(), re.M)[1])
         (native / 'stamp/ardusub').write_text(args['ARDUPILOT_TAG'])
         (native / 'stamp/ardupilot_gazebo').write_text(args['ARDUPILOT_GAZEBO_REF'])
         (native / 'src/ardupilot_gazebo').mkdir(parents=True)
@@ -303,59 +314,59 @@ class TestSetup(Case):
         self.weights.parent.mkdir(parents=True)
         script(self.tmp / 'ml/rfdetr/fetch_weights.sh', f'#!/bin/bash\necho official > "{self.weights}"\n')
 
-    def setup_sh(self, *args):
-        r = subprocess.run(['/bin/bash', self.mac / 'setup.sh', *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    def install(self, *args):
+        r = subprocess.run(['/bin/bash', self.mac / 'install.sh', *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=40,
                            env={'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(self.tmp), 'FAKE': str(self.tmp)})
         return r.returncode, r.stdout
 
     def assert_up_to_date(self):
-        self.assertEqual(self.setup_sh('--if-changed'), (0, ''))
+        self.assertEqual(self.install('--if-changed'), (0, ''))
         self.assertEqual((self.tmp / 'installed').read_text(), (self.mac / 'pixi.toml').read_text())
 
     def test_weights(self):
         """自動更新不能蓋掉自己放的權重。"""
-        self.assertEqual(self.setup_sh('--if-changed')[0], 0)
+        self.assertEqual(self.install('--if-changed')[0], 0)
         self.assertEqual(self.weights.read_text(), 'official\n')     # 沒有就下載
         self.assert_up_to_date()
         self.weights.write_text('自己訓練的')
         with (self.mac / 'pixi.toml').open('a') as f:
             f.write('# 新版\n')
-        code, out = self.setup_sh('--if-changed')
+        code, out = self.install('--if-changed')
         self.assertEqual(code, 0, out)
         self.assertIn('更新', out)
         self.assertEqual(self.weights.read_text(), '自己訓練的')
         self.assert_up_to_date()
-        self.setup_sh()                                             # 自己跑的話照舊
+        self.install()                                             # 自己跑的話照舊
         self.assertEqual(self.weights.read_text(), 'official\n')
 
     def test_interrupted(self):
         """更新到一半失敗、又換回原本的分支：要重做，不能以為沒變。"""
-        self.setup_sh()
+        self.install()
         old = (self.mac / 'pixi.toml').read_text()
         (self.mac / 'pixi.toml').write_text(old + '# 別的分支\n')
         (self.tmp / 'broken').touch()
-        self.assertNotEqual(self.setup_sh('--if-changed')[0], 0)
+        self.assertNotEqual(self.install('--if-changed')[0], 0)
         (self.tmp / 'broken').unlink()
         (self.mac / 'pixi.toml').write_text(old)
-        self.assertEqual(self.setup_sh('--if-changed')[0], 0)
+        self.assertEqual(self.install('--if-changed')[0], 0)
         self.assert_up_to_date()
 
-    def test_pulled_during_setup(self):
+    def test_pulled_during_install(self):
         """安裝到一半時 git pull：下次要再做一遍。"""
         (self.tmp / 'pull').write_text('# 剛拉下來的\n')
-        self.assertEqual(self.setup_sh()[0], 0)
+        self.assertEqual(self.install()[0], 0)
         (self.tmp / 'pull').unlink()
-        self.assertEqual(self.setup_sh('--if-changed')[0], 0)
+        self.assertEqual(self.install('--if-changed')[0], 0)
         self.assert_up_to_date()
 
 
 class TestJetson(Case):
-    """jetson_teleop.sh：視窗、ssh 是假的，遠端是暫存資料夾。"""
+    """從 Mac 遙控真船：視窗、ssh 是假的，船上是暫存資料夾。"""
 
-    def test_jetson_teleop(self):
-        remote = self.tmp / 'jetson/workspace/orca/deploy/jetson/teleop.sh'
-        copy(self.tmp, 'deploy/mac/jetson_teleop.sh', 'deploy/mac/window.sh', 'deploy/mac/host')
+    def test_teleop(self):
+        remote = self.tmp / 'jetson/workspace/orca/deploy/teleop.sh'
+        copy(self.tmp, 'deploy/lib', 'deploy/teleop.sh', 'deploy/mac/window.sh', 'deploy/mac/host')
         mac = self.tmp / 'deploy/mac'
         fake_window(mac)
         script(self.tmp / 'bin/ssh', '''#!/bin/bash
@@ -363,20 +374,18 @@ while [[ $1 == -* ]]; do case $1 in -o|-R) echo "$2" >> "$FAKE/ssh.log"; shift 2
 echo "$1" >> "$FAKE/ssh.log"; shift
 cd "$FAKE/jetson" && exec bash -c "$*"
 ''')
-        env = {'PATH': f'{self.tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(self.tmp), 'FAKE': str(self.tmp)}
-        run = lambda: subprocess.run(['/bin/bash', mac / 'jetson_teleop.sh', '--gain', '0.4', "a b'c"], env=env, text=True,
+        env = {'PATH': f'{self.tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(self.tmp), 'FAKE': str(self.tmp),
+               'LANG': 'zh_TW.UTF-8'}
+        run = lambda: subprocess.run(['/bin/bash', self.tmp / 'deploy/teleop.sh', '--gain', '0.4'], env=env, text=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
-        for old in ('沒同步過', '#!/bin/bash\necho 舊的\n'):
-            if old.startswith('#!'):
-                script(remote, old)
-            else:
-                remote.parent.mkdir(parents=True)
-            r = run()
-            self.assertEqual(r.returncode, 1)
-            self.assertEqual(r.stdout, 'Jetson 上的程式太舊（或還沒同步過），先跑 deploy/jetson/sync.sh\n')
-        script(remote, '#!/bin/bash\nprintf "[%s]" "$ORCA_WINDOW" "$@"\n')
+        remote.parent.mkdir(parents=True)
         r = run()
-        self.assertEqual((r.returncode, r.stdout), (0, "[127.0.0.1:50000][--gain][0.4][a b'c]"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('先跑 ./update.sh', r.stdout)
+        script(remote, '#!/bin/bash\nprintf "[%s]" "$ORCA_WINDOW" "$@"\nexit 3\n')
+        r = run()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn('[127.0.0.1:50000][--gain][0.4]', r.stdout)
         log = (self.tmp / 'ssh.log').read_text().splitlines()
         self.assertIn('127.0.0.1:50000:127.0.0.1:50000', log)
         self.assertIn('orin', log)

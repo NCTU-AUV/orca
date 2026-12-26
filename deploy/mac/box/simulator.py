@@ -22,7 +22,7 @@ def main():
     try:
         s = socket.create_connection((HOST, PORT), 10)
     except OSError as e:
-        sys.exit(f'連不到 macOS 上的 supervisor（{e}）。請用 deploy/mac 的 mission.sh 或 run.sh 啟動')
+        sys.exit(f'連不到 macOS 上的 supervisor（{e}）。請用 deploy/up.sh sim 或 deploy/mission.sh sim 啟動')
     s.settimeout(None)
     s.sendall(json.dumps({
         'cmd': 'sim', 'world': os.environ['WORLD'], 'underwater': os.environ.get('UNDERWATER', '1'),

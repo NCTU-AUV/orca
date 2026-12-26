@@ -3,7 +3,7 @@
 > M0～M5 是建立模擬時的紀錄（2026-11-10），用的是搬進 orca repo 之前的名稱。對照現在的：
 > `adapter/` → `src/orca_bridge/`（程式、mavros 設定）與 `tools/pool_tests/`（測試腳本）；
 > `sim/params/orca.parm` → `firmware/ardusub/sitl.parm`；`sim/Dockerfile` → `docker/sim.Dockerfile`；
-> `run.sh`、`compose.yaml` → `deploy/sim/`；compose 的 `sim` 服務 → `simulator`、`adapter` 服務 → `fc_adapter`；
+> `run.sh` → `deploy/up.sh sim`；`compose.yaml` → `deploy/sim/`；compose 的 `sim` 服務 → `simulator`、`adapter` 服務 → `fc_adapter`；
 > `logs/adapter/` → `deploy/sim/logs/fc_adapter/`；`PLAN.md` → [archive/sim-plan.md](../archive/sim-plan.md)。
 
 
@@ -15,7 +15,7 @@
 
 - **ROS 2 Humble 的官方搭配是 Gazebo Fortress，不是 Harmonic。** Harmonic 從 OSRF 的 apt 套件庫裝進 `ros:humble`（Ubuntu 22.04）可以用；之後要接 ROS 橋接時，`ros-humble-ros-gzharmonic` 在 apt 解析得到。
 - **混合顯卡筆電（NVIDIA PRIME on-demand）**：容器要帶 `__NV_PRIME_RENDER_OFFLOAD=1`、`__GLX_VENDOR_LIBRARY_NAME=nvidia` 與 `NVIDIA_DRIVER_CAPABILITIES=all`，`glxinfo -B` 才會顯示 NVIDIA。
-- **Wayland 桌面**：容器裡的 Gazebo 視窗走 XWayland（`DISPLAY`），要先 `xhost +SI:localuser:root` 允許容器的 root 連線，`run.sh` 會做。
+- **Wayland 桌面**：容器裡的 Gazebo 視窗走 XWayland（`DISPLAY`），要先 `xhost +SI:localuser:root` 允許容器的 root 連線，`deploy/up.sh sim` 會做。
 
 ## M1：Gazebo 世界與船
 

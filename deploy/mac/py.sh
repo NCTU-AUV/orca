@@ -5,6 +5,6 @@
 set -euo pipefail
 PY=$(cd "$(dirname "$0")" && pwd)/.pixi/envs/tools/bin/python
 if [[ ! -x $PY ]]; then
-  echo '還沒安裝 Python 工具的環境：先跑 deploy/mac/setup.sh' >&2; exit 1
+  echo '還沒安裝 Python 工具的環境：先跑 deploy/setup.sh' >&2; exit 1
 fi
 exec "$PY" "$@"

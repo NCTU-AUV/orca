@@ -1,5 +1,5 @@
 # 每次 push、PR：在 ROS 2 Humble 裡 colcon build，檢查所有 .py、.sh 的語法，跑 src/、sim/、tools/ 的測試。
-# 要模擬器的檢查（deploy/sim/referee_check.sh 等）不在這裡。
+# 要模擬器的檢查（sim/tests/referee_check.sh 等）不在這裡。
 #
 # deploy/mac/check.sh 直接讀這個檔，每個 run 步驟各用一個全新的 ros:humble 容器同時跑，所以每一步都要能單獨跑
 #（不靠前一步裝的套件、build 的結果），也不要用 matrix、env、working-directory（它看不懂）。
@@ -25,7 +25,7 @@ jobs:
         run: |
           find . -name '*.py' -not -path './build/*' -not -path './install/*' -not -path './log/*' -print0 | xargs -0 python3 -m py_compile
           find . -name '*.sh' -not -path './build/*' -not -path './install/*' -not -path './log/*' -print0 | xargs -0 -n1 bash -n
-      # deploy/ 的腳本：docker、ssh 換成假的，看它們做了什麼。rsync 是 sync.sh 的測試要的，沒裝它會跳過
+      # deploy/ 的指令：docker、ssh 換成假的，看它們做了什麼。rsync 是 update.sh 的測試要的，沒裝它會跳過
       - name: deploy script tests
         shell: bash
         run: |

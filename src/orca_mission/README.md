@@ -15,7 +15,7 @@
 
 ## 跑
 
-平常用 `deploy/laptop/mission.sh`、`deploy/sim/mission.sh` 跑，指令見 [README 的「日常指令」](../../README.md#日常指令)，模擬的其他選項（`smoke_test`、隨機佈局等）見 [docs/sim/README.md](../../docs/sim/README.md#跑行為樹missionsh)。兩個腳本都是把參數交給容器裡的 `mission`：
+平常用 `deploy/mission.sh`（模擬是 `deploy/mission.sh sim`）跑，指令見 [README 的「日常指令」](../../README.md#日常指令)，模擬的其他選項（`smoke_test`、隨機佈局等）見 [docs/sim/README.md](../../docs/sim/README.md#跑行為樹missionsh)。它們都是把參數交給容器裡的 `mission`：
 
 ```
 mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name 名稱]
@@ -26,7 +26,7 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 
 無論樹成功或失敗、流程中飛控自己上鎖、程式出錯、Ctrl-C、Ctrl-Z、Ctrl-\、SIGHUP（用 `nohup` 啟動的不理它、繼續跑）、`docker stop`，都會送 MANUAL、全 0、DISARM，並等飛控上鎖。adapter 的看門狗在 0.5 秒沒收到 `/auv_control` 時只改送中位（ALT_HOLD 下船會停在水裡維持深度），5 秒還沒恢復而且解鎖著才上鎖；5 秒太晚，所以 mission 還是要自己上鎖。
 
-**關掉終端機不會中止任務**：`deploy/*/mission.sh` 用 `docker compose run` 跑，終端機或 ssh 斷了容器收不到訊號，任務會繼續跑到完。要中止就 `docker stop` 那個 mission 容器（Jetson 用 `./stop.sh`），或拿掉磁鐵。只有直接在終端機裡執行 `mission` 時，關掉終端機才會收到 SIGHUP。
+**關掉終端機不會中止任務**：`deploy/mission.sh` 把它跑在容器裡，終端機或 ssh 斷了容器收不到訊號，任務會繼續跑到完。要中止就 `docker stop` 那個 mission 容器（或 `deploy/stop.sh`），或拿掉磁鐵。只有直接在終端機裡執行 `mission` 時，關掉終端機才會收到 SIGHUP。
 
 開始前 `WaitReady` 會等到飛控連線、收得到深度和航向、樹要用的相機和偵測都有資料，而且沒有別的程式（遙控、水池測試）在送 `/auv_control`（被強制結束的程式，約 20 秒後 ROS 才會當它不在），缺什麼會寫在節點的回饋；`Arm` 解鎖前再看一次深度、航向和 `/auv_control`。
 
@@ -41,9 +41,9 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 - 終端機每 0.5 秒印一行：目前的節點、深度、航向、指令、執行器的回饋。
 - `/mission/status`（`std_msgs/String`，JSON，2 Hz）。
 - 即時看整棵樹每個節點的狀態：`docker compose --profile mission run --rm mission py-trees-tree-watcher`。
-- CSV（20 Hz）：實機在 `deploy/laptop/logs/session/<場次>/mission/<樹>_<時間>.csv`，模擬在 `deploy/sim/logs/mission/<樹>_<時間>.csv`（`--run-name` 可以指定檔名）。
+- CSV（20 Hz）：實機在 `deploy/jetson/logs/session/<場次>/mission/<樹>_<時間>.csv`，模擬在 `deploy/sim/logs/mission/<樹>_<時間>.csv`（`--run-name` 可以指定檔名）。
 - 標記（`/session/marker`）：開始時一筆，帶程式版本（`ORCA_GIT`，`mission.sh` 傳進來）；結束（上浮後）一筆，帶結果。兩筆都含 run 的名稱。
-- rosbag（MCAP，Foxglove 直接開）：模擬每次 `deploy/sim/mission.sh` 錄一個，在 `deploy/sim/logs/bag/<樹>_<時間>/`，跟 CSV 同名，影像只有畫好框的 JPEG；實機是場次的全程錄影，用 `./slice.sh --match <樹>_<時間>` 切出這次任務（見 [docs/laptop-rpi-relay.md](../../docs/laptop-rpi-relay.md#紀錄)）。
+- rosbag（MCAP，Foxglove 直接開）：模擬每次 `deploy/mission.sh sim` 錄一個，在 `deploy/sim/logs/bag/<樹>_<時間>/`，跟 CSV 同名，影像只有畫好框的 JPEG；實機是場次的全程錄影，用 `deploy/slice.sh --match <樹>_<時間>` 切出這次任務（見 [docs/laptop-rpi-relay.md](../../docs/laptop-rpi-relay.md#紀錄)）。
 
 ## 架構
 
@@ -117,5 +117,5 @@ cd src/orca_mission && python3 -m pytest test        # 要有 py_trees；或在 
 - **內參是空氣中的**：平面視窗在水下會把角度放大約 1.33 倍。閉迴路會收斂，只是等效增益變小。
 - **模擬比實機容易**：畫面乾淨，偵測比實機穩定，只適合驗證流程和正負號。
 - **投球**：`drop_ball` 沒有搜尋，要從前視看得到 drum 的地方出發；`CenterOver` 沒對準就失敗、不放球。電磁鐵和底部相機不在同一點時，用 `aim_x`、`aim_y` 補（裝好後在岸上量）。俯視的 drum：drum 佔畫面太大時偵測不到（70° 鏡頭、投球深度 1.0 m）；底部相機 120°、0.5 m 時分數中位數 0.94（2026-11-26 模擬）。實機的 120° 鏡頭有畸變，要再確認。`CenterOver` 的推力有下限 0.1，小推力會落在 T200 的死區裡推不動。
-- **撞柱**：flare 的偵測距離短（模擬、水下效果開：紅約 4 m、黃藍約 6 m），從 drum 原地掃常常看不到，所以 `Search` 照固定的 `legs`（航向、秒數）走一段再掃。從沒看過的 flare 只能靠 `legs` 盲找，在 `legs` 先走的反方向又在偵測距離外時，常常找到 `search_timeout` 就跳過。橘色 flare 常被認成 `yellow_flare`，用框上下緣的仰角估實際高度（立在 2 m 池底：橘 1.5 m、紅黃藍 0.8 m）排除；池深要跟現場一致，只在 `config/orca.yaml` 的 `odometry.floor` 改一個地方，執行器和 flare 地圖都用它，樹的 `depth` 要跟著池深改。深度全程固定在 `depth`（1.0）：深度是飛控讀數，從船浮在水面時歸零，船中心的實際深度要再加約 0.2 m（模擬 0.21 m），所以船身實際在 1.06～1.34 m，撞球和桿子最上面。2026-12-03 模擬用 1.3 撞在離桿底 0.42 m 處，flare 被推走、球沒掉。因為船身跟 flare 一樣高，`Search` 走的時候前面近處（約 1.5 m、±20°）有別的 flare 或橘色 flare 就停下來掃，不撞它。看過的 flare 記在地圖上（推算位置），之後要找它就先往那裡走；走的範圍限制在 `arena_bounds`（泳池座標，避開池壁、不回到門的另一邊），`arena_origin` 是出發時船在泳池的位置（模擬 `START=drop` 自動帶）。沒有範圍限制時，`legs` 沿 flare 帶往 +x 走撞了 x = 50 的池壁兩次（−5 分，5 次 abort），現在走到 `arena_bounds` 邊上就停。撞完不驗證球有沒有掉。
+- **撞柱**：flare 的偵測距離短（模擬、水下效果開：紅約 4 m、黃藍約 6 m），從 drum 原地掃常常看不到，所以 `Search` 照固定的 `legs`（航向、秒數）走一段再掃。從沒看過的 flare 只能靠 `legs` 盲找，在 `legs` 先走的反方向又在偵測距離外時，常常找到 `search_timeout` 就跳過。橘色 flare 常被認成 `yellow_flare`，用框上下緣的仰角估實際高度（立在 2 m 池底：橘 1.5 m、紅黃藍 0.8 m）排除；池深要跟現場一致，只在 `config/orca.yaml` 的 `odometry.floor` 改一個地方，執行器和 flare 地圖都用它，樹的 `depth` 要跟著池深改。深度全程固定在 `depth`（1.0）：深度是飛控讀數，從船浮在水面時歸零，船中心的實際深度要再加約 0.2 m（模擬 0.21 m），所以船身實際在 1.06～1.34 m，撞球和桿子最上面。2026-12-03 模擬用 1.3 撞在離桿底 0.42 m 處，flare 被推走、球沒掉。因為船身跟 flare 一樣高，`Search` 走的時候前面近處（約 1.5 m、±20°）有別的 flare 或橘色 flare 就停下來掃，不撞它。看過的 flare 記在地圖上（推算位置），之後要找它就先往那裡走；走的範圍限制在 `arena_bounds`（泳池座標，避開池壁、不回到門的另一邊），`arena_origin` 是出發時船在泳池的位置（模擬 `--start drop` 自動帶）。沒有範圍限制時，`legs` 沿 flare 帶往 +x 走撞了 x = 50 的池壁兩次（−5 分，5 次 abort），現在走到 `arena_bounds` 邊上就停。撞完不驗證球有沒有掉。
 - **底部相機**：模擬有；實機在 Jetson 上由 `bottom_camera` 服務（`usb_cam`）發 `/bottom_camera/image_raw`、`camera_info`（frame_id `bottom_camera_optical_frame`），RPi 轉接沒有這一路。還沒校正，`camera_info` 的內參是 0，所以用 `config/orca.yaml` 的標稱視角（120°、640×480）換算，收到有校正的內參就改用那份。前視相機沒有標稱值，沒校正就不會開始。

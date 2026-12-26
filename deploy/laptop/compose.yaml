@@ -3,12 +3,13 @@
 #   飛控：RPi mavproxy（UDP 14560，udpin）↔ fc_adapter 裡的 mavros
 # 兩條連線都由筆電主動發起，筆電不用開防火牆。所有節點在同一台，ROS_LOCALHOST_ONLY=1，DDS 不出網路。
 #
-#   ./up.sh                                       # 開場次（或沿用）、起服務、開始全程錄影，等就緒；映像不存在或過期才 build，已經在跑的不重開
-#   ./mission.sh                                  # 過門（行為樹，mission 服務，會先跑 ./up.sh）；解鎖前會等你按 Enter
-#   ./pool_test.sh water_depth                    # 水池測試腳本
-#   ./mark.sh <內容>                              # 插一筆標記
-#   ./down.sh                                     # 收工：場次收尾（停錄影、存終端輸出、參數快照）再關掉全部。不要直接 docker compose down
-#   docker compose up -d front_camera object_detector   # 只跑影像（飛控沒接時，不開場次、不錄）
+# 日常用 deploy/ 的指令，後面加 old：
+#   up.sh old                                     # 起服務，等就緒；映像不存在或過期才 build，已經在跑的不重開
+#   mission.sh old                                # 過門（行為樹，mission 服務），開始錄影；解鎖前會等你按 Enter
+#   pool_test.sh old water_depth                  # 水池測試腳本（先 up.sh old --record）
+#   mark.sh old <內容>                            # 插一筆標記
+#   down.sh old                                   # 收工：場次收尾（停錄影、存終端輸出、參數快照）再關掉全部。不要直接 docker compose down
+#   docker compose up -d front_camera object_detector   # 只跑影像（飛控沒接時，在這個資料夾跑）
 #
 # 服務：
 #   front_camera     接 RPi 轉出的 D435i 影像 → /camera/camera/color/*（topic 同 realsense2_camera）
@@ -18,7 +19,7 @@
 #   marker_log       把標記（/session/marker）寫進目前場次的 markers.csv
 #   mission          行為樹決策層（orca_mission）：/detections + mavros 狀態 → /auv_control
 #   gui_tools        rqt、鍵盤操控、回放與切片 rosbag 等臨時工具
-# 紀錄：logs/session/<場次>/，目前場次的名稱在 logs/session/current。目錄結構見 deploy/common.sh 檔頭，
+# 紀錄：logs/session/<場次>/，目前場次的名稱在 logs/session/current。目錄結構見 deploy/lib/session.sh 檔頭，
 # 用法見 docs/laptop-rpi-relay.md 的「紀錄」。容器都掛整個 logs/session/（/sessions），程式寫檔時才讀 current：
 # 容器的 volume 在建立時就固定了，fc_adapter 這種常駐的容器會跨場次。
 # 底部相機：RPi 轉接還沒有底部相機那一路；接上之後發 /bottom_camera/image_raw、camera_info
@@ -56,7 +57,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro
       - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
-    # RPI_ADDR 是位址；RPI_HOST 是 ssh 用的名稱（../common.sh、../rpi-relay/deploy.sh），容器裡認不得
+    # RPI_ADDR 是位址；RPI_HOST 是 ssh 用的名稱（../lib/session.sh、../rpi-relay/deploy.sh），容器裡認不得
     command: [ros2, run, orca_cam_bridge, cam_bridge, --ros-args, -p, "host:=${RPI_ADDR:-10.42.0.1}"]
 
   # RF-DETR：影像 → /detections（vision_msgs/Detection2DArray）、/detections/image（畫好框；.../compressed 是 JPEG）

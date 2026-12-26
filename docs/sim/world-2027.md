@@ -2,7 +2,7 @@
 
 依 **SAUVC 2027 Rulebook 2027.3.2（2026-10-30 更新）** 重建的 Gazebo 世界：資格賽與決賽主場地、像水下的畫面、碰撞與計分事件，以及偵測驗證。需求見 [archive/world-2027-brief.md](../archive/world-2027-brief.md)，官方參考圖見 [reference/](reference/README.md)。
 
-怎麼跑：日常的指令（跑任務、換世界）在 [README 的「模擬」](../../README.md#模擬)；隨機佈局、水下效果、驗收（`referee_check.sh`）、偵測驗證（`detect_sweep.sh`）的指令在 [docs/sim/README.md](README.md)。
+怎麼跑：日常的指令（跑任務、換世界）在 [README 的「日常指令」](../../README.md#日常指令)；隨機佈局、水下效果、驗收（`referee_check.sh`）、偵測驗證（`detect_sweep.sh`）的指令在 [docs/sim/README.md](README.md)。
 
 ## 兩個世界
 
@@ -60,18 +60,18 @@
 
 ### 隨機佈局
 
-規則上門、橘色 flare、drum 的顏色與 pinger、flare 的順序在每次 attempt 之間都可能不同。模擬每跑一次 `./mission.sh` 就重開一次 Gazebo（等於一次 attempt），所以設 `SEED` 就在開模擬時照規則抽一個佈局：
+規則上門、橘色 flare、drum 的顏色與 pinger、flare 的順序在每次 attempt 之間都可能不同。模擬每跑一次 `deploy/mission.sh sim` 就重開一次 Gazebo（等於一次 attempt），所以加 `--seed` 就在開模擬時照規則抽一個佈局：
 
 ```bash
-SEED=7 WORLD=sauvc_final.sdf ./mission.sh gate_pass_yaw -p depth=1.0    # 固定用 seed 7 的佈局（同一個 seed 每次都一樣）
-SEED=random WORLD=sauvc_final.sdf ./mission.sh gate_pass_yaw -p depth=1.0   # 隨機挑一個 seed（會印出來，之後用它重現）
-SEED=7 WORLD=sauvc_final.sdf GUI=1 ./run.sh          # 只起模擬看看這個佈局
-SEED=7 ./referee_check.sh sauvc_final.sdf            # 在這個佈局上跑事件的驗收
-SEED=7 ./detect_sweep.sh                             # 在這個佈局上做偵測驗證
+deploy/mission.sh sim gate_pass_yaw --seed 7 -p depth=1.0        # 固定用 seed 7 的佈局（同一個 seed 每次都一樣）
+deploy/mission.sh sim gate_pass_yaw --seed random -p depth=1.0   # 隨機挑一個 seed（會印出來，之後用它重現）
+deploy/up.sh sim --seed 7                            # 只起模擬看看這個佈局
+SEED=7 sim/tests/referee_check.sh sauvc_final.sdf    # 在這個佈局上跑事件的驗收
+SEED=7 tools/sim_detect/detect_sweep.sh              # 在這個佈局上做偵測驗證
 python3 tools/sim/layout.py sauvc_final.sdf --seed 7 # 只產生世界檔、看佈局，不開模擬
 ```
 
-- 不設 `SEED` 就是上表的固定佈局，跟以前一樣。目前只有決賽主場地有隨機佈局，其他世界設了 `SEED` 會報錯。
+- 不加 `--seed` 就是上表的固定佈局，跟以前一樣。目前只有決賽主場地有隨機佈局，其他世界加了會報錯。
 - [`tools/sim/layout.py`](../../tools/sim/layout.py) 以 `sauvc_final.sdf` 為範本，只改下表那幾項，產生 `sim/worlds/generated/sauvc_final_seed<N>.sdf`（不進 git）與旁邊的 `.layout.json`（這次佈局的真值，arena 座標）。裁判會把真值寫進那次紀錄（`logs/referee/` 第一則 `reset` 事件的 `layout`），所以事後查得到 seed 與佈局。
 - 只隨機規則明說會變的（2026-11-19 決定）：
 
@@ -85,21 +85,21 @@ python3 tools/sim/layout.py sauvc_final.sdf --seed 7 # 只產生世界檔、看�
 
 起始區、綠墊、Surfacing Square、資格賽道、船的出發位置不隨機。
 
-### 換出發位置（START=drop、START=drum）
+### 換出發位置（--start drop、--start drum）
 
-單獨測後面的任務時，用 `START` 讓船從中途的位置出發，可以跟 `SEED` 一起用：
+單獨測後面的任務時，用 `--start` 讓船從中途的位置出發，可以跟 `--seed` 一起用：
 
 ```bash
-START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit          # 撞柱：從投完球的位置出發
-START=drop SEED=7 WORLD=sauvc_final.sdf ./mission.sh flare_hit
-START=drum WORLD=sauvc_final.sdf ./mission.sh drop_ball          # 投球：從藍 drum 前方出發
+deploy/mission.sh sim flare_hit --start drop            # 撞柱：從投完球的位置出發
+deploy/mission.sh sim flare_hit --start drop --seed 7
+deploy/mission.sh sim drop_ball --start drum            # 投球：從藍 drum 前方出發
 ```
 
 [`tools/sim/start_at.py`](../../tools/sim/start_at.py) 從（固定或隨機佈局的）世界檔產生 `sim/worlds/generated/<世界>_<START>.sdf`。
 
-`START=drum`：船在藍 drum 前方 4 m 的水面（前視相機在 0.5 m 深時看得到），船頭朝 arena +y、正對 drum；球還吸在船上，導航一樣當作已經完成，投進 drum 的分數照算。
+`--start drum`：船在藍 drum 前方 4 m 的水面（前視相機在 0.5 m 深時看得到），船頭朝 arena +y、正對 drum；球還吸在船上，導航一樣當作已經完成，投進 drum 的分數照算。
 
-`START=drop`：
+`--start drop`：
 
 - 船在藍 drum 正上方的水面，船頭朝 arena +y（跟起始區一樣，歸零後的航向跟正式比賽相同）。
 - 球已經投掉了：拿掉船底的球和吸住它的 DetachableJoint。
@@ -116,7 +116,7 @@ START=drum WORLD=sauvc_final.sdf ./mission.sh drop_ball          # 投球：從�
 | `/sim/referee/events` | `std_msgs/String`（JSON） | 一個事件一則，latched（晚訂閱也拿得到之前的）。也寫進 `logs/referee/<名稱>.jsonl` |
 | `/sim/referee/state` | `std_msgs/String`（JSON） | 2 Hz 的現況：分數、正在碰什麼、碰池底／池壁幾次幾秒、過門了沒、掉了哪些球… |
 | `/sim/referee/reset` | `std_msgs/Empty` | 重新開始計分（模擬重開時也會自動重來） |
-| `/comms/flare_order` | `std_msgs/String`（latched） | 決賽時船第一次穿過導航門就發布這次的 flare 順序，例如 `R-B-Y`（空字串 = 還沒告知）；`START=drop`、`drum` 時一開始就發。扮演「Game Master 告訴隊伍、隊伍用通訊設備傳給 AUV」，**任務可以訂閱這一個**（`orca_mission` 有訂閱，名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）。實機的水下通訊做好之後，兩邊的名稱要一致 |
+| `/comms/flare_order` | `std_msgs/String`（latched） | 決賽時船第一次穿過導航門就發布這次的 flare 順序，例如 `R-B-Y`（空字串 = 還沒告知）；`--start drop`、`drum` 時一開始就發。扮演「Game Master 告訴隊伍、隊伍用通訊設備傳給 AUV」，**任務可以訂閱這一個**（`orca_mission` 有訂閱，名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）。實機的水下通訊做好之後，兩邊的名稱要一致 |
 
 **`/sim/*` 只有模擬有，任務程式不要訂閱**（等於偷看答案）。用途是驗證模擬與事後看紀錄；rosbag 會錄到。
 
@@ -147,7 +147,7 @@ docker compose exec sim_referee bash -ic 'ros2 topic echo /sim/referee/events'
 
 規則沒寫清楚、這裡自己決定的：資格賽過門後上浮當成「結束、保留分數」；「過門之前做其他任務不算分」事件照發但 `points` 是 0、`counted: false`；`left_start_zone` 只回報，不扣分（規則沒有罰則）。
 
-**驗收**：`./referee_check.sh` 把兩個世界各起一次，用外力把船推去撞每一樣東西，檢查事件、分數，以及該擋住的有擋住（門的柱子與橫桿、池壁、起始區的框）、該撞得動的撞得動（flare 被撞倒、橘色 flare 回正）。細節見 [`sim/tests/referee_check.py`](../../sim/tests/referee_check.py)。
+**驗收**：`sim/tests/referee_check.sh` 把兩個世界各起一次，用外力把船推去撞每一樣東西，檢查事件、分數，以及該擋住的有擋住（門的柱子與橫桿、池壁、起始區的框）、該撞得動的撞得動（flare 被撞倒、橘色 flare 回正）。細節見 [`sim/tests/referee_check.py`](../../sim/tests/referee_check.py)。
 
 ## 放球
 
@@ -180,7 +180,7 @@ ROS 這一側跟實機的 `ball_dropper`（[src/orca_actuators](../../src/orca_a
 
 ## 偵測驗證
 
-`./detect_sweep.sh` 用現有的 RF-DETR 權重（`ml/rfdetr/weights/`，8 類）跑模擬畫面：
+`tools/sim_detect/detect_sweep.sh` 用現有的 RF-DETR 權重（`ml/rfdetr/weights/`，8 類）跑模擬畫面：
 
 1. `sim_sweep`（[`tools/sim_detect/capture.py`](../../tools/sim_detect/capture.py)）自己起一個 gz server（不需要 ArduSub，也不跟正在跑的模擬衝突），在決賽世界裡放一組跟船上前視相機規格一樣的相機，擺到每個道具前面的固定位姿：距離 1～20 m × 角度 −45°／0°／45° × 深度 0.5／1.0／1.5 m，相機水平、對著道具。每個位姿拍「水下效果開」（世界有水 + 後處理）與「關」（移除水、不處理）各一張，並用 segmentation camera 算真值框（扣掉被遮住的部分）。
 2. `detect_eval`（[`tools/sim_detect/evaluate.py`](../../tools/sim_detect/evaluate.py)）用跟實機偵測節點同一套 rfdetr 與權重推論，算每個道具的偵測率、平均信心、最遠偵測距離，依距離、深度、角度細分，以及被認成什麼。

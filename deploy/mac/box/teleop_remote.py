@@ -3,7 +3,7 @@
 
 操控、收尾、上鎖都是原本的程式；keyboard.py 改了，這裡直接跟著變。用到這裡沒接的 pygame 畫圖函式時會直接出錯
 （照樣走收尾、上鎖），把那個函式補進 install()。視窗是 host/teleop_window.m，
-../teleop.sh（模擬）、../jetson_teleop.sh（實機）會一起開。
+deploy/teleop.sh 會一起開（模擬在 ../env.sh，真船在 ../../lib/remote.sh）。
 
 協定（TCP，位址在 ORCA_WINDOW，一行一個 JSON）：
   視窗 → 這裡  {"t": 視窗的時鐘 [s], "focus": 有沒有焦點, "keys": [按著的鍵], "shown": 收到幾張畫面}

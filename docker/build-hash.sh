@@ -2,7 +2,7 @@
 #   source docker/build-hash.sh   # export ORCA_BASE_HASH、ORCA_MISSION_HASH、ORCA_PERCEPTION_HASH、
 #                                 #        ORCA_PERCEPTION_JETSON_HASH
 #
-# 映像上的 orca.build-hash 跟現在算出來的不同，就表示要重 build（deploy/laptop/up.sh 這樣判斷）。
+# 映像上的 orca.build-hash 跟現在算出來的不同，就表示要重 build（deploy/lib/containers.sh 的 need_build 這樣判斷）。
 # 指紋只包含「改了就要重 build」的東西：
 #   - Dockerfile、docker/entrypoint.sh、.dockerignore
 #   - src/ 裡的 package.xml、setup.py、setup.cfg、CMakeLists.txt、msg／srv／action、resource/

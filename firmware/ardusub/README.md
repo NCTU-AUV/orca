@@ -14,7 +14,7 @@
 
 - 改了實機參數（不管是用 QGC 還是 mavros），就重新讀一次存成 `real.parm`，commit 訊息寫改了什麼、為什麼。
 - 影響控制行為的修改（`ATC_*`、`PSC_*`、`MOT_*`、`JS_*`、`FS_*` 等）也要同步到 `sitl.parm`，模擬才會跟實機一致。
-- 失聯上鎖（`FS_*`）、推力大小（`JS_GAIN_DEFAULT`）這幾個程式依賴的參數，實機的 `./up.sh` 開新場次時會檢查，不對會印警告。清單在 [`fc_params.py`](../../src/orca_session/orca_session/fc_params.py) 的 `CRITICAL`，要改這些參數時一起改。
+- 失聯上鎖（`FS_*`）、推力大小（`JS_GAIN_DEFAULT`）這幾個程式依賴的參數，實機開新場次（`mission.sh`、`teleop.sh`、`up.sh --record`）時會檢查，不對會印警告。清單在 [`fc_params.py`](../../src/orca_session/orca_session/fc_params.py) 的 `CRITICAL`，要改這些參數時一起改。
 - 感測器校正值（羅盤、加速度計的 offset）只屬於那一塊飛控，不要帶進 `sitl.parm`。
 
 ## AET-H743-Basic

@@ -3,15 +3,15 @@
 
 Linux 上這些都在 simulator 容器裡（sim/start.sh）；Mac 的容器用不到 GPU，所以搬到 macOS 原生跑。
 simulator 容器（box/simulator.py）連進來就開始模擬，連線斷掉（容器停止、重建）就關掉模擬，
-所以 docker compose 的 up、stop、--force-recreate 效果跟 Linux 上一樣，deploy/sim/mission.sh 不用改。
+所以 docker compose 的 up、stop、--force-recreate 效果跟 Linux 上一樣，deploy/sim/env.sh 照樣能用。
 
 只聽 127.0.0.1（OrbStack 會把容器的 host.docker.internal 轉過來）。一行一個 JSON：
     {"cmd": "sim", "world": "sauvc_qual.sdf", "underwater": "1", "gui": "0", "gz_ip": "...", "gz_partition": "..."}
-    {"cmd": "gui"}      Gazebo 視窗被關掉了就再開一個（run.sh）
-    {"cmd": "ping"}     回 {"root": ..., "pid": ..., "rev": 啟動時程式的指紋}，common.sh 靠它判斷要不要重開
+    {"cmd": "gui"}      Gazebo 視窗被關掉了就再開一個（up.sh）
+    {"cmd": "ping"}     回 {"root": ..., "pid": ..., "rev": 啟動時程式的指紋}，env.sh 靠它判斷要不要重開
     {"cmd": "quit"}     關掉模擬與自己
 sim 連線之後一直回傳文字：各程式的輸出；ArduSub 可以連了會有一行 @READY。
-由 common.sh 的 native_up 啟動，down.sh 結束。
+由 ../env.sh 的 native_up 啟動，down.sh 結束。
 """
 import json
 import os
@@ -53,7 +53,7 @@ def check_discovery_ports():
         try:
             udp_socket('', port).close()
         except OSError as e:
-            raise ValueError(f'UDP {port} 被佔用，Gazebo 沒辦法跟容器通訊（{e}）。先跑 deploy/mac/down.sh 再重來') from e
+            raise ValueError(f'UDP {port} 被佔用，Gazebo 沒辦法跟容器通訊（{e}）。先跑 deploy/down.sh sim 再重來') from e
 
 
 def gz_env(req):

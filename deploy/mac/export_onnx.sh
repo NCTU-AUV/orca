@@ -3,7 +3,7 @@
 #   deploy/mac/export_onnx.sh
 # 那支要 orca-perception 映像（arm64 要下載約 3 GB 的 CUDA 套件）；這裡用 py.sh 的 PyTorch，不需要 Docker。
 #
-# - 三個檔先放暫存資料夾，驗證通過才換掉 ml/rfdetr/weights/ 裡的：中途失敗時，sync.sh 不會把新舊混在一起的檔案帶上船。
+# - 三個檔先放暫存資料夾，驗證通過才換掉 ml/rfdetr/weights/ 裡的：中途失敗時，update.sh 不會把新舊混在一起的檔案帶上船。
 # - 換了權重才跑：Mac 和 Ubuntu 匯出的 ONNX 內容一樣、位元組不同，Jetson 的 up.sh 會當成換了模型，重轉引擎（幾分鐘）。
 set -euo pipefail
 cd "$(dirname "$0")/../.."

@@ -8,7 +8,7 @@
 推船用世界檔裡的 ApplyLinkWrench（/world/<名稱>/wrench/persistent），瞬移用 /world/<名稱>/set_pose。
 推多久、等多久都用模擬時間算：機器跑不到即時（real_time_factor < 1）時，船被推的距離還是一樣。
 
-用 deploy/sim/referee_check.sh 跑（它會把兩個世界各起一次；SEED=7 時決賽用隨機佈局）。flare 的順序、
+用 sim/tests/referee_check.sh 跑（它會把兩個世界各起一次；SEED=7 時決賽用隨機佈局）。flare 的順序、
 drum 的種類從世界檔讀，所以隨機佈局也能檢查。單獨跑：
 
     cd deploy/sim && WORLD=sauvc_final.sdf GUI=0 docker compose up -d simulator sim_referee sim_dropper

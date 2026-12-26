@@ -2,13 +2,15 @@
 # push 之前跑：在 ros:humble 容器裡執行 GitHub CI 的每一步，內容直接讀 .github/workflows/build.yml，CI 改了這裡跟著變。
 # 再加上 CI 沒有的 Mac 部分：遙控視窗、macOS 上的程式、會直接在 Mac 上跑的 deploy/ 腳本。
 #   ./check.sh
-# 只要有 OrbStack 就能跑，沒裝過 setup.sh 的 git worktree 也可以（這時跳過 macOS 上的程式）。
+# 只要有 OrbStack 就能跑，沒裝過模擬的 git worktree 也可以（這時跳過 macOS 上的程式）。
 # 測的是目前的工作目錄（含還沒 commit 的修改，不含 .gitignore 的檔案）。每一步各用一個容器同時跑。
-# 跟 CI 的差別：這裡是 arm64（跟 Jetson 一樣），GitHub 是 x86。CI 不跑模擬，這裡也不跑；模擬用 ./mission.sh。
+# 跟 CI 的差別：這裡是 arm64（跟 Jetson 一樣），GitHub 是 x86。CI 不跑模擬，這裡也不跑；模擬用 deploy/mission.sh sim。
 set -euo pipefail
-cd "$(dirname "$0")"
-source ./common.sh
-cd "$ORCA_ROOT"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/target.sh"
+which_target sim
+load_env
+need_docker
+cd "$ROOT"
 caffeinate -i -w $$ &         # 用電池時不要跑到一半睡著
 OUT=$MAC_DIR/.native/check
 rm -rf "$OUT"; mkdir -p "$OUT"
@@ -55,5 +57,5 @@ for i in "${!NAMES[@]}"; do
     echo "失敗  ${NAMES[$i]}（完整輸出：deploy/mac/.native/check/$i.log）"; tail -25 "$OUT/$i.log" | sed 's/^/      /'
   fi
 done
-if [[ ! -x $MAC_ENV/bin/gz ]]; then echo '跳過  Mac：macOS 上的程式（這份沒跑過 setup.sh）'; fi
+if [[ ! -x $MAC_ENV/bin/gz ]]; then echo '跳過  Mac：macOS 上的程式（這份沒裝過模擬）'; fi
 exit "$FAILED"

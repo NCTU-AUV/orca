@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """偵測驗證，第一步：在 Gazebo 裡把相機擺到每個道具前面的固定位姿，存下影像與真值框。
 
-用 deploy/sim/detect_sweep.sh 跑（sim_sweep 服務，orca-sim image）。不需要 ArduSub、不需要船：
+用 tools/sim_detect/detect_sweep.sh 跑（sim_sweep 服務，orca-sim image）。不需要 ArduSub、不需要船：
 自己起一個 gz server（GZ_PARTITION=orca_sweep，跟正在跑的模擬互不干擾），世界是決賽主場地
 （sim/worlds/sauvc_final.sdf，含資格賽門與 Surfacing Square）拿掉船之後，加一組相機：
 

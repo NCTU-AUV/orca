@@ -10,12 +10,12 @@
                     ↑ /mavros/cmd/arming（上鎖）
  霍爾感測器 ─GPIO（Pin 29）─> kill_switch ─> /kill_switch（mission 開始前檢查）
  電磁鐵 <─GPIO（Pin 31）─ ball_dropper <── /ball_dropper/command（mission 放球）
-                 recorder（全程 rosbag）、marker_log、foxglove_bridge（127.0.0.1:8765）
+                 recorder（全程 rosbag）、marker_log、checks（持續檢查設備）、foxglove_bridge（127.0.0.1:8765）
 
- 筆電 ─ssh（網路線或 Wi-Fi）─> 下指令；view.sh 轉埠看 Foxglove；pull.sh 拉紀錄；sync.sh 同步程式
+ 筆電 ─ssh（網路線或 Wi-Fi）─> 下指令；view.sh 轉埠看 Foxglove；logs.sh 拉紀錄；update.sh 更新程式
 ```
 
-日常的指令（同步、開工、任務、中止、收工、看畫面、拉紀錄）在 [README 的「Jetson」](../README.md#jetsonauv-獨自跑)。
+日常的指令（鍵盤操控、任務、中止、收工、看畫面、拉紀錄、更新程式）在 [README 的「日常指令」](../README.md#日常指令)，用 `deploy/` 底下那幾支，在筆電上或 `ssh` 進 Jetson 跑都一樣（在筆電上跑時，是連進去跑船上的同一支）。這裡寫的是它們在 Jetson 上怎麼做。
 
 ## 筆電連得到 Jetson（每台筆電一次）
 
@@ -35,7 +35,7 @@ ssh-copy-id orin
 ssh orin true
 ```
 
-名稱不叫 `orin` 的話，`sync.sh`、`pull.sh`、`view.sh` 前面加 `JETSON=<名稱>`。
+名稱不叫 `orin` 的話，`deploy/` 的指令前面加 `JETSON=<名稱>`。
 
 ## 第一次設定（每台 Jetson 一次）
 
@@ -43,62 +43,107 @@ ssh orin true
 
 ```bash
 ml/rfdetr/export_onnx.sh                               # .pth → ONNX，並跟 PyTorch 版比對（只要權重沒換就不用重跑）
-deploy/jetson/sync.sh                                  # 程式和模型同步到 Jetson 的 ~/workspace/orca
-ssh -t orin workspace/orca/deploy/jetson/setup.sh      # 裝 Docker（要 sudo 密碼）
-ssh orin                                               # 以下在 Jetson 上
-cd ~/workspace/orca/deploy/jetson
-./up.sh                                                # 第一次：build 映像（要上網，約 40 分鐘）、轉 TensorRT 引擎（約 2.5 分鐘）並驗證
-./autostart.sh enable                                  # 開機自動起相機、偵測、飛控（不開場次、不錄影）
+deploy/update.sh                                       # 程式和模型同步到 Jetson 的 ~/workspace/orca
+ssh -t orin workspace/orca/deploy/setup.sh             # 裝 Docker（要 sudo 密碼）
+deploy/up.sh                                           # 第一次：build 映像（要上網，約 40 分鐘）、轉 TensorRT 引擎（約 2.5 分鐘）並驗證
+deploy/autostart.sh enable                             # 開機自動起相機、偵測、飛控（不開場次、不錄影）
 ```
+
+`deploy/setup.sh` 在 Jetson 上做的事在 `install.sh`：裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks`。`autostart.sh`、`qgc.sh` 還要這個帳號開了 linger，沒開的話會印出要跑的指令。
+
+`deploy/update.sh` 是 `rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine`、`deploy/jetson/.env` 不動，`ml/rfdetr/weights/` 只更新、不刪。
+
+`deploy/jetson/` 裡的檔案（給人跑的指令都在 `deploy/`，這裡的不用直接跑）：
 
 | 檔案 | 內容 |
 |---|---|
-| `setup.sh` | 裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks` |
-| `sync.sh` | 筆電 → Jetson，`rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine` 不動，`ml/rfdetr/weights/` 只更新、不刪 |
-| `up.sh`、`mission.sh`、`stop.sh`、`down.sh` | 開工、任務、中止、收工 |
-| `teleop.sh` | 鍵盤遙控：開遙控就開始錄影、關掉就停止錄影並收尾場次，視窗經 `ssh -X` 轉回筆電，見下面「遙控」 |
-| `autostart.sh` | systemd 使用者服務 `orca.service`，開機起服務（要 linger，`setup.sh` 前就開了） |
-| `view.sh`、`pull.sh` | 筆電上跑：Foxglove 轉埠、拉場次紀錄 |
-| `mark.sh`、`slice.sh`、`pool_test.sh`、`fc_logs.sh` | 連到 `deploy/laptop` 的同名腳本，跟跑法無關（`fc_logs.sh` 在 Jetson 上改走飛控 USB 的 if02，見「紀錄」） |
+| `env.sh` | Jetson 跟舊機體不一樣的部分：起哪些服務、怎麼等設備、遙控的視窗、任務在背景跑。共用的在 `deploy/lib/vehicle.sh` |
+| `compose.yaml` | 各個服務 |
+| `.env` | 這台自己的設定，不進 git，`update.sh` 不動它：kill switch 接哪支腳（`KILL_SWITCH_LINE`）、要不要經 mavproxy（`FCU_URL`）。沒有的話用預設值，見 `compose.yaml` 開頭 |
+| `engine.sh` | 轉 TensorRT 引擎、驗證，見下面「偵測：TensorRT」 |
+| `checks.py` | 持續檢查設備，`checks` 服務，見下面「任務怎麼跑」 |
+| `services.sh` | 開機自動起服務（systemd 使用者服務 `orca.service`）、岸上的 QGC |
+| `qgc.sh`、`qgc_relay.py` | 岸上的 QGC 用的兩個常駐程式，由 systemd 啟動，見下面「QGC」 |
+| `install.sh` | 一次性設定，`deploy/setup.sh` 會呼叫 |
 
 ## 偵測：TensorRT
 
 - 筆電上 `ml/rfdetr/export_onnx.sh` 把 `checkpoint_best_total.pth` 匯出成 `rfdetr-large.onnx`（輸入 704×704），同時產生 `rfdetr-large.json`（類別名稱）和 `check_reference.json`（PyTorch 版在 `docs/sim/reference/` 14 張圖上的結果）。
-- Jetson 上 `up.sh` 第一次跑時用 `build_engine` 轉成 FP16 引擎 `rfdetr-large.sm87.trt10.3.0.fp16.engine`，再跟 `check_reference.json` 比對（`ml/rfdetr/check_export.py`），對不上就停下來。引擎只能在同一種 GPU、同一版 TensorRT 上用，檔名帶這兩個，換了會自動重轉。驗證通過時把上面三個檔的指紋記在 `*.engine.checked`，之後指紋不同就是模型換過了，會自動重轉、重驗證。
+- Jetson 上第一次 `up.sh` 時用 `build_engine` 轉成 FP16 引擎 `rfdetr-large.sm87.trt10.3.0.fp16.engine`，再跟 `check_reference.json` 比對（`ml/rfdetr/check_export.py`），對不上就停下來。引擎只能在同一種 GPU、同一版 TensorRT 上用，檔名帶這兩個，換了會自動重轉。驗證通過時把上面三個檔的指紋和映像的 ID 記在 `*.engine.checked`（都沒變的話 `up.sh` 就不用再開容器確認），之後指紋不同就是模型換過了，會自動重轉、重驗證。
 - 前後處理用 numpy 寫在 `src/orca_perception/orca_perception/rfdetr_trt.py`，照 rfdetr 1.12 的 `predict()`，Jetson 的映像不裝 torch。偵測節點看權重的副檔名選後端：`.pth` 是 PyTorch（筆電、模擬），`.onnx` 是 TensorRT（Jetson）。
 - 映像 `docker/perception-jetson.Dockerfile`：NVIDIA 的 `l4t-tensorrt:r10.3.0-runtime`（CUDA 12.6、TensorRT 10.3，跟 JetPack 6.2 同版）加 ROS 2 Humble。JetPack 6 的 nvidia runtime 只把驅動掛進容器，CUDA、TensorRT 要在映像裡。
 
-換了權重：筆電上 `ml/rfdetr/export_onnx.sh`、`deploy/jetson/sync.sh`，Jetson 上 `./up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `./up.sh`。`fetch_weights.sh` 指定的版本換了的話，匯出之前先跑一次 `ml/rfdetr/fetch_weights.sh`（會蓋掉 `weights/` 裡自己訓練的 `.pth`）。
+換了權重：在筆電上依序跑 `ml/rfdetr/export_onnx.sh`、`deploy/update.sh`、`deploy/up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `deploy/up.sh`。`fetch_weights.sh` 指定的版本換了的話，匯出之前先跑一次 `ml/rfdetr/fetch_weights.sh`（會蓋掉 `weights/` 裡自己訓練的 `.pth`）。
 
 ## 任務怎麼跑
 
-`./mission.sh` 先跑 `./up.sh`，在終端機列出樹的檢查清單，按 Enter 後用 `docker compose run -d --name orca-mission` 在背景啟動 `mission <樹> --start-delay <秒>`：
+`deploy/mission.sh` 先起服務、開始錄影（不等設備就緒），在終端機列出樹的檢查清單，按 Enter 後用 `docker compose run -d --name orca-mission` 在背景啟動 `mission <樹> --start-delay <秒>`：
 
+- 設備由 `checks` 服務（`checks.py`）從 `up.sh` 起就一直檢查，等 Enter 的時候每秒問它一次「這個任務還缺什麼」，有變化就印出來，還缺的話按了 Enter 也不啟動。用的是行為樹自己的 `WaitReady`，條件一樣；差別是收到過、後來斷線的也算缺。設備斷線、恢復的時間在 `docker compose logs checks`。
+- 確認有錄到影、拍飛控參數快照、列飛控 SD 卡上的 `.BIN` 要好幾秒，在等 Enter 的時候背景做；做完才會啟動任務，沒錄到影就不啟動。做到一半取消的話，下一次補做。
+- 在 Mac 上用假設備量過（2026-12-26，服務都開著）：從下指令到能按 Enter，原本 7～12 秒，現在約 1 秒。**Jetson 上還沒跑過**。
 - 行為樹照常先等就緒（`WaitReady`），檢查清單那一步（`Confirm`）改成倒數，倒數完才歸零、解鎖、下潛。歸零在倒數之後，所以是船放到水面、靜止時的深度與航向。
 - ssh 斷線（拔網路線）不影響任務。重新連上後 `docker logs -f orca-mission` 接著看。
-- 任務結束後容器留著，下一次 `./mission.sh` 才刪，`./down.sh` 會把它的輸出存進場次的 `containers.log`。
-- `./stop.sh` 送 SIGTERM，mission 收尾（MANUAL、全 0、上鎖），結束的標記寫「SIGTERM」。
-- 水池測試（`./pool_test.sh`）在前景跑，不像任務在背景：ssh 連線結束就中止、上鎖。但網路線直接拔掉時，`sshd` 可能很久才發現斷線，這段時間測試照樣繼續；要停就用 kill switch，或重新連上後送 SIGTERM（指令在 [`pool_test.sh`](../deploy/laptop/pool_test.sh) 檔頭）。
+- 任務結束後容器留著，下一次 `mission.sh` 才刪，`down.sh` 會把它的輸出存進場次的 `containers.log`。
+- `stop.sh` 送 SIGTERM，mission 收尾（MANUAL、全 0、上鎖），結束的標記寫「SIGTERM」。
+- 水池測試（`pool_test.sh`）在前景跑，不像任務在背景：ssh 連線結束就中止、上鎖。但網路線直接拔掉時，`sshd` 可能很久才發現斷線，這段時間測試照樣繼續；要停就用 kill switch，或重新連上後跑 `deploy/stop.sh`。要拔線跑的話用 `--bg`，見下面。
+
+### 沒有深度計的水池測試
+
+全程 STABILIZE，垂直方向是開迴路（固定往下推多少），用不到深度計，也不歸零。兩支都要收得到 `/kill_switch`、磁鐵有放上才解鎖。先開始錄影（沒接相機再加 `--no-camera`）：
+
+```bash
+deploy/up.sh --record
+deploy/pool_test.sh water_dive --dive 0.3 --dive-s 2 --hold 0.2    # 接著線：試下潛、壓在水裡各要多少推力，Ctrl-C 結束
+deploy/pool_test.sh --bg water_qual --countdown 60                 # 資格影片：下潛 → 直走 → 順時針 180° → 走回來 → 等按 kill switch
+```
+
+- `water_dive` 找到的 `--dive`、`--dive-s`、`--hold` 直接給 `water_qual`。其他參數用 `-h` 看。
+- `--bg` 在背景跑、不等 Enter，倒數時拔線、放船下水。輸出存在場次的 `pool_tests/*.out`。中止用 `deploy/stop.sh`，拔線之後只能靠 kill switch 或它自己的時間上限。
+- 有深度計時拍影片用 `deploy/mission.sh qual_video`，它會定深。
+- 2026-12-26 用 ArduSub SITL（內建的物理模型，不是 Gazebo）跑過整套 `water_qual`：轉 180° 停得住，拿開磁鐵會上鎖。推力的預設值沒有在新程式上下水驗證過。
 
 ## 遙控
 
-筆電上 `ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh`：
+在筆電上跑 `deploy/teleop.sh`：
 
-- 開始：跟 `mission.sh` 一樣先跑 `./up.sh`，錄影確定開始了才開遙控視窗；`up.sh` 失敗就不開（它剛開的場次也收掉）。開機自動起的服務（`autostart.sh`）不含 recorder，直接遙控的話什麼都不會錄，所以要從這個腳本開。
-- 結束：關掉遙控（關視窗、Ctrl+Q、Ctrl-C、ssh 斷線）後，停止錄影並把場次收尾（`deploy/common.sh` 的 `session_end`，`down.sh` 也用它），接著拉這個場次的飛控 `.BIN`、算時間對照（見「紀錄」），其他容器不關。所以一次遙控就是一個場次；遙控前場次已經在錄的話，那個場次也在這時結束。行為樹在跑時不收尾。
-- `keyboard.py` 跑在 Jetson 的 `gui_tools` 容器裡（ROS 不出 Jetson），視窗經 ssh 的 X11 轉發顯示在筆電上：容器用 host 網路，跟 Jetson 同一個 hostname，ssh 給的 `DISPLAY` 和 `~/.Xauthority` 直接能用。
+- 開始：先跑 `up.sh --record`，設備就緒、錄影確定開始了才開始遙控；失敗就不開（剛開的場次也收掉）。`up.sh`、開機自動起的服務都不錄影，所以遙控一律從這支開，不要自己跑 `keyboard.py`。
+- 結束：關掉遙控（關視窗、Ctrl+Q、Ctrl-C、ssh 斷線）後，停止錄影並把場次收尾（`deploy/lib/session.sh` 的 `session_end`，`down.sh` 也用它），接著拉這個場次的飛控 `.BIN`、算時間對照（見「紀錄」），其他容器不關。所以一次遙控就是一個場次；遙控前場次已經在錄的話，那個場次也在這時結束。行為樹在跑時不收尾。
+- `keyboard.py` 跑在 Jetson 的 `gui_tools` 容器裡（ROS 不出 Jetson）。Ubuntu 筆電的視窗經 ssh 的 X11 轉發（`ssh -X`）顯示：容器用 host 網路，跟 Jetson 同一個 hostname，ssh 給的 `DISPLAY` 和 `~/.Xauthority` 直接能用。
 - 畫面每次更新都要傳整張圖（640×430），預設只更新 5 次／秒（`--draw-hz`），`/auv_control` 照樣 20 Hz。畫面右上的 REC 是綠色才表示 recorder 在錄。
 - ssh 斷線遙控就結束；沒來得及送上鎖的話，adapter 0.5 秒收不到指令改送中位、5 秒後上鎖。
-- 收工（關掉所有容器）還是用 `./down.sh`；場次已經被 `teleop.sh` 收尾的話，它只關容器。
+- 收工（關掉所有容器）還是用 `deploy/down.sh`；場次已經被 `teleop.sh` 收尾的話，它只關容器。
 - Jetson 要有 `xauth`，`sshd` 要開 `X11Forwarding`（Ubuntu 預設開）。
-- 從 Mac 遙控用 `deploy/mac/jetson_teleop.sh`，視窗是 macOS 原生的，不用 X11。它設 `ORCA_WINDOW` 再跑同一個 `teleop.sh`，只差視窗，其他（錄影、收尾、上鎖）都一樣，見 [deploy/mac](../deploy/mac/README.md#從-mac-操作-jetson)。
+- 在 Mac 上跑同一支，視窗是 macOS 原生的，不用 X11（`deploy/lib/remote.sh` 設 `ORCA_WINDOW`）。只差視窗，其他（錄影、收尾、上鎖）都一樣，見 [deploy/mac](../deploy/mac/README.md#從-mac-操作-jetson)。
 - `gui_tools` 用 seccomp 擋掉 `shmget`（`deploy/jetson/no-shmget.json`）：pygame（SDL 2.0.20）預設用 X11 共享記憶體（MIT-SHM）傳畫面，經 ssh 轉發時筆電掛不上 Jetson 的共享記憶體，視窗一開就以 `X_ShmAttach` 的 `BadRequest` 當掉、遙控跟著結束。`shmget` 失敗時 SDL 改用一般的 `XPutImage`。
+
+## QGC
+
+岸上的 QGroundControl 經 Wi-Fi 連飛控，跟 mavros 同時開著。一個序列埠不能兩個程式讀，所以由 Jetson 主機上的 mavproxy 佔著飛控的 if00，分給兩邊。每台 Jetson 各自決定要不要開：
+
+```bash
+deploy/qgc.sh enable      # 裝 MAVProxy（第一次要上網）和兩個使用者服務，開機自動跑；fc_adapter 在跑的話會重開
+deploy/qgc.sh status
+deploy/qgc.sh disable     # 改回 mavros 直接開 if00
+```
+
+```
+飛控 USB if00 ─> orca-mavproxy ─┬─ udp 127.0.0.1:14551 ─> fc_adapter 的 mavros
+                                └─ udp 127.0.0.1:14570 ─> orca-qgc-relay ─> Wi-Fi 廣播 :14550 ─> 筆電的 QGC
+```
+
+- 筆電連上跟 Jetson 同一個 Wi-Fi、開 QGC 就會自動連上，不用設定。筆電的防火牆要讓 UDP 14550 進來。
+- `qgc_relay.py` 先廣播（筆電的 IP 是 DHCP 配的），收到 QGC 回的封包就改成直接送給它，5 秒沒消息再回到廣播。
+- 重開 `fc_adapter` 會讓飛控上鎖，所以有任務、鍵盤操控、水池測試在跑，或飛控解鎖著時，`enable`、`disable` 都不做。
+- **QGC 的 joystick 要關掉**，否則跟 mavros 的搖桿指令打架。連得上這個 Wi-Fi 的人都能用 QGC 解鎖、改參數，沒有密碼。
+- `.BIN` 照舊走 if02，不經 mavproxy。遙測頻率不受 mavproxy、QGC 影響（`--streamrate=-1`，飛控也設了 `MAV1_OPTIONS 4`）。
+- 2026-12-26 用 SITL 驗證過：mavros 經 mavproxy 連上飛控，假的 QGC 經 `qgc_relay.py` 收得到心跳、讀得到參數。
 
 出事時讓船上鎖、浮上來的三層保護見 [architecture.md 的「分層」](architecture.md#分層)。
 
 ## 紀錄
 
-場次的規則、目錄結構跟筆電一樣（`deploy/common.sh` 檔頭、[laptop-rpi-relay.md 的「紀錄」](laptop-rpi-relay.md#紀錄)），在 Jetson 的 `deploy/jetson/logs/session/`，筆電用 `deploy/jetson/pull.sh` 拉回同一個路徑。差別：
+場次的規則、目錄結構跟筆電一樣（`deploy/lib/session.sh` 檔頭、[laptop-rpi-relay.md 的「紀錄」](laptop-rpi-relay.md#紀錄)），在 Jetson 的 `deploy/jetson/logs/session/`，筆電用 `deploy/logs.sh` 拉回同一個路徑。差別：
 
 - 相機的壓縮影像由 Jetson 自己壓（image_transport）。30 fps 時相機每秒約 1.9 MB、全部合計約每小時 9～10 GB；15 fps 約減半（未實測）。Jetson 的 NVMe 剩約 400 GB。
 - 飛控的 `.BIN`：Jetson 自己拉，不經 RPi。見下面。
@@ -109,11 +154,11 @@ cd ~/workspace/orca/deploy/jetson
 
 - 飛控 USB 有兩個 MAVLink 序列埠，mavros 佔著 `…-if00`，拉檔用 `…-if02`（`SERIAL7`，`SERIAL7_PROTOCOL 2`），不跟 mavros 搶。路徑由 `mavros_serial.yaml` 的 `fcu_url` 把 `if00` 換成 `if02` 得到，換飛控只要改那裡。
 - `tools/fc_logs/fc_logs.py`（MAVFTP，跟 RPi 用的是同一支）在 `fc_adapter` 容器裡跑（它掛了 `/dev`、有 ttyACM 的權限），直接寫進 `<場次>/fc_logs/`：先寫 `.part`，完整了才改名。`orca-base` 映像為此裝了 pymavlink 2.4.50。
-- 什麼時候拉：`up.sh` 開新場次時記下 SD 卡上已有的 `.BIN`（`info/fc_logs_start.txt`）；`teleop.sh` 關掉遙控、`down.sh` 收尾時拉「開始時沒有的，或變大了」的檔，再從 bag 算時間對照（`info/fc_time.csv`）。飛控要上鎖，上鎖後會先等檔案 2 秒內不再變大（最多 30 秒）。
+- 什麼時候拉：開新場次時記下 SD 卡上已有的 `.BIN`（`info/fc_logs_start.txt`）；`teleop.sh` 關掉遙控、`down.sh` 收尾時拉「開始時沒有的，或變大了」的檔，再從 bag 算時間對照（`info/fc_time.csv`）。飛控要上鎖，上鎖後會先等檔案 2 秒內不再變大（最多 30 秒）。
 - 拉完、算完對時後接著自動做：`.BIN` 轉成帶 ROS 時間的 CSV（`fc_logs/<編號>/<類型>.csv`），以及估每顆推進器的推力、電流、轉速（`fc_logs/<編號>/thrusters.csv`，做法和限制見 [laptop-rpi-relay.md 的「每顆推進器」](laptop-rpi-relay.md#飛控的-dataflashbin)）。在 `orca-base` 映像裡跑。
-- 手動：`./fc_logs.sh list`、`./fc_logs.sh fetch [場次] [編號...]`、`./fc_logs.sh csv [場次]`、`./fc_logs.sh est [場次]`（在 Jetson 上跑；list、fetch 要 `fc_adapter` 在跑）。
+- 手動：`deploy/fc_logs.sh list`、`fetch [場次] [編號...]`、`csv [場次]`、`est [場次]`。list、fetch 要 `fc_adapter` 在跑；在筆電上跑的話，fetch 的檔案留在船上，csv、est 用 `deploy/logs.sh` 拉回來的紀錄。
 - 用 SITL 驗證過（2026-12-05）：UDP 和序列埠（pty 接 SITL）兩種連法都能列出、下載，檔案跟 SITL 寫的逐位元組相同；`session_fc_logs_fetch` 的「只拉新增、變大的檔」也驗證過；解鎖中會拒絕下載。**實機的 if02 還沒試過**，速度也還沒量（經 RPi 時約 420 KiB/s，解鎖 1 小時約 7 分鐘）。
-- if02 同一時間只能有一個程式開。之後要接岸上的 QGC 也打算用 if02，到時候兩者不能同時用。
+- if02 同一時間只能有一個程式開：推進器測試（`tools/hw_tests/motor_test.sh`）也走它，不要同時跑。
 
 ## 實測數字（2026-11-26，Orin NX 16 GB、MAXN＋`jetson_clocks`）
 
@@ -126,7 +171,7 @@ cd ~/workspace/orca/deploy/jetson
 
 - 前視相機固定 15 fps 的理由見 [architecture.md 的「幀率」](architecture.md#幀率)。
 - 推論 39 ms 裡 GPU 約 22～24 ms，其餘是縮放與正規化（CPU）。這是改寫前處理之前量的；新的寫法在 Mac 的 arm64 容器裡快約 3 倍、結果一樣，Orin 上還沒重量。
-- 25W 模式 GPU 被鎖在 408 MHz，會慢很多（[ml/rfdetr/README.md](../ml/rfdetr/README.md#jetson-orin-nx-實測2026-11-26)），所以 `setup.sh` 設 MAXN、開機跑 `jetson_clocks`。
+- 25W 模式 GPU 被鎖在 408 MHz，會慢很多（[ml/rfdetr/README.md](../ml/rfdetr/README.md#jetson-orin-nx-實測2026-11-26)），所以 `install.sh` 設 MAXN、開機跑 `jetson_clocks`。
 - 飛控遙測：`imu/data`、`rel_alt`、`rc/out` 都是 20 Hz。
 - 引擎：轉檔 146 秒、62 MB，載入不到 1 秒。記憶體用約 3.5／15.6 GB。
 
@@ -143,7 +188,6 @@ cd ~/workspace/orca/deploy/jetson
 ## 還沒做
 
 - DVL（Nortek DVL1000，192.168.50.2）、底部相機的校正（`camera_info` 還是空的，`orca_mission` 先用標稱視角 120° 換算）。
-- 岸上用 QGC 看飛控（mavros 的 `gcs_url` 轉到筆電；飛控的第二個 USB 序列埠已經拿來拉 `.BIN`）。
 - 每顆推進器的轉速、電流、溫度錄不到：電變是 Blue Robotics Basic ESC，只吃 PWM（`MOT_PWM_TYPE 0`），沒有回傳的線，原廠韌體也不支援雙向 DShot（2026-12-05 查的，Blue Robotics 論壇的官方回覆）。錄得到的是送出去的 PWM（bag 的 `/mavros/rc/out` 20 Hz、`.BIN` 的 `RCOU` 10 Hz、`MOTB`）和整台的電池電壓、電流（`BAT`）。
   - 刷第三方韌體（Bluejay、JESC）最多只多轉速，電流、溫度一樣沒有；原廠說大概不能用，換掉韌體也可能失去原廠的支援，不做。
   - 要每顆的電流、轉速：換成有回傳的電變（BLHeli32／AM32 加回傳線，或支援雙向 DShot 的），或每顆推進器的電源線加電流感測。

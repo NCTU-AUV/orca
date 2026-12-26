@@ -1,5 +1,5 @@
 # 只編 ardupilot_gazebo 的 ArduPilotPlugin。它自己的 CMakeLists 在設定階段就要 OpenCV、GStreamer
-#（給相機外掛用），這裡用不到，所以不走它的。由 ../setup.sh 呼叫。
+#（給相機外掛用），這裡用不到，所以不走它的。由 ../install.sh 呼叫。
 cmake_minimum_required(VERSION 3.16)
 project(orca_mac_ardupilot_plugin LANGUAGES CXX)
 

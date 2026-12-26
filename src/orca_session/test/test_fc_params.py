@@ -1,4 +1,4 @@
-"""fc_params --check：程式依賴的飛控參數不對要列出來、用結束碼 3 告訴 deploy/common.sh，而且快照照樣要存。
+"""fc_params --check：程式依賴的飛控參數不對要列出來、用結束碼 3 告訴 deploy/lib/session.sh，而且快照照樣要存。
 
 要有 rclpy、mavros_msgs，缺套件的環境整個檔案跳過；CI 設 ORCA_REQUIRE_ROS_TESTS=1，缺套件就算失敗。不用連飛控。
 

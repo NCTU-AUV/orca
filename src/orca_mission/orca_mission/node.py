@@ -32,7 +32,7 @@
   （py-trees-tree-watcher 可以即時看）；CSV 記錄到 <樹>_<日期_時間>.csv（20 Hz）：實機在目前場次的
   mission/（deploy/laptop/logs/session/<場次>/mission/），模擬在容器的 /logs（deploy/sim/logs/mission/）。
 - 標記（/session/marker）：開始時一筆（帶程式版本），結束（上浮後）一筆，內容都有 run 的名稱，
-  實機用 ./slice.sh --match <名稱> 從場次的 rosbag 切出這次任務。
+  實機用 deploy/slice.sh --match <名稱> 從場次的 rosbag 切出這次任務。
 """
 import argparse
 import csv
@@ -459,7 +459,7 @@ def main(argv=None):
                     help='不列檢查清單、不等 Enter，改成倒數這麼多秒才開始（AUV 獨自跑：拔線、放船下水的時間）')
     ap.add_argument('--print-tree', action='store_true', help='只印出樹的結構，不執行')
     ap.add_argument('--print-checklist', action='store_true',
-                    help='只印出樹裡的檢查清單（每行一項），不執行；deploy/jetson/mission.sh 啟動前在岸上列出來')
+                    help='只印出樹裡的檢查清單（每行一項），不執行；deploy/mission.sh 啟動前在岸上列出來')
     args = ap.parse_args(argv if argv is not None else rclpy.utilities.remove_ros_args(sys.argv)[1:])
 
     try:

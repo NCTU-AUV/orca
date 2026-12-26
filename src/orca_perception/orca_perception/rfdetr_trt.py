@@ -187,7 +187,7 @@ def main():
     ap.add_argument('--force', action='store_true', help='已經有引擎也重轉')
     args = ap.parse_args()
     if not os.path.exists(args.onnx):
-        sys.exit(f'找不到 {args.onnx}：先在筆電上跑 ml/rfdetr/export_onnx.sh，再 deploy/jetson/sync.sh')
+        sys.exit(f'找不到 {args.onnx}：先在筆電上跑 ml/rfdetr/export_onnx.sh，再 deploy/update.sh')
     out = engine_path(args.onnx)
     if args.force or not os.path.exists(out):
         print(f'轉 TensorRT 引擎：{args.onnx} → {out}（要幾分鐘）', file=sys.stderr)

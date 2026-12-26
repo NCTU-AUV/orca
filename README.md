@@ -16,64 +16,106 @@ NCTU-AUV 參加 SAUVC（Singapore AUV Challenge）的自主水下載具 **Orca**
 
 ## 日常指令
 
-需求：Linux、Docker（含 compose plugin）、NVIDIA 驅動與 NVIDIA Container Toolkit，主機不用裝 ROS。第一次使用（RPi 端的設定、需求細節）和這裡沒列的指令見[文件](#文件)。Mac（Apple 晶片）也可以跑模擬、操作 Jetson，指令不太一樣，見 [deploy/mac](deploy/mac/README.md)。
+Mac（Apple 晶片）、Ubuntu 筆電都用同一套，都在 `deploy/` 底下。電腦是哪一種由腳本自己判斷；**沒寫 `sim` 就是操作真船**，一開始會印出「現在操作的是：…」。
 
-每個區塊從 repo 根目錄開始，照順序貼就能跑。實機與模擬的 `fc_adapter` 都綁 UDP 14551，不能同時跑。
+| 要做什麼 | 真船（Jetson） | 模擬 |
+|---|---|---|
+| 先把容器開起來（不錄影、船不會動） | `deploy/up.sh` | `deploy/up.sh sim`（會開 Gazebo） |
+| 鍵盤操控 | `deploy/teleop.sh` | `deploy/teleop.sh sim` |
+| 自己跑任務 | `deploy/mission.sh gate_pass` | `deploy/mission.sh sim gate_pass` |
+| 中止、上鎖，船浮上來 | `deploy/stop.sh` | `deploy/stop.sh sim` |
+| 看畫面 | `deploy/view.sh` | `deploy/view.sh sim` |
+| 紀錄拉回來、放在哪裡 | `deploy/logs.sh` | `deploy/logs.sh sim` |
+| 收工，全部關掉 | `deploy/down.sh` | `deploy/down.sh sim` |
+| 把這台的程式更新到船上 | `deploy/update.sh` | 不用 |
+| 現在是什麼狀態 | `deploy/status.sh` | `deploy/status.sh sim` |
 
-### Jetson（AUV 獨自跑）
+- `up.sh` 可以不跑：`teleop.sh`、`mission.sh` 發現沒開會自己開。先跑的好處是船放下水之前就知道哪裡沒接好，之後開始任務也快。錄影從鍵盤或任務開始時才開始。
+- 真船 `up.sh` 起來之後，設備（飛控、kill switch、相機、偵測、放球機構）會一直在背景檢查，隨時用 `deploy/status.sh` 看。`mission.sh` 直接看結果，馬上就能按 Enter；這個任務要用的還沒好、中途斷線都會印出來，好了才能啟動。
+- 新電腦先跑 `deploy/setup.sh`，它會檢查缺什麼、告訴你怎麼裝。
+- 每一支加 `--help` 都有完整的用法，不會真的做事。
+- 舊機體（筆電＋RPi）把 `sim` 換成 `old`，只能在 Ubuntu 筆電上，例如 `deploy/teleop.sh old`。
+- `ssh` 進 Jetson 之後直接跑也可以，操作的就是它自己。只有鍵盤操控、看畫面要在筆電上跑，因為船上沒有螢幕。
+- 真船沒接相機時，`up.sh`、`teleop.sh` 加 `--no-camera`：不起相機和偵測，也不等它們。
+- 船在 `~/.ssh/config` 裡不叫 `orin` 的話，前面加 `JETSON=<名稱>`。
 
-新機體用。程式在筆電上改，同步到 Jetson 跑；第一次設定見 [docs/jetson.md](docs/jetson.md)。
+給人跑的只有 `deploy/` 這一層。底下的 `jetson/`、`laptop/`、`sim/`、`mac/` 是各環境不一樣的部分（`env.sh`、`compose.yaml`、紀錄），`lib/` 是共用的，不用直接跑。以前放在那幾個資料夾裡的指令都拿掉了，換成：
+
+| 以前 | 現在 |
+|---|---|
+| `deploy/jetson/` 的 `up.sh`、`mission.sh`、`teleop.sh`、`stop.sh`、`down.sh`… | `deploy/` 的同名指令，在 Jetson 上或在筆電上跑都可以。`up.sh` 不再錄影，要的話加 `--record` |
+| `deploy/jetson/sync.sh`、`pull.sh` | `deploy/update.sh`、`deploy/logs.sh all` |
+| `deploy/laptop/` 的 | `deploy/` 的同名指令後面加 `old` |
+| `deploy/sim/run.sh`、`mission.sh` | `deploy/up.sh sim`、`deploy/mission.sh sim`；`WORLD=`、`SEED=`、`START=` 改成 `--world`、`--seed`、`--start`（原本的寫法也還能用） |
+| `deploy/sim/referee_check.sh`、`detect_sweep.sh` | `sim/tests/referee_check.sh`、`tools/sim_detect/detect_sweep.sh` |
+
+目前在 Mac 上跑過真的模擬；Ubuntu 筆電和真的 Jetson 只用假的連線測過，**第一次接真船請先不裝槳、在岸上試**。
+
+### 鍵盤操控
 
 ```bash
-deploy/jetson/sync.sh                    # 筆電：程式同步到 Jetson（改了程式就要跑）
-ssh -t orin                              # 進 Jetson，以下在 Jetson 上
-cd ~/workspace/orca/deploy/jetson
-./up.sh                                  # 開工：開場次、起服務、開始全程錄影，等飛控、相機、偵測就緒
-./mission.sh                             # 過門（gate_pass）：列檢查清單、按 Enter，背景倒數 60 秒後開始；倒數時拔線放船下水
-./mission.sh gate_pass_yaw --delay 90    # 換一棵樹、倒數 90 秒
-./mission.sh gate_pass -p depth=0.5      # -p 覆寫樹的參數
-./mission.sh qual_video                  # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
-./mission.sh drop_ball                   # 投球：從看得到藍 drum 的地方出發（4～5 m 內），對準後放球
-./mission.sh drop_test                   # 水下放球測試：下潛、停、放球，不用相機
-./mission.sh flare_hit                   # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
-./stop.sh                                # 中止任務：上鎖，船浮上來
-docker logs -f orca-mission              # 看任務的輸出（重新連上之後）
-./mark.sh 第2趟                           # 插一筆標記
-./down.sh                                # 收工：場次收尾再全部關掉
+deploy/teleop.sh sim                     # 模擬：自己開 Gazebo（資格賽場地）、等飛控就緒，再開視窗
+deploy/teleop.sh sim --world pool        # 換場地：pool 空池、qual 資格賽、final 決賽
+deploy/teleop.sh                         # 真船：起服務、開始錄影，再開視窗；網路線要接著
+deploy/teleop.sh --gain 0.4              # 一開始的力道（預設 0.3）
 ```
 
-在筆電上（repo 根目錄），另開終端機：
+視窗裡：`Z` 歸零 → `3` 定深（或 `2` 穩定姿態）→ `Enter` 解鎖。`W`/`S` 前後、`A`/`D` 左右、`Q`/`E` 轉向、`R`/`F` 上下，空白鍵上鎖，`-`/`=` 調力道（一次 5%）。`1` MANUAL 模式推進器不出力。其他按鍵見 [`keyboard.py`](tools/teleop/keyboard.py) 檔頭。
+
+關掉視窗就會上鎖；真船同時停止錄影、拉飛控紀錄。模擬會留著，下次幾秒就接上。
+
+### 自己跑任務
 
 ```bash
-ssh -X -t orin workspace/orca/deploy/jetson/teleop.sh   # 鍵盤遙控：開遙控就開始錄 rosbag、關掉就停止錄影並拉飛控 .BIN；視窗經 ssh 轉回筆電，網路線要接著
-deploy/jetson/view.sh                    # 轉埠，Foxglove 開 ws://localhost:8765 看即時畫面（影像開 .../compressed）
-deploy/jetson/pull.sh                    # 場次紀錄拉回筆電的 deploy/jetson/logs/session/
-deploy/jetson/pull.sh latest             # 只拉最近一次的場次
+deploy/mission.sh gate_pass              # 過門：列檢查清單、按 Enter，倒數 60 秒後開始；倒數時拔線、放船下水
+deploy/mission.sh gate_pass_yaw --delay 90   # 過門，下潛後先轉向對準門；倒數 90 秒
+deploy/mission.sh gate_pass -p depth=0.5     # -p 覆寫任務的參數，可以寫很多次
+deploy/mission.sh qual_video             # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
+deploy/mission.sh drop_ball              # 投球：從看得到藍 drum 的地方出發（4～5 m 內），對準後放球
+deploy/mission.sh drop_test              # 水下放球測試：下潛、停、放球，不用相機
+deploy/mission.sh flare_hit              # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
+
+deploy/mission.sh sim gate_pass                    # 模擬，資格賽場地；每次船都回到出發位置，會錄 rosbag
+deploy/mission.sh sim drop_ball --start drum       # 模擬，決賽場地，從藍 drum 前方 4 m 出發
+deploy/mission.sh sim flare_hit --start drop       # 模擬，決賽場地，從投完球的位置出發
+deploy/mission.sh sim gate_pass --world final --seed 7   # 決賽場地的隨機佈局，同一個數字佈局一樣
+deploy/mission.sh sim smoke_test --world pool      # 動作測試，空池
 ```
 
-拔線後沒辦法中止，只能靠樹的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會上鎖，船浮上來。
+**中止**：Ctrl-C，或另一個終端機跑 `deploy/stop.sh`。兩種都會上鎖，船浮上來。真船拔掉網路線之後兩種都沒用，任務會繼續跑，只能靠任務的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會自己上鎖。
 
 - 投球（`drop_ball`、`drop_test`）預設不等放球機構回報：放球時在 `/ball_dropper/command` 發 `false`，發完就當成放了。有 `ball_dropper` 回報時加 `-p confirm_drop=true`，開始前會等它回報吸住、放球後確認放開。
 - 撞柱的搜尋路線、範圍（`legs_first`、`arena_origin`、`arena_bounds`）照決賽場地寫的。在自己的水池單獨跑要改，例如 `-p arena_origin=[0,0] -p arena_bounds=[-2,2,-0.5,7] -p "legs_first=[[0,5],[90,4],[-90,8]]"`（船頭朝 +y、右舷 +x，單位 m）；池深不是 2 m 時，還要改 [orca.yaml](src/orca_mission/config/orca.yaml) 的 `odometry.floor`，深度用 `-p depth=…` 調。見 [flare_hit.yaml](src/orca_mission/trees/flare_hit.yaml)。
-- 拍影片的距離是推算的，實機還沒校正，下水量過再調 `-p out_m=… -p back_m=…`。按完 kill switch 先 `./stop.sh`，再把 kill switch 恢復。
+- 拍影片的距離是推算的，實機還沒校正，下水量過再調 `-p out_m=… -p back_m=…`。按完 kill switch 先 `deploy/stop.sh`，再把 kill switch 恢復。
 
-### 實機（筆電＋RPi）
+### 更新船上的程式
 
-舊機體用：ROS 跑在筆電，RPi 轉接相機和飛控。
+程式在筆電上改，不要直接在 Jetson 上改。`deploy/update.sh` 會先列出船上哪些檔案會被蓋掉、刪掉，輸入 `y` 才更新；紀錄不會動。開遙控、跑任務時發現船上的程式跟這台不一樣，也會先提醒。
+
+### 不常用的
+
+只有真船用得到（舊機體後面加 `old`），一樣在筆電上或在 Jetson 上跑都可以：
+
+| 指令 | 做什麼 |
+|---|---|
+| `deploy/mark.sh 第2趟` | 在正在錄的紀錄裡插一筆標記 |
+| `deploy/slice.sh --match <標記的文字>` | 從場次的 rosbag 切出一段（在筆電上先 `deploy/logs.sh`） |
+| `deploy/fc_logs.sh list` | 飛控 SD 卡上的 `.BIN`：列出、補拉、轉 CSV。平常收尾時會自己做 |
+| `deploy/pool_test.sh water_depth` | 水池測試腳本，先 `deploy/up.sh --record` |
+| `deploy/qgc.sh enable` | 岸上的 QGC 經 Wi-Fi 連飛控（只有 Jetson） |
+| `deploy/autostart.sh enable` | Jetson 開機自動起服務（只有 Jetson） |
+
+- 同一時間只能有一個程式控制船：任務、鍵盤擇一。同一台筆電上，模擬和舊機體不能同時開（都綁 UDP 14551）。
+- QGroundControl 開著就會自動連上模擬和舊機體（UDP 14550），joystick 要關掉，否則跟 mavros 的搖桿指令打架。真船要先 `deploy/qgc.sh enable` 一次，見 [docs/jetson.md 的「QGC」](docs/jetson.md#qgc)。
+- 沒有深度計（或它壞了）也要下水時，有兩支水池測試，說明見 [docs/jetson.md](docs/jetson.md#沒有深度計的水池測試)。
+- 舊機體上岸檢查飛控，在 `deploy/laptop` 底下，要看到 `connected: true`：`docker compose exec fc_adapter bash -ic 'ros2 topic echo --once --qos-durability volatile /mavros/state'`
+
+在 `deploy/laptop` 或 `deploy/sim` 底下（Mac 把 `docker compose` 換成 `deploy/mac/compose.sh`）：
 
 ```bash
-cd deploy/laptop
-./up.sh                                  # 開工：開場次、起服務、開始全程錄影，等飛控、相機、偵測就緒
-docker compose exec fc_adapter bash -ic 'ros2 topic echo --once --qos-durability volatile /mavros/state'   # 上岸檢查飛控，要看到 connected: true
-./mission.sh                             # 過門（gate_pass），解鎖前列檢查清單、等 Enter
-./mission.sh gate_pass_yaw               # 過門：下潛後先轉 yaw 對準門，再鎖航向
-./mission.sh gate_pass -p depth=0.5 -p pass_s=6   # -p 覆寫樹的參數
-./teleop.sh                              # 鍵盤遙控：開遙控就開始錄 rosbag、關掉就停止錄影（場次收尾），按鍵見 tools/teleop/keyboard.py 檔頭
-./mark.sh 第2趟 surge 0.4                 # 插一筆標記（錄進 rosbag 和場次的 markers.csv）
-./down.sh                                # 收工：場次收尾再全部關掉，不要直接 docker compose down
+docker compose --profile mission run --rm mission py-trees-tree-watcher    # 看行為樹每個節點的狀態
+docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 ```
-
-任何時候 Ctrl-C 都會上鎖，船浮上來。
 
 電磁鐵吸放的岸上測試（在 Jetson 上、repo 根目錄，不經 ROS，步驟見 [檔頭](tools/hw_tests/magnet.py)）：
 
@@ -81,50 +123,18 @@ docker compose exec fc_adapter bash -ic 'ros2 topic echo --once --qos-durability
 python3 tools/hw_tests/magnet.py --pin 31
 ```
 
-推進器逐顆測試（在 Jetson 上、repo 根目錄，不經 ROS）：包裝隊友的 `~/workspace/hw_check/motor_test.py`，走飛控 USB 的 if02，別跟 `fc_logs` 同時跑。不帶參數只檢查、不解鎖，說明見 [檔頭](tools/hw_tests/motor_test.sh)：
+推進器逐顆測試（在 Jetson 上、repo 根目錄，不經 ROS）：走飛控 USB 的 if02，別跟 `fc_logs` 同時跑。不帶參數只檢查、不解鎖。**轉的時候會暫停 `kill_switch` 和 `fc_adapter`，這段時間 kill switch 沒有作用**，只在岸上用；有任務、鍵盤操控、水池測試在跑就不做。說明見 [檔頭](tools/hw_tests/motor_test.sh)：
 
 ```bash
 tools/hw_tests/motor_test.sh                     # 唯讀：馬達→輸出對應、解鎖狀態、電壓
 tools/hw_tests/motor_test.sh --motors 1-8        # 解鎖，M1→M8 依序以 1550 µs 轉 2 秒，再上鎖
 ```
 
-### 模擬
-
-```bash
-cd deploy/sim
-./mission.sh                             # 過門（gate_pass），資格賽場地；起模擬、等就緒、錄 rosbag、跑行為樹一次做完
-./mission.sh gate_pass_yaw               # 過門：下潛後先轉 yaw 對準門，再鎖航向
-./mission.sh gate_pass -p depth=0.5 -p pass_s=6   # -p 覆寫樹的參數
-WORLD=sauvc_final.sdf ./mission.sh       # 決賽主場地
-START=drum WORLD=sauvc_final.sdf ./mission.sh drop_ball   # 投球：從藍 drum 前方 4 m 出發
-START=drop WORLD=sauvc_final.sdf ./mission.sh flare_hit   # 撞柱：從投完球的位置（藍 drum 正上方）出發
-GUI=0 ./mission.sh                       # 不開 Gazebo 視窗
-./run.sh                                 # 只起模擬（空池），手動操控用；前景執行，Ctrl-C 結束
-WORLD=sauvc_qual.sdf ./run.sh            # 只起模擬，有門、相機與偵測
-docker compose --profile vision down     # 全部關掉（只打 docker compose down 不會停相機和偵測）
-```
-
-每次 `./mission.sh` 都會重開 `simulator`，船回到出發位置。
-
-### 跑的時候（實機、模擬都一樣）
-
-另開終端機，在 `deploy/laptop` 或 `deploy/sim` 底下：
-
-```bash
-xhost +SI:localuser:root                 # 開視窗的工具要先跑一次；模擬的 run.sh、mission.sh 開 Gazebo 視窗時已經跑過
-docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py   # 模擬的鍵盤操控（實機用 teleop.sh，才會先開始錄影）
-docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /detections/image   # 看畫好偵測框的畫面，左上的下拉選單可以換影像
-docker compose --profile mission run --rm mission py-trees-tree-watcher    # 看行為樹每個節點的狀態
-docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
-```
-
-- 同一時間只能有一個程式發 `/auv_control`：行為樹、鍵盤擇一。
-- QGroundControl 開著就會自動連上（UDP 14550），joystick 要關掉，否則跟 mavros 的搖桿指令打架。
-
 ### 紀錄
 
-- **實機**：`deploy/laptop/logs/session/<場次>/`，一次下水（`./up.sh` 到 `./down.sh`）一個資料夾，全程 rosbag、標記、行為樹的 CSV、飛控參數都在裡面。詳見 [docs/laptop-rpi-relay.md](docs/laptop-rpi-relay.md#紀錄)。
-- **模擬**：`deploy/sim/logs/`，`./mission.sh` 每跑一次，在 `mission/`（CSV）、`bag/`（rosbag）、`referee/`（裁判的事件）各留一份，名稱都是 `<樹>_<時間>`。詳見 [docs/sim/README.md](docs/sim/README.md#紀錄)。
+- **真船（Jetson）**：`deploy/logs.sh` 拉回這台電腦的 `deploy/jetson/logs/session/<場次>/`，內容跟下面的舊機體一樣。加 `all` 是全部，不加是最近的一次。
+- **舊機體**：`deploy/laptop/logs/session/<場次>/`，一次下水（開工到收工）一個資料夾，全程 rosbag、標記、行為樹的 CSV、飛控參數都在裡面。詳見 [docs/laptop-rpi-relay.md](docs/laptop-rpi-relay.md#紀錄)。
+- **模擬**：`deploy/sim/logs/`，`deploy/mission.sh sim` 每跑一次，在 `mission/`（CSV）、`bag/`（rosbag）、`referee/`（裁判的事件）各留一份，名稱都是 `<樹>_<時間>`。詳見 [docs/sim/README.md](docs/sim/README.md#紀錄)。
 - rosbag 用 [Foxglove](https://foxglove.dev) 開 `.mcap`，layout 在 [`tools/foxglove/orca_mission_v2.json`](tools/foxglove/orca_mission_v2.json)。
 
 ## 文件
@@ -154,12 +164,14 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 | `src/orca_mission/` | 行為樹決策層：任務流程寫在 `trees/*.yaml`（旁邊有產生出來的流程圖 `.md`），見 [README](src/orca_mission/README.md) |
 | `src/orca_safety/` | 安全節點。目前只有 kill switch（`kill_switch`）：讀霍爾感測器（GPIO），磁鐵移開就讓飛控上鎖，只在 Jetson 上跑 |
 | `src/orca_actuators/` | 致動器：放球的電磁鐵（`ball_dropper`，Jetson 40-pin GPIO），見 [README](src/orca_actuators/README.md) |
-| `src/orca_session/` | 場次紀錄的共用部分：紀錄放哪裡、標記（`/session/marker`、`markers.csv`）、飛控參數快照、rosbag 切片。實機的 `deploy/laptop/*.sh` 透過 [`deploy/common.sh`](deploy/common.sh) 使用 |
+| `src/orca_session/` | 場次紀錄的共用部分：紀錄放哪裡、標記（`/session/marker`、`markers.csv`）、飛控參數快照、rosbag 切片。真船的指令透過 [`deploy/lib/session.sh`](deploy/lib/session.sh) 使用 |
 | `sim/` | Gazebo 世界與模型、自寫的 gz 外掛、SITL 啟動腳本 |
 | `firmware/ardusub/` | 飛控參數：實機快照、SITL |
 | `ml/` | 模型訓練的 notebook、設定、下載權重的腳本。權重放在 GitHub Releases，資料集不放進 repo |
 | `docker/` | 各 image 的 Dockerfile |
-| `deploy/` | 每種跑法一個資料夾：compose 與機器上的服務設定。`deploy/common.sh` 是各跑法的腳本共用的函式（等待就緒、場次） |
+| `deploy/` | 日常指令（`up.sh`、`teleop.sh`、`mission.sh`…），所有環境共用同一套 |
+| `deploy/lib/` | 指令共用的部分：判斷環境（[`target.sh`](deploy/lib/target.sh)，架構寫在檔頭）、容器、場次、連到船上 |
+| `deploy/jetson/`、`laptop/`、`sim/`、`mac/` | 每個環境一個資料夾：`env.sh`（這個環境怎麼起、怎麼遙控、怎麼跑任務）、`compose.yaml`、紀錄。要改某個環境的行為就改它的 `env.sh` |
 | `tools/` | 水池測試腳本、鍵盤操控（`teleop/keyboard.py`）、系統辨識（`sysid/`）、CAD 轉模擬網格（`cad/`）等不屬於 ROS package 的工具 |
 | `docs/` | 架構、操作、排錯紀錄；`docs/archive/` 是已完成的計畫書、需求書 |
 
@@ -174,7 +186,7 @@ docker run --rm --init --network none -v "$PWD:/repo:ro" -v "$PWD/src:/opt/orca_
   -w /repo/src/orca_mission orca-mission python3 -m pytest -p no:cacheprovider test
 ```
 
-- 有測試的：`src/orca_mission`（行為樹，含用簡化模型跑完整的任務）、`src/orca_bridge`（`auv_adapter`、`bridge.sh` 的上鎖）、`src/orca_safety`（kill switch）、`src/orca_session`（場次紀錄）、`src/orca_perception`（偵測的前處理）、`src/orca_cam_bridge`（RPi 轉接的影像斷線重連），以及 `tools`（鍵盤操控、水池測試收尾時的上鎖確認，測試資料夾是 `tests`）。`sim/tests/` 的見 [docs/sim/README.md](docs/sim/README.md#驗收與偵測驗證)，`deploy/` 腳本的見 [`test_scripts.sh`](deploy/tests/test_scripts.sh) 檔頭。
+- 有測試的：`src/orca_mission`（行為樹，含用簡化模型跑完整的任務）、`src/orca_bridge`（`auv_adapter`、`bridge.sh` 的上鎖）、`src/orca_safety`（kill switch）、`src/orca_session`（場次紀錄）、`src/orca_perception`（偵測的前處理）、`src/orca_cam_bridge`（RPi 轉接的影像斷線重連），以及 `tools`（鍵盤操控、水池測試收尾時的上鎖確認，測試資料夾是 `tests`）。`sim/tests/` 的見 [docs/sim/README.md](docs/sim/README.md#驗收與偵測驗證)，`deploy/` 指令的見 [`test_scripts.sh`](deploy/tests/test_scripts.sh) 檔頭。
 - CI（[`build.yml`](.github/workflows/build.yml)）每次 push 都會跑這些，加上所有 `.py`、`.sh` 的語法。自己的電腦上缺 ROS 套件的測試會跳過，CI 上算失敗。Mac 上用 `deploy/mac/test.sh <測試檔>` 跑單一測試，push 之前用 `deploy/mac/check.sh` 跑一遍 CI 的步驟。
 - `src/` 會掛進容器，而且 workspace 用 `--symlink-install` build，改 `.py` 之後重開該服務就生效。改了 `.msg`、`package.xml`、`setup.py` 或 Dockerfile 才要 `docker compose build`。
 - 同一台電腦上的 ROS 節點都用 `ROS_LOCALHOST_ONLY=1`。要跟別的 ROS 系統隔開（例如同時有人在跑），設不同的 `ROS_DOMAIN_ID`。

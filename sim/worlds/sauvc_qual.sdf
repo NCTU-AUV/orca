@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  SAUVC 2027 資格賽（Rulebook 2027.3.2）。./mission.sh 預設用這個世界。
+  SAUVC 2027 資格賽（Rulebook 2027.3.2）。deploy/up.sh sim、deploy/mission.sh sim 預設用這個世界。
 
   規則：AUV 從池壁上 1 m 寬的起點標記出發，出發時要碰到牆；約 10 m 外是吊在水面的資格賽門
   （寬 150 cm、往下約 100 cm）。完整穿過門得 1 分，迴轉再穿回來共 2 分。
