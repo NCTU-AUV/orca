@@ -14,7 +14,7 @@ for dir in "$@"; do
   [[ -d $dir ]] || { echo "沒有測試資料夾 $dir" >&2; exit 1; }
   case $dir in                # 只有這些測試要的，不讓每個 job 都下載
     src/orca_perception/* | src/orca_cam_bridge/*) PACKAGES+=(python3-opencv) ;;
-    src/orca_session/*) PACKAGES+=(ros-humble-rosbag2-storage-mcap) ;;
+    src/orca_session/* | src/orca_mission/*) PACKAGES+=(ros-humble-rosbag2-storage-mcap) ;;
     tools/*) PACKAGES+=(python3-pygame) ;;
   esac
 done

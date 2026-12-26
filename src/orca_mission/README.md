@@ -45,6 +45,32 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 - 標記（`/session/marker`）：開始時一筆，帶程式版本（`ORCA_GIT`，`mission.sh` 傳進來）；結束（上浮後）一筆，帶結果。兩筆都含 run 的名稱。
 - rosbag（MCAP，Foxglove 直接開）：模擬每次 `deploy/mission.sh sim` 錄一個，在 `deploy/sim/logs/bag/<樹>_<時間>/`，跟 CSV 同名，影像只有畫好框的 JPEG；實機是場次的全程錄影，用 `deploy/slice.sh --match <樹>_<時間>` 切出這次任務（見 [docs/laptop-rpi-relay.md](../../docs/laptop-rpi-relay.md#紀錄)）。
 
+## 追蹤紀錄
+
+`track_log` 把每一幀的 flare 偵測整理成「場上有哪幾根桿子」（做法和理由寫在 [tracker.py](orca_mission/tracker.py) 開頭）。它不控制船，任務程式也不讀它的輸出，先用來跟現在的做法比較。
+
+```
+ros2 run orca_mission track_log                                   # 跟著船跑，結果發在 /tracks（JSON），會錄進 rosbag
+ros2 run orca_mission track_log --bag <rosbag 資料夾> [--out 結果.jsonl]    # 從錄好的 rosbag 重算，跟線上是同一段程式
+```
+
+- 沒有自動啟動。船上的 rosbag 本來就錄了需要的 topic，所以下水後再用 `--bag` 重算就好。跟線上比，桿子的編號、顏色一樣，位置差幾公分（訊息到的先後不同）。
+- 相機內參目前是在空氣中校正的，水裡角度會放大約 1.33 倍，所以**實船的資料要加 `--water 1.33`**（模擬不用）。沒加的話距離會短少、同一根桿子容易變成兩根。在水裡重新校正內參之後就不用加了。
+- 每一筆的欄位寫在 [track_log.py](orca_mission/track_log.py) 開頭，每根桿子的欄位在 `tracker.TrackInfo`。常用的：
+  - `label` 是確定的顏色，不確定時是空字串；`hint` 是目前比較像的，只供參考。
+  - `how`：`seen` 是近距離看過、`elimination` 是排除法推出來的、`conflict` 是有另一根也像這個顏色。
+  - `maybe_orange` 有橘色的跡象；`tall` 是量到的高度比不比紅黃藍高（true／false），`null` 是還沒量過。
+  - `sigma` 是位置誤差的估計，不包含內參、池深設定不對造成的偏差。
+- 之後任務程式要用的話，要去撞的那根至少要符合：`confirmed`、`label` 不是空的而且跟 `raw`（最後一次看到時模型說的顏色）一樣、`maybe_orange` 是 false 而且 `tall` 是 false（量過、不是橘桿）、`ranged`（量過距離）、`age` 很小。
+
+門檻（`TrackerConfig`）只用一段實拍影片和模擬訂的，要用水池的紀錄再校正。已知的弱點：
+
+- 池深（`config/orca.yaml` 的 `floor`）比實際深 20 公分時，桿子會被量得太高、當成可能是橘桿，大多說不出顏色。下水前先量池深。
+- 中途才啟動（船已經解鎖）、或第二次解鎖時不在水面，要等 `/auv_control` 有定深（任務都有）才知道深度。在那之前、或一直沒有定深時，距離只能用框高估，遠處的紅桿有時會被叫成黃色。
+- 船身俯仰沒有算進去：晃到 3° 時距離不準，同一根容易變成兩根。
+- 假的框在同一個地方停約 0.5 秒以上（至少 5 幀）就會被當成一根桿子；先被叫成某個顏色的話，真的那根會標成 `conflict`；模型近距離也一直認錯顏色時沒辦法救。
+- 紅、藍在 3.3 m 內才算數，這個距離要在水池確認。
+
 ## 架構
 
 ```
@@ -63,6 +89,8 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 | `orca_mission/vehicle.py` | `VehicleState`（mavros → 深度、航向；自己記零點；航向歷史內插）、`Command`、`Shaper` |
 | `orca_mission/localizer.py` | 推算位置（推力 × 時間，沿航向積分）與 flare 地圖（看過的 flare 推算在哪），由 TaskRunner 每一步更新，Snapshot 的 `pose`、`flare_map` |
 | `orca_mission/perception.py` | `/detections` → `Sighting`：方位角、仰角、偏移、框寬、拍攝當下的航向、絕對方位；`last_seen` |
+| `orca_mission/tracker.py` | flare 追蹤：跨幀記住場上有哪幾根桿子、各在哪、什麼顏色（卡爾曼濾波、匈牙利法配對、近處才信顏色、排除法）。**目前只記錄，任務程式沒有用** |
+| `orca_mission/track_log.py` | 上面那個的記錄節點 `track_log`：只聽、不發控制，也可以拿 rosbag 重算，見[追蹤紀錄](#追蹤紀錄) |
 | `orca_mission/task_runner.py` | `TaskRunner`：`/auv_control` 唯一的主人 |
 | `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder）、`CruiseDistance`（走到推算距離就停），`AlignTo`、`CenterGate`、`ApproachGate`（過門），`ApproachTarget`、`SweepMat`（沿綠墊掃 drum）、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`、`GoToPoint`（走到推算位置）（撞柱） |
 | `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall`，撞柱的 `WaitOrder`、`PickFlare`、`MarkHit` |
