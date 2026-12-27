@@ -1,5 +1,6 @@
-"""tracker.py、track_log.py（flare 追蹤，只記錄）的測試，不需要 ROS。"""
+"""tracker.py、track_log.py（地標追蹤，只記錄）的測試，不需要 ROS。"""
 import collections
+import dataclasses
 import itertools
 import json
 import math
@@ -12,36 +13,41 @@ from harness import CX, CY, FRONT, FX, H, W, FlareWorld, Harness
 from orca_mission.localizer import OdomConfig
 from orca_mission.perception import Perception
 from orca_mission.track_log import CAM_FORWARD_M, TrackLog, bag_files, count, report, summary
-from orca_mission.tracker import SCALE, Observation, Tracker, TrackerConfig, assign, observations
+from orca_mission.tracker import KIND_OF, SCALE, Look, Observation, Tracker, TrackerConfig, assign, name, observations
 from orca_mission.vehicle import wrap
 
 FLARE_HIT = os.path.join(os.path.dirname(__file__), '..', 'trees', 'flare_hit.yaml')
 R, Y, B, O = 'red_flare', 'yellow_flare', 'blue_flare', 'orange_flare'
+RD, BD, G = 'red_drum', 'blue_drum', 'gate'
 CFG = TrackerConfig()
+FLARES = {R: 1, Y: 1, B: 1, O: 1}
+# (log 紅/藍, log 綠/藍)，照真實影片統計的差距：紅比藍高 1.4，黃的綠/藍比紅高 0.5，同一種顏色抖動 0.33
+COLOUR = {R: (-0.5, -0.4), Y: (-0.7, 0.1), B: (-1.9, -0.3), O: (-0.2, -0.2), RD: (0.2, -0.6), BD: (-2.2, -0.4)}
 
 
-def ob(bearing, dist=math.nan, near=True, tall=False, **scores):
-    """一根桿子的觀測；scores 用 red=0.9 這種寫法。"""
-    scores = {f'{k}_flare': v for k, v in (scores or {'red': 0.9}).items()}
-    return Observation(bearing=bearing, bearing_sigma=2.0, dist=dist, dist_sigma=0.2 * dist, scores=scores, near=near,
-                       tall=tall)
+def ob(bearing, dist=math.nan, label=R, score=0.9, tall=False, colour=None, within=math.inf, **scores):
+    """一個觀測；scores 用 red_flare=0.9 這種寫法，不給就是 label。"""
+    scores = scores or {label: score}
+    kind = KIND_OF[max(scores, key=scores.get)]
+    return Observation(kind=kind, bearing=bearing, dist=dist, below=0.8, scores=scores, within=within,
+                       tall=tall if kind == 'flare' else None, colour=colour)
 
 
-def at(x, y, pose=(0.0, 0.0), near=True, tall=False, rng=None, **scores):
-    """站在 pose 看 (x, y) 的桿子。給 rng 的話加上量測誤差。"""
+def at(x, y, label=R, pose=(0.0, 0.0), rng=None, **more):
+    """站在 pose 看 (x, y) 的東西。給 rng 的話加上量測誤差。"""
     dx, dy = x - pose[0], y - pose[1]
     bearing, dist = math.degrees(math.atan2(dy, dx)), math.hypot(dx, dy)
     if rng:
         bearing, dist = bearing + rng.gauss(0, 1.0), dist * (1 + rng.gauss(0, 0.05))
-    return ob(bearing, dist, near, tall, **scores)
+    return ob(bearing, dist, label, **more)
 
 
-def feed(tracker, frames, t0=0.0, dt=0.1, pose=(0.0, 0.0), view=None):
+def feed(tracker, frames, t0=0.0, dt=0.1, pose=(0.0, 0.0)):
     """連續餵好幾幀，回傳最後的時間。"""
     t = t0
     for obs in frames:
         t += dt
-        tracker.update(t, pose, obs, view)
+        tracker.update(t, pose, obs)
     return t
 
 
@@ -79,56 +85,63 @@ def test_assign_empty():
 # ---------- 位置 ----------
 
 def test_noisy_pole_converges_and_stays_one():
-    rng = random.Random(2)
-    tr = Tracker()
-    feed(tr, [[ob(30 + rng.gauss(0, 1.5), 3.0 + rng.gauss(0, 0.4), red=0.8)] for _ in range(100)])
-    k = only(tr)
-    assert k.confirmed and k.hits == 100
-    assert math.hypot(k.x - 3 * math.cos(math.radians(30)), k.y - 3 * math.sin(math.radians(30))) < 0.4
+    """每一幀各自亂抖 1.5°，10 秒：還是一根。偶爾會拆成兩根（約 5%），調 gate 時看這個數字有沒有變多。"""
+    down, split = math.degrees(math.atan2(0.8, 3.0)), 0         # 底在水平線下幾度：距離是用它算的
+    for seed in range(200):
+        rng, tr = random.Random(seed), Tracker()
+        feed(tr, [[ob(30 + rng.gauss(0, 1.5), 0.8 / math.tan(math.radians(down + rng.gauss(0, 1.5))))]
+                  for _ in range(100)])
+        known = [k for k in tr.tracks() if k.confirmed]
+        if len(known) > 1:
+            split += 1
+            continue
+        k, = known
+        assert k.hits >= 9          # 10 秒，一秒算一次
+        assert math.hypot(k.x - 3 * math.cos(math.radians(30)), k.y - 3 * math.sin(math.radians(30))) < 0.4
+    assert split <= 20
 
 
-def test_gap_while_moving_and_turning():
+def test_gap_while_moving():
     """漏掉 2 秒，期間船往前又往旁邊走：回來時還是同一根，中間預測的方位也對。"""
     tr = Tracker()
-    t = feed(tr, [[at(4, 1, yellow=0.9)] for _ in range(20)])
+    t = feed(tr, [[at(4, 1, Y)] for _ in range(20)])
     first = only(tr).id
     for i in range(20):
         t += 0.1
         pose = (0.05 * i, 0.03 * i)
         tr.update(t, pose, [])
-    bearing, dist = only(tr).bearing, only(tr).dist
-    assert bearing == pytest.approx(math.degrees(math.atan2(1 - pose[1], 4 - pose[0])), abs=3)
-    assert dist == pytest.approx(math.hypot(4 - pose[0], 1 - pose[1]), abs=0.4)
-    tr.update(t + 0.1, pose, [at(4, 1, pose, yellow=0.9)])
+    k = only(tr)
+    assert k.bearing == pytest.approx(math.degrees(math.atan2(1 - pose[1], 4 - pose[0])), abs=3)
+    assert k.dist == pytest.approx(math.hypot(4 - pose[0], 1 - pose[1]), abs=0.4)
+    tr.update(t + 0.1, pose, [at(4, 1, Y, pose)])
     assert only(tr).id == first
 
 
 def test_bearing_only_finds_position_by_moving():
     """估不出距離時，從兩個不同的地方看就交會出位置。"""
-    tr = Tracker()
-    t = 0.0
+    tr, t = Tracker(), 0.0
     for i in range(80):
         t += 0.1
         pose = (0.0, 0.04 * i)
-        dx, dy = 3.0 - pose[0], 0.0 - pose[1]
-        tr.update(t, pose, [ob(math.degrees(math.atan2(dy, dx)), blue=0.9)])
+        tr.update(t, pose, [ob(math.degrees(math.atan2(-pose[1], 3.0)))])
     k = only(tr)
     assert math.hypot(k.x - 3.0, k.y) < 0.6 and not k.ranged
 
 
 def test_bearing_only_does_not_slide_when_still():
-    """船停著、估不出距離：不管看多久，方位的雜訊都不能被當成「桿子比較近」。"""
+    """船停著、估不出距離：不管看多久，方位的雜訊都不能被當成「比較近」。"""
     for seed in range(5):
         rng, tr = random.Random(seed), Tracker()
-        feed(tr, [[ob(20 + rng.gauss(0, 1.5), blue=0.9)] for _ in range(300)])
+        feed(tr, [[ob(20 + rng.gauss(0, 1.5))] for _ in range(300)])
         assert only(tr).dist > 2.5 and only(tr).sigma > 1.0
 
 
-def test_seeing_one_pole_fixes_the_others():
-    """推算的位置多算了 25%：回頭看到第一根時，還沒看到的第二根也跟著修正。"""
+@pytest.mark.parametrize('first,other', [(R, Y), (G, R), (BD, G)])
+def test_seeing_one_landmark_fixes_the_others(first, other):
+    """推算的位置多算了 25%：回頭看到第一個時，還沒看到的第二個也跟著修正。桿子、門、桶子都一樣。"""
     tr = Tracker()
-    t = feed(tr, [[at(4, -1.5, red=0.9), at(4, 1.5, yellow=0.9)] for _ in range(20)])
-    a, b = (k.id for k in tr.tracks())
+    t = feed(tr, [[at(4, -1.5, first), at(4, 1.5, other)] for _ in range(20)])
+    ids = [k.id for k in tr.tracks()]
     for i in range(1, 61):                              # 真的走了 6 m（往左），推算成 7.5 m；這段什麼都沒看到
         t += 0.2
         tr.update(t, (0.0, -0.125 * i), [])
@@ -136,109 +149,114 @@ def test_seeing_one_pole_fixes_the_others():
     wrong = abs(tr.tracks()[1].dist - math.hypot(4, 7.5))
     for i in range(20):
         t += 0.1
-        tr.update(t, thought, [at(4, -1.5, real, red=0.9)])
-    assert [k.id for k in tr.tracks()] == [a, b]
+        tr.update(t, thought, [at(4, -1.5, first, real)])
+    assert [k.id for k in tr.tracks()] == ids
     assert wrong > 1.0 and abs(tr.tracks()[1].dist - math.hypot(4, 7.5)) < 0.5
     assert tr.x[1] == pytest.approx(1.5, abs=0.4)       # 船的位置修正回來了
     assert tr.x[SCALE] == pytest.approx(-0.2, abs=0.08)         # 也知道推算的速度多算了：實際是 0.8 倍
-    tr.update(t + 1, (0.0, -12.5), [])                  # 再走一段（實際 4 m、推算 5 m）：不用看到桿子就會扣掉
+    tr.update(t + 1, (0.0, -12.5), [])                  # 再走一段（實際 4 m、推算 5 m）：不用看到東西就會扣掉
     assert tr.pose[1] + tr.x[1] == pytest.approx(-10.0, abs=0.5)
 
 
-def test_labels_do_not_shift_to_the_next_pole():
-    """兩根隔 2 m。走了 5 m 沒看到桿子，回來只看到其中的黃色，旁邊多了一根沒看過的橘色：
-    整排錯開一根（紅 → 黃、黃 → 橘）也全部配得到，但不能這樣配。"""
-    for seed in range(40):
+def test_row_of_drums_does_not_shift():
+    """一排桶子隔 2 m，三個紅的長得一樣。走了 5 m 位置差了 0.6 m，回來先看到之前沒看過的藍桶：
+    它離記住的紅桶不遠，但模型不會把桶子的紅藍認錯，所以是新的一個，整排不能錯開。"""
+    for seed in range(20):
         rng, tr = random.Random(seed), Tracker()
-        t = feed(tr, [[at(3, -1, rng=rng, red=0.9), at(3, 1, rng=rng, yellow=0.9)] for _ in range(40)])
-        red, yellow = (k.id for k in tr.tracks())
-        for i in range(51):                             # 往前 2.5 m 再退回來
+        t = feed(tr, [[at(0, 4, RD, rng=rng), at(0, 2, RD, rng=rng)] for _ in range(30)])
+        for i in range(50):
             t += 0.2
-            tr.update(t, (2.5 - abs(2.5 - 0.1 * i), 0.0), [])
-        for _ in range(20):
-            t += 0.1
-            tr.update(t, (0.0, 0.0), [at(3, 1, rng=rng, yellow=0.9), at(3, 3, rng=rng, orange=0.9)])
-        got = {k.id: k for k in tr.tracks()}
-        assert got[yellow].y == pytest.approx(1, abs=0.6) and got[red].y == pytest.approx(-1, abs=0.8), seed
-        assert (got[red].label, got[yellow].label) == (R, Y), seed
+            tr.update(t, (-0.1 * i, 0.0), [])
+        real, thought = (-5.0, -0.6), (-5.0, 0.0)
+        t = feed(tr, [[at(0, 0, BD, real, rng)] for _ in range(10)], t, pose=thought)
+        feed(tr, [[at(0, 2 * i, BD if i == 0 else RD, real, rng) for i in range(3)] for _ in range(20)], t, pose=thought)
+        got = {k.id: k for k in tr.tracks() if k.confirmed}
+        assert len(got) == 3 and [k.label for k in got.values()] == [RD, RD, BD], seed
+        assert got[2].y - got[3].y == pytest.approx(2, abs=0.5) and got[1].y - got[2].y == pytest.approx(2, abs=0.5), seed
 
 
-def test_far_blue_box_is_not_the_yellow_pole():
-    """位置不確定，只看到遠處的藍桿，而且離黃桿原本的位置比較近：遠處的黃和藍分得清，所以是藍的那根。"""
+def test_colour_of_a_pole_does_not_decide_which_one_it_is():
+    """模型把紅桿說成藍的、旁邊兩公尺真的有一根藍的：看位置，不看它說什麼顏色。"""
     tr = Tracker()
-    t = feed(tr, [[at(5, 0, near=False, yellow=0.9), at(5, 2, near=False, blue=0.9)] for _ in range(40)])
-    yellow, blue = (k.id for k in tr.tracks())
-    for _ in range(50):
-        t += 0.1
-        tr.update(t, (0.0, 0.0), [], lost=True)
-    feed(tr, [[at(5, 0.7, near=False, blue=0.9)] for _ in range(20)], t0=t)
-    hits = {k.id: k.hits for k in tr.tracks()}
-    assert hits == {yellow: 40, blue: 60}
+    t = feed(tr, [[at(3, -1, R), at(3, 1, B)] for _ in range(20)])
+    feed(tr, [[at(3, -1, B)] for _ in range(20)], t)
+    assert [k.hits for k in tr.tracks()] == [4, 2]
 
 
-def behind(tr):
-    """撞上去：推算多走了一點，以為桿子在船身後面 0.3 m。→ 時間、船位"""
-    t = feed(tr, [[at(2, 0, red=0.9)] for _ in range(20)])
-    for i in range(24):
-        t += 0.1
-        tr.update(t, (0.1 * i, 0.0), [])
-    assert abs(only(tr).bearing) > 90
-    return t, (2.3, 0.0)
-
-
-def test_pole_beside_the_boat_stays_one():
-    """位置的誤差讓桿子跑到船身後面幾十公分，之後在前面看到它：還是同一根，不會先多出一根。"""
+def test_what_is_behind_is_not_what_is_seen():
+    """底被畫面切到、量不出距離，只知道在前面 2 m 內：方位跟船後面那個剛好在一條線上，也不能配給它。"""
     tr = Tracker()
-    t, pose = behind(tr)
-    feed(tr, [[ob(0, 0.5, red=0.9)] for _ in range(30)], t0=t, pose=pose)
-    assert only(tr).hits == 50 and tr.next_id == only(tr).id + 1
-    assert only(tr).dist == pytest.approx(0.5, abs=0.2)
+    t = feed(tr, [[at(0, 2, RD)] for _ in range(20)])
+    feed(tr, [[ob(-90, label=RD, within=2.0)] for _ in range(20)], t)
+    a, b = tr.tracks()
+    assert (a.hits, b.hits) == (2, 2) and a.y > 0 > b.y
 
 
-def test_pole_in_view_is_in_front():
-    """同上，但估不出距離：看得到就表示在前面。"""
-    tr = Tracker()
-    t, pose = behind(tr)
-    feed(tr, [[ob(0, red=0.9)] for _ in range(30)], t0=t, pose=pose)
-    assert abs(only(tr).bearing) < 10 and only(tr).dist > 0.2
+def test_cut_off_box_only_limits_the_distance():
+    """底被切到只說明比 within 近：記得的位置本來就在範圍內就不要動它，太遠才拉近。"""
+    for remembered, expect in ((1.2, 1.2), (3.0, 2.0)):
+        tr = Tracker()
+        t = feed(tr, [[ob(0, remembered)] for _ in range(10)])
+        feed(tr, [[ob(0, within=2.0)] for _ in range(50)], t)
+        assert only(tr).dist == pytest.approx(expect, abs=0.25)
 
 
-def test_current_is_learned():
-    """水流每秒推 2 公分，推力算不出來：看著一根桿子一分鐘就知道，之後 40 秒什麼都沒看到也不會差太多。"""
-    tr = Tracker()
-    t = 0.0
-    for _ in range(600):
-        t += 0.1
-        tr.update(t, (0.0, 0.0), [at(3, 0, (0.0, 0.02 * t), red=0.9)])
-    for _ in range(400):
-        t += 0.1
-        tr.update(t, (0.0, 0.0), [])
-    assert only(tr).y - tr.x[1] == pytest.approx(-0.02 * t, abs=0.3)     # 不估水流的話會差 0.8 m
+@pytest.mark.parametrize('dist', [6.0, 10.0])
+def test_rocking_does_not_pull_things_closer(dist):
+    """船身前後晃：量到的距離忽遠忽近。誤差照「記住的距離」算，太近、太遠的份量才一樣，不會越看越近。"""
+    tr, down = Tracker(), math.degrees(math.atan2(0.8, dist))
+    feed(tr, [[ob(0, 0.8 / math.tan(math.radians(down + 2.0 * math.sin(2 * math.pi * i / 30))))] for i in range(300)])
+    assert only(tr).dist == pytest.approx(dist, rel=0.08)
 
 
-def test_position_error_has_limits():
-    """不知道船怎麼動太久，位置就沒有用了，刪掉。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(30)])
-    for _ in range(200):
-        t += 1.0
-        tr.update(t, (0.0, 0.0), [], lost=True)
-    assert tr.tracks() == []
+def test_far_thing_is_not_a_near_one():
+    """記住 3 m 外有一個紅桶，之後看到 20 m 外、或正後方的另一個紅桶：很遠的距離再怎麼不準，也不會是 3 m。"""
+    for bearing in (0, 180):
+        tr = Tracker()
+        t = feed(tr, [[ob(0, 3.0, RD)] for _ in range(30)])
+        feed(tr, [[ob(bearing, 20.0, RD)] for _ in range(30)], t)
+        near, far = tr.tracks()
+        assert near.dist == pytest.approx(3.0, abs=0.2) and near.last_t == pytest.approx(t) and far.dist > 15
+
+
+def test_turning_says_nothing_about_the_speed():
+    """原地轉的時候相機在動、船沒有走：不能拿來判斷推算的速度準不準。"""
+    tr, things = Tracker(), [(4, 0, R), (0, 5, Y), (-4, 1, B), (0, -5, G)]
+    for i in range(600):
+        a = math.radians(3.0 * i)
+        cam = (0.225 * math.cos(a), 0.225 * math.sin(a))
+        tr.update(0.1 * i, (0.0, 0.0), [q for q in (at(x, y, n, cam) for x, y, n in things)
+                                        if abs(wrap(q.bearing - 3.0 * i)) < 28], cam=cam)
+    assert math.sqrt(tr.p[SCALE][SCALE]) == pytest.approx(CFG.scale) and abs(tr.x[SCALE]) < 1e-6
+    assert sorted((round(k.x), round(k.y)) for k in tr.tracks()) == sorted((x, y) for x, y, _ in things)
+
+
+def test_dropping_one_keeps_the_errors_of_the_others():
+    """中間的假框刪掉之後，後面的不能拿到它的誤差：跟從來沒有看到它一樣。"""
+    got = []
+    for ghosts in ([], [at(12, 5, B)]):
+        tr = Tracker()
+        t = feed(tr, [[at(3, 0, R), *ghosts, at(3, 3, Y)] for _ in range(3)])
+        feed(tr, [[at(3, 0, R), at(3, 3, Y)] for _ in range(60)], t)
+        assert len(tr.tracks()) == 2
+        got.append([k.sigma for k in tr.tracks()])
+    assert got[0] == pytest.approx(got[1], rel=0.02)
+
 
 def test_covariance_stays_valid():
-    """亂走、亂看很久：共變異數還是對稱、對角線是正的，也沒有越來越多桿子。"""
+    """亂走、亂看很久：共變異數還是對稱、對角線是正的，也沒有越來越多東西。"""
     rng = random.Random(5)
-    tr, poles = Tracker(), [(4, -2), (5, 1), (3, 4)]
+    tr, things = Tracker(), [(4, -2, R), (5, 1, Y), (3, 4, RD), (6, 0, G)]
     x = y = t = 0.0
-    for _ in range(3000):
+    for step in range(1500):
         t += 0.1
         x, y = max(-1, min(1.5, x + rng.gauss(0, 0.05))), max(-1, min(1, y + rng.gauss(0, 0.05)))
-        tr.update(t, (x, y), [at(px, py, (x, y), red=0.7) for px, py in poles if rng.random() < 0.6], (0.0, 35.0))
+        tr.update(t, (x, y), [at(px, py, n, (x, y)) for px, py, n in things if rng.random() < 0.6])
         n = range(len(tr.x))
-        assert all(tr.p[i][i] > 0 for i in n if i > 1 or t > 1)
+        assert all(tr.p[i][i] > 0 for i in n if i > 1 or step)
         assert all(abs(tr.p[i][j] - tr.p[j][i]) < 1e-6 for i in n for j in n)
         assert all(tr.p[i][j] ** 2 <= tr.p[i][i] * tr.p[j][j] * 1.000001 + 1e-9 for i in n for j in n)
-    assert len(tr.tracks()) == 3
+    assert len(tr.tracks()) == 4
 
 
 def test_uncertainty_grows_when_unseen():
@@ -249,659 +267,319 @@ def test_uncertainty_grows_when_unseen():
     assert only(tr).sigma > before + 0.2
 
 
-def test_two_poles_keep_their_ids():
-    tr = Tracker()
-    frames = [[at(4, -1.2, red=0.9), at(4, 1.2, yellow=0.9)][::1 if i % 2 else -1] for i in range(30)]
-    feed(tr, frames)
-    a, b = tr.tracks()
-    assert (a.y < 0) != (b.y < 0) and a.hits == b.hits == 30
-
-
 def test_time_going_back_is_ignored():
     tr = Tracker()
-    feed(tr, [[at(3, 0)] for _ in range(5)])
-    tr.update(0.05, (0, 0), [at(3, 0)])
-    assert only(tr).hits == 5
+    t = feed(tr, [[at(3, 0)] for _ in range(10)])
+    tr.update(t - 0.5, (0.0, 0.0), [at(3, 0)])
+    assert only(tr).last_t == pytest.approx(t)
 
 
-# ---------- 承認與刪除 ----------
-
-def test_flash_is_never_confirmed():
-    tr = Tracker()
-    t = feed(tr, [[], [at(3, 0)], [at(3, 0)]])
-    assert not only(tr).confirmed
-    feed(tr, [[]] * 12, t0=t)
-    assert tr.tracks() == []
-
-
-def test_needs_enough_frames_even_when_slow():
-    """2 fps：時間夠了，但只看到 4 次還不承認，也不說是什麼顏色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(4)], dt=0.5)
-    assert not only(tr).confirmed and only(tr).label == ''
-    feed(tr, [[at(3, 0, red=0.9)]], t0=t, dt=0.5)
-    assert only(tr).confirmed and only(tr).label == R
-
-
-def test_low_score_does_not_start_a_track_but_keeps_one():
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.45)] for _ in range(10)])
-    assert tr.tracks() == []
-    t = feed(tr, [[at(3, 0, red=0.6)] for _ in range(8)], t0=t)
-    feed(tr, [[at(3, 0, red=0.45)] for _ in range(8)], t0=t)
-    assert only(tr).hits == 16
-
-
-def test_ghost_in_view_is_removed_but_not_out_of_view():
-    for look, gone in ((0.0, True), (90.0, False)):
-        tr = Tracker()
-        t = feed(tr, [[at(3, 0)] for _ in range(20)], view=(0.0, 35.0))
-        assert only(tr).confirmed
-        feed(tr, [[]] * 60, t0=t, view=(look, 35.0))
-        assert (tr.tracks() == []) is gone
-
-
-def test_pole_seen_now_and_then_is_kept():
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0)] for _ in range(20)], view=(0.0, 35.0))
-    for _ in range(4):                                  # 每次漏 4 秒，但中間都有看到
-        t = feed(tr, [[]] * 40 + [[at(3, 0)]], t0=t, view=(0.0, 35.0))
-    assert only(tr).miss == 0.0 and only(tr).id == 1
-
-
-def test_far_ghost_goes_away_too_but_slower():
-    tr = Tracker()
-    t = feed(tr, [[at(5, 0)] for _ in range(20)], view=(0.0, 35.0))
-    t = feed(tr, [[]] * 100, t0=t, view=(0.0, 35.0))
-    assert 1.0 < only(tr).miss < 3.0
-    feed(tr, [[]] * 200, t0=t, view=(0.0, 35.0))
-    assert tr.tracks() == []
-
-
-def test_split_track_is_merged():
-    """推算的位置突然跳了（碰撞）：會先多一根，之後合起來，留舊的 id 和顏色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(30)])
-    old = only(tr)
-    feed(tr, [[at(3, 1.3, yellow=0.9)] for _ in range(60)], t0=t, view=(0.0, 35.0))
-    k = only(tr)
-    assert k.id == old.id and k.label == Y and k.y == pytest.approx(1.3, abs=0.3)
-    assert k.was == [old.id + 1]
-
-
-def test_jump_with_two_poles_does_not_swap_them():
-    """兩根隔 2 m，推算的位置橫向跳了 0.9 m：新的紅離舊的紅 0.9 m、離舊的黃 1.1 m，要跟近的那根合。"""
-    for order in (1, -1):
-        tr = Tracker()
-        t = feed(tr, [[at(3, -1, red=0.9), at(3, 1, yellow=0.9)] for _ in range(40)], view=(0.0, 45.0))
-        for _ in range(60):
-            t = feed(tr, [[at(3, -1.9, red=0.9), at(3, 0.1, yellow=0.9)][::order]], t0=t, view=(0.0, 45.0))
-            for k in tr.tracks():
-                assert k.last_t < t or k.label in ('', R if k.y < -1 else Y)
-        assert len(tr.tracks()) == 2 and all(k.label for k in tr.tracks())
-
-
-def test_one_vague_box_does_not_move_a_known_pole():
-    """位置很準的桿子漏了 0.7 秒，接著旁邊閃出一個估不出距離的框：不能把好的位置換掉。"""
-    for bearing in range(8, 18):
-        tr = Tracker()
-        t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(40)], view=(0.0, 45.0))
-        t = feed(tr, [[]] * 7, t0=t, view=(0.0, 45.0))
-        feed(tr, [[ob(bearing, red=0.9)]], t0=t, view=(0.0, 45.0))
-        k = tr.tracks()[0]
-        assert k.dist == pytest.approx(3.0, abs=0.3) and k.sigma < 0.5
-
-
-def test_merge_keeps_the_confirmed_id():
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)]] + [[at(3, 5.0, red=0.9)] for _ in range(8)])
-    first, second = tr.tracks()
-    assert second.confirmed and not first.confirmed
-    tr.x[tr._at(1)[1]] = tr.x[tr._at(0)[1]] = 0.0       # 其實是同一根
-    tr.update(t + 0.05, (0.0, 0.0), [])
-    assert only(tr).id == second.id and only(tr).was == [first.id]
-
-
-def test_merging_keeps_the_owner_of_a_name():
-    tr = Tracker()
-    feed(tr, [[at(3, -2, red=0.9), at(3, 2, red=0.9)] for _ in range(5)])
-    a, b = (k.id for k in tr.live)
-    tr.owner = {R: b, Y: 99}
-    tr._absorb(0, 1, False)
-    assert tr.owner == {R: a, Y: 99} and tr.live[0].was == [b]
-
-
-def test_poles_seen_together_are_never_merged():
-    tr = Tracker()
-    feed(tr, [[at(3, -0.3, red=0.9), at(3, 0.3, yellow=0.9)] for _ in range(30)])
-    assert len(tr.tracks()) == 2
-
-
-def test_one_frame_with_two_boxes_does_not_block_merging():
-    """同一根偶爾多出一個框，之後框都跟著新的那根：只一起出現過一次，不算兩根。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(30)])
-    t = feed(tr, [[at(3, 0, yellow=0.9), at(3, 1.3, yellow=0.9)]], t0=t)
-    feed(tr, [[at(3, 1.3, yellow=0.9)] for _ in range(30)], t0=t, view=(0.0, 45.0))
-    assert only(tr).label == Y
-
-
-# ---------- 顏色 ----------
-
-def test_far_red_that_turns_blue_is_one_blue_pole():
-    """三亞影片的情形：藍桿在遠處一直被認成紅色，近了才變藍色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(5, 0, near=False, red=0.8)] for _ in range(60)])
-    k = only(tr)
-    assert k.confirmed and k.label == '' and k.hint == R
-    for i in range(40):                                 # 往前走 2 m
-        pose = (min(2.0, 0.1 * i), 0.0)
-        tr.update(t + 0.1 * (i + 1), pose, [at(5, 0, pose, near=i > 20, **({'blue': 0.8} if i > 20 else {'red': 0.8}))])
-    assert (only(tr).id, only(tr).label, only(tr).how) == (k.id, B, 'seen')
-
-
-def test_far_yellow_counts():
-    tr = Tracker()
-    feed(tr, [[at(5, 0, near=False, yellow=0.8)] for _ in range(40)])
-    assert only(tr).label == Y
-
-
-def test_mixed_near_colours_stay_unknown():
-    tr = Tracker()
-    feed(tr, [[at(3, 0, **({'red': 0.8} if i % 2 else {'blue': 0.8}))] for i in range(60)])
-    assert only(tr).label == ''
-
-
-def test_wrong_decision_can_be_changed():
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.8)] for _ in range(600)])         # 看很久也不能變成再也改不了
-    assert only(tr).label == R
-    feed(tr, [[at(3, 0, blue=0.8)] for _ in range(150)], t0=t)
-    assert only(tr).label == B
-
-
-def test_far_blue_takes_the_yellow_name_away():
-    """配錯了、其實是遠處的藍桿：叫了一陣子黃色之後要能收回來，但遠處不能說它是藍色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(5, 0, near=False, yellow=0.8)] for _ in range(40)])
-    assert only(tr).label == Y
-    feed(tr, [[at(5, 0, near=False, blue=0.8)] for _ in range(60)], t0=t)
-    assert only(tr).label == ''
-    assert only(tr).evidence.get(Y, 0.0) < 0.1          # 證據也扣掉，不是只有先不說
-
-
-def test_measured_tall_pole_stays_orange_up_close():
-    """橘桿常被認成黃色。遠處量過高度就知道是橘色；走近後框被畫面切到、量不出高度，也不能變回黃色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(4, 0, tall=True, orange=0.9)] for _ in range(50)])
-    feed(tr, [[ob(0, 1.2, tall=None, yellow=0.9)] for _ in range(100)], t0=t, pose=(2.8, 0.0))
-    k = only(tr)
-    assert (k.label, k.maybe_orange, k.tall, k.raw) == (O, True, True, Y)
-
-
-def test_orange_next_to_a_known_red_is_not_merged_into_it():
-    """紅桿不在原本的位置，旁邊出現橘桿：不能併進去、繼續叫紅色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(40)], view=(0.0, 45.0))
-    t = feed(tr, [[]] * 10, t0=t, view=(0.0, 45.0))
-    for _ in range(40):
-        t = feed(tr, [[at(3, 1.2, tall=True, orange=0.9)]], t0=t, view=(0.0, 45.0))
-        assert not any(k.label == R and k.last_t == t for k in tr.tracks())
-    assert all(not k.was for k in tr.tracks()) and any(k.label == O for k in tr.tracks())
-
-
-def test_name_is_dropped_as_soon_as_it_looks_tall():
-    tr = Tracker()
-    t = feed(tr, [[ob(0, 3.0, tall=None, yellow=0.9)] for _ in range(40)])
-    assert only(tr).label == Y and only(tr).tall is None
-    feed(tr, [[ob(0, 3.0, tall=True, orange=0.9)]], t0=t)
-    assert only(tr).label == '' and only(tr).maybe_orange
-
-
-def three(third, n=30):
-    return [[at(3, -2, red=0.9), at(3, 0, yellow=0.9), third] for _ in range(n)]
-
-
-def by_place(tr):
-    return {round(k.y): (k.label, k.how) for k in tr.tracks()}
-
-
-def test_third_colour_by_elimination():
-    tr = Tracker()
-    feed(tr, three(at(4, 2, near=False, red=0.7)))
-    assert by_place(tr) == {-2: (R, 'seen'), 0: (Y, 'seen'), 2: (B, 'elimination')}
-
-
-def test_elimination_needs_a_height_or_the_orange_pole():
-    """遠處的橘桿也會被認成紅色：第三根沒量過高度的話，要另外看到橘桿才能用排除法。"""
-    tr = Tracker()
-    feed(tr, three(at(4, 2, near=False, tall=None, red=0.7)))
-    assert by_place(tr)[2] == ('', '')
-    tr = Tracker()
-    feed(tr, [f + [at(6, 5, near=False, orange=0.9)] for f in three(at(4, 2, near=False, tall=None, red=0.7))])
-    assert by_place(tr)[2] == (B, 'elimination')
-
-
-def test_yellow_is_never_guessed():
-    """黃色在遠處也認得：第三根一次都沒被說是黃色，就不是黃桿。"""
-    tr = Tracker()
-    feed(tr, [[at(3, -2, red=0.9), at(3, 0, blue=0.9), at(4, 2, near=False, blue=0.7)] for _ in range(30)])
-    assert by_place(tr)[2] == ('', '')
-
-
-def test_yellow_is_not_guessed_from_a_few_wrong_boxes():
-    """第三根一直被說是藍色，中間錯了幾次說是黃色：還是不能用排除法說它是黃桿。"""
-    tr = Tracker()
-    for i in range(300):
-        feed(tr, [[at(3, -2, red=0.9), at(3, 0, blue=0.9),
-                   at(4, 2, near=False, **{'yellow' if i % 20 == 0 else 'blue': 0.7})]], t0=0.1 * i)
-        assert by_place(tr)[2] == ('', '')
-
-
-def test_no_elimination_for_a_possible_duplicate():
-    """一段時間不知道船怎麼動，之後看到的第三根離紅的 2.5 m，沒跟紅的一起出現過：可能就是紅的那根。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, -2, red=0.9), at(3, 0, yellow=0.9)] for _ in range(30)])
-    for _ in range(50):
-        t += 0.1
-        tr.update(t, (0.0, 0.0), [], lost=True)
-    feed(tr, [[at(3, -4.6, near=False, blue=0.7)] for _ in range(20)], t0=t)
-    assert [k.label for k in tr.tracks()] == [R, Y, '']
-
-
-def test_no_elimination_against_near_evidence_or_orange():
-    tr = Tracker()
-    feed(tr, three(at(3, 2, red=0.5, blue=0.45)))       # 近處看不出來，而且比較像紅色
-    assert by_place(tr)[2] == ('', '')
-    tr = Tracker()
-    feed(tr, three(at(4, 2, near=False, orange=0.7)))
-    assert by_place(tr)[2][0] != B
-
-
-def test_same_colour_twice():
-    """兩根都說是紅色：證據差不多時都不知道，差很多時算多的那根。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, red=0.9)] for _ in range(14)])
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', 'conflict')] * 2
-    feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, near=False, red=0.9)] for _ in range(60)], t0=t)
-    assert sorted(k.label for k in tr.tracks()) == ['', R]
-
-
-def test_same_colour_twice_prefers_the_one_seen_close():
-    """遠處的門柱常被認成黃色：在近處看清楚過的那根留著名字，遠的那根不給。"""
-    tr = Tracker()
-    t = feed(tr, [[ob(0, 2.0, yellow=0.9)] for _ in range(40)])
-    feed(tr, [[ob(0, 2.0, yellow=0.9), ob(60, 9.0, near=False, yellow=0.5)] for _ in range(400)], t)
-    near, far = tr.tracks()
-    assert near.label == Y and far.label == '' and far.hint == Y and far.confirmed
-
-
-def test_name_is_withheld_while_it_looks_different():
-    """知道是紅色之後，近處卻一直看成藍色：先不說，看回紅色再說。遠處的藍不算（分不清）。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(60)])
-    t = feed(tr, [[at(3, 0, near=False, blue=0.9)] for _ in range(20)], t0=t)
-    assert only(tr).label == R
-    t = feed(tr, [[at(3, 0, blue=0.9)] for _ in range(3)], t0=t)
-    assert only(tr).label == '' and only(tr).hint == R
-    feed(tr, [[at(3, 0, red=0.9)] for _ in range(3)], t0=t)
-    assert only(tr).label == R
-
-
-def test_newcomer_does_not_take_the_name_away():
-    """已經知道黃桿是哪一根，旁邊又冒出一根也說是黃色：原本的留著名字，新的標 conflict。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(40)])
-    feed(tr, [[at(3, 0, yellow=0.9), at(3, 1.8, yellow=0.6)] for _ in range(60)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [(Y, 'seen'), ('', 'conflict')]
-
-
-def test_name_is_not_given_away_while_in_doubt():
-    """近處看清楚的黃桿，離開畫面前被看錯兩、三次：先不說它是黃色，但也不能把名字讓給遠處像黃色的門柱。"""
-    tr = Tracker()
-    t = feed(tr, [[at(2.5, 0, yellow=0.9)] for _ in range(40)])
-    t = feed(tr, [[at(2.5, 0, red=0.9)] for _ in range(3)], t0=t)
-    feed(tr, [[ob(60, 5.0, near=False, yellow=0.8)] for _ in range(100)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', ''), ('', 'conflict')]
-
-
-def test_name_is_not_given_away_while_it_might_be_orange():
-    """跟上面一樣，但是看錯的那一下說是橘色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(2.5, 0, yellow=0.9)] for _ in range(17)])
-    t = feed(tr, [[at(2.5, 0, orange=0.9)]], t0=t + 1.0)
-    feed(tr, [[ob(60, 5.0, near=False, yellow=0.8)] for _ in range(100)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', ''), ('', 'conflict')]
-    assert tr.tracks()[0].maybe_orange and tr.live[0].doubt >= tr.cfg.doubt
-
-
-def test_name_comes_back_after_the_doubt():
-    """紅桿旁邊有一根一直被認成紅色的藍桿：紅桿看錯兩幀之後看回紅色，名字還是它的。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, -1.5, red=0.9)] for _ in range(20)])
-    t = feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, red=0.9)] for _ in range(60)], t0=t)
-    t = feed(tr, [[at(3, -1.5, blue=0.9), at(3, 1.5, red=0.9)] for _ in range(3)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', ''), ('', 'conflict')]
-    feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, red=0.9)] for _ in range(60)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [(R, 'seen'), ('', 'conflict')]
-
-
-def test_merging_takes_over_what_was_seen_last():
-    """船被推了一下，同一根變成兩根再合起來，這段時間都看成藍色：raw 要是藍色，也不能還說它是紅色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(50)], view=(0.0, 45.0))
-    t = feed(tr, [[]] * 10, t0=t, view=(0.0, 45.0))
-    merged = False
-    for _ in range(40):
-        t = feed(tr, [[at(3, 1.3, blue=0.9)]], t0=t, view=(0.0, 45.0))
-        for k in tr.tracks():
-            merged = merged or bool(k.was)
-            assert k.last_t != t or k.raw == B and k.label != R
-    assert merged and len(tr.live) == 1
-
-
-def test_merging_looks_at_what_was_seen_last():
-    """兩根黃桿併起來，後面那根最近看到的是別的顏色：近處的紅色就先不說它是黃色，遠處的分不清、不算；比較舊的也不算。"""
-    for last, swap, label, raw in ((dict(red=0.9), False, '', R), (dict(red=0.9, near=False), False, Y, R),
-                                   (dict(red=0.9), True, Y, Y)):
-        tr = Tracker()
-        t = feed(tr, [[at(3, -3, yellow=0.9), at(3, 3, yellow=0.9)] for _ in range(50)])
-        t = feed(tr, [[at(3, 3, **last)] for _ in range(5)], t0=t)
-        if swap:
-            feed(tr, [[at(3, -3, yellow=0.9)] for _ in range(5)], t0=t)
-        a, b = tr.live
-        assert (a.decided, a.doubt, b.decided) == (Y, 0.0, Y)
-        tr._absorb(0, 1, False)
-        tr._name()
-        assert (only(tr).label, only(tr).raw) == (label, raw)
-
-
-def test_merging_keeps_the_owner_of_a_name():
-    tr = Tracker()
-    feed(tr, [[at(3, -2, red=0.9), at(3, 2, red=0.9)] for _ in range(5)])
-    a, b = (k.id for k in tr.live)
-    tr.owner = {R: b, Y: 99}
-    tr._absorb(0, 1, False)
-    assert tr.owner == {R: a, Y: 99} and tr.live[0].was == [b]
-
-
-def test_poles_seen_together_are_never_merged():
-    tr = Tracker()
-    feed(tr, [[at(3, -0.3, red=0.9), at(3, 0.3, yellow=0.9)] for _ in range(30)])
-    assert len(tr.tracks()) == 2
-
-
-def test_one_frame_with_two_boxes_does_not_block_merging():
-    """同一根偶爾多出一個框，之後框都跟著新的那根：只一起出現過一次，不算兩根。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(30)])
-    t = feed(tr, [[at(3, 0, yellow=0.9), at(3, 1.3, yellow=0.9)]], t0=t)
-    feed(tr, [[at(3, 1.3, yellow=0.9)] for _ in range(30)], t0=t, view=(0.0, 45.0))
-    assert only(tr).label == Y
-
-
-# ---------- 顏色 ----------
-
-def test_far_red_that_turns_blue_is_one_blue_pole():
-    """三亞影片的情形：藍桿在遠處一直被認成紅色，近了才變藍色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(5, 0, near=False, red=0.8)] for _ in range(60)])
-    k = only(tr)
-    assert k.confirmed and k.label == '' and k.hint == R
-    for i in range(40):                                 # 往前走 2 m
-        pose = (min(2.0, 0.1 * i), 0.0)
-        tr.update(t + 0.1 * (i + 1), pose, [at(5, 0, pose, near=i > 20, **({'blue': 0.8} if i > 20 else {'red': 0.8}))])
-    assert (only(tr).id, only(tr).label, only(tr).how) == (k.id, B, 'seen')
-
-
-def test_far_yellow_counts():
-    tr = Tracker()
-    feed(tr, [[at(5, 0, near=False, yellow=0.8)] for _ in range(40)])
-    assert only(tr).label == Y
-
-
-def test_mixed_near_colours_stay_unknown():
-    tr = Tracker()
-    feed(tr, [[at(3, 0, **({'red': 0.8} if i % 2 else {'blue': 0.8}))] for i in range(60)])
-    assert only(tr).label == ''
-
-
-def test_wrong_decision_can_be_changed():
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.8)] for _ in range(600)])         # 看很久也不能變成再也改不了
-    assert only(tr).label == R
-    feed(tr, [[at(3, 0, blue=0.8)] for _ in range(150)], t0=t)
-    assert only(tr).label == B
-
-
-def test_far_blue_takes_the_yellow_name_away():
-    """配錯了、其實是遠處的藍桿：叫了一陣子黃色之後要能收回來，但遠處不能說它是藍色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(5, 0, near=False, yellow=0.8)] for _ in range(40)])
-    assert only(tr).label == Y
-    feed(tr, [[at(5, 0, near=False, blue=0.8)] for _ in range(60)], t0=t)
-    assert only(tr).label == ''
-    assert only(tr).evidence.get(Y, 0.0) < 0.1          # 證據也扣掉，不是只有先不說
-
-
-def test_measured_tall_pole_stays_orange_up_close():
-    """橘桿常被認成黃色。遠處量過高度就知道是橘色；走近後框被畫面切到、量不出高度，也不能變回黃色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(4, 0, tall=True, orange=0.9)] for _ in range(50)])
-    feed(tr, [[ob(0, 1.2, tall=None, yellow=0.9)] for _ in range(100)], t0=t, pose=(2.8, 0.0))
-    k = only(tr)
-    assert (k.label, k.maybe_orange, k.tall, k.raw) == (O, True, True, Y)
-
-
-def test_orange_next_to_a_known_red_is_not_merged_into_it():
-    """紅桿不在原本的位置，旁邊出現橘桿：不能併進去、繼續叫紅色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(40)], view=(0.0, 45.0))
-    t = feed(tr, [[]] * 10, t0=t, view=(0.0, 45.0))
-    for _ in range(40):
-        t = feed(tr, [[at(3, 1.2, tall=True, orange=0.9)]], t0=t, view=(0.0, 45.0))
-        assert not any(k.label == R and k.last_t == t for k in tr.tracks())
-    assert all(not k.was for k in tr.tracks()) and any(k.label == O for k in tr.tracks())
-
-
-def test_name_is_dropped_as_soon_as_it_looks_tall():
-    tr = Tracker()
-    t = feed(tr, [[ob(0, 3.0, tall=None, yellow=0.9)] for _ in range(40)])
-    assert only(tr).label == Y and only(tr).tall is None
-    feed(tr, [[ob(0, 3.0, tall=True, orange=0.9)]], t0=t)
-    assert only(tr).label == '' and only(tr).maybe_orange
-
-
-def three(third, n=30):
-    return [[at(3, -2, red=0.9), at(3, 0, yellow=0.9), third] for _ in range(n)]
-
-
-def by_place(tr):
-    return {round(k.y): (k.label, k.how) for k in tr.tracks()}
-
-
-def test_third_colour_by_elimination():
-    tr = Tracker()
-    feed(tr, three(at(4, 2, near=False, red=0.7)))
-    assert by_place(tr) == {-2: (R, 'seen'), 0: (Y, 'seen'), 2: (B, 'elimination')}
-
-
-def test_elimination_needs_a_height_or_the_orange_pole():
-    """遠處的橘桿也會被認成紅色：第三根沒量過高度的話，要另外看到橘桿才能用排除法。"""
-    tr = Tracker()
-    feed(tr, three(at(4, 2, near=False, tall=None, red=0.7)))
-    assert by_place(tr)[2] == ('', '')
-    tr = Tracker()
-    feed(tr, [f + [at(6, 5, near=False, orange=0.9)] for f in three(at(4, 2, near=False, tall=None, red=0.7))])
-    assert by_place(tr)[2] == (B, 'elimination')
-
-
-def test_yellow_is_never_guessed():
-    """黃色在遠處也認得：第三根一次都沒被說是黃色，就不是黃桿。"""
-    tr = Tracker()
-    feed(tr, [[at(3, -2, red=0.9), at(3, 0, blue=0.9), at(4, 2, near=False, blue=0.7)] for _ in range(30)])
-    assert by_place(tr)[2] == ('', '')
-
-
-def test_yellow_is_not_guessed_from_a_few_wrong_boxes():
-    """第三根一直被說是藍色，中間錯了幾次說是黃色：還是不能用排除法說它是黃桿。"""
-    tr = Tracker()
-    for i in range(300):
-        feed(tr, [[at(3, -2, red=0.9), at(3, 0, blue=0.9),
-                   at(4, 2, near=False, **{'yellow' if i % 20 == 0 else 'blue': 0.7})]], t0=0.1 * i)
-        assert by_place(tr)[2] == ('', '')
-
-
-def test_no_elimination_for_a_possible_duplicate():
-    """一段時間不知道船怎麼動，之後看到的第三根離紅的 2.5 m，沒跟紅的一起出現過：可能就是紅的那根。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, -2, red=0.9), at(3, 0, yellow=0.9)] for _ in range(30)])
-    for _ in range(50):
-        t += 0.1
-        tr.update(t, (0.0, 0.0), [], lost=True)
-    feed(tr, [[at(3, -4.6, near=False, blue=0.7)] for _ in range(20)], t0=t)
-    assert [k.label for k in tr.tracks()] == [R, Y, '']
-
-
-def test_no_elimination_against_near_evidence_or_orange():
-    tr = Tracker()
-    feed(tr, three(at(3, 2, red=0.5, blue=0.45)))       # 近處看不出來，而且比較像紅色
-    assert by_place(tr)[2] == ('', '')
-    tr = Tracker()
-    feed(tr, three(at(4, 2, near=False, orange=0.7)))
-    assert by_place(tr)[2][0] != B
-
-
-def test_same_colour_twice():
-    """兩根都說是紅色：證據差不多時都不知道，差很多時算多的那根。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, red=0.9)] for _ in range(14)])
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', 'conflict')] * 2
-    feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, near=False, red=0.9)] for _ in range(60)], t0=t)
-    assert sorted(k.label for k in tr.tracks()) == ['', R]
-
-
-def test_same_colour_twice_prefers_the_one_seen_close():
-    """遠處的門柱常被認成黃色：在近處看清楚過的那根留著名字，遠的那根不給。"""
-    tr = Tracker()
-    t = feed(tr, [[ob(0, 2.0, yellow=0.9)] for _ in range(40)])
-    feed(tr, [[ob(0, 2.0, yellow=0.9), ob(60, 9.0, near=False, yellow=0.5)] for _ in range(400)], t)
-    near, far = tr.tracks()
-    assert near.label == Y and far.label == '' and far.hint == Y and far.confirmed
-
-
-def test_name_is_withheld_while_it_looks_different():
-    """知道是紅色之後，近處卻一直看成藍色：先不說，看回紅色再說。遠處的藍不算（分不清）。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(60)])
-    t = feed(tr, [[at(3, 0, near=False, blue=0.9)] for _ in range(20)], t0=t)
-    assert only(tr).label == R
-    t = feed(tr, [[at(3, 0, blue=0.9)] for _ in range(3)], t0=t)
-    assert only(tr).label == '' and only(tr).hint == R
-    feed(tr, [[at(3, 0, red=0.9)] for _ in range(3)], t0=t)
-    assert only(tr).label == R
-
-
-def test_newcomer_does_not_take_the_name_away():
-    """已經知道黃桿是哪一根，旁邊又冒出一根也說是黃色：原本的留著名字，新的標 conflict。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(40)])
-    feed(tr, [[at(3, 0, yellow=0.9), at(3, 1.8, yellow=0.6)] for _ in range(60)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [(Y, 'seen'), ('', 'conflict')]
-
-
-def test_name_is_not_given_away_while_in_doubt():
-    """近處看清楚的黃桿，離開畫面前被看錯兩、三次：先不說它是黃色，但也不能把名字讓給遠處像黃色的門柱。"""
-    tr = Tracker()
-    t = feed(tr, [[at(2.5, 0, yellow=0.9)] for _ in range(40)])
-    t = feed(tr, [[at(2.5, 0, red=0.9)] for _ in range(3)], t0=t)
-    feed(tr, [[ob(60, 5.0, near=False, yellow=0.8)] for _ in range(100)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', ''), ('', 'conflict')]
-
-
-def test_name_is_not_given_away_while_it_might_be_orange():
-    """跟上面一樣，但是看錯的那一下說是橘色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(2.5, 0, yellow=0.9)] for _ in range(17)])
-    t = feed(tr, [[at(2.5, 0, orange=0.9)]], t0=t + 1.0)
-    feed(tr, [[ob(60, 5.0, near=False, yellow=0.8)] for _ in range(100)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', ''), ('', 'conflict')]
-    assert tr.tracks()[0].maybe_orange and tr.live[0].doubt >= tr.cfg.doubt
-
-
-def test_name_comes_back_after_the_doubt():
-    """紅桿旁邊有一根一直被認成紅色的藍桿：紅桿看錯兩幀之後看回紅色，名字還是它的。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, -1.5, red=0.9)] for _ in range(20)])
-    t = feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, red=0.9)] for _ in range(60)], t0=t)
-    t = feed(tr, [[at(3, -1.5, blue=0.9), at(3, 1.5, red=0.9)] for _ in range(3)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', ''), ('', 'conflict')]
-    feed(tr, [[at(3, -1.5, red=0.9), at(3, 1.5, red=0.9)] for _ in range(60)], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [(R, 'seen'), ('', 'conflict')]
-
-
-def test_merging_takes_over_what_was_seen_last():
-    """船被推了一下，同一根變成兩根再合起來，這段時間都看成藍色：raw 要是藍色，也不能還說它是紅色。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, red=0.9)] for _ in range(50)], view=(0.0, 45.0))
-    t = feed(tr, [[]] * 10, t0=t, view=(0.0, 45.0))
-    merged = False
-    for _ in range(40):
-        t = feed(tr, [[at(3, 1.3, blue=0.9)]], t0=t, view=(0.0, 45.0))
-        for k in tr.tracks():
-            merged = merged or bool(k.was)
-            assert k.last_t != t or k.raw == B and k.label != R
-    assert merged and len(tr.live) == 1
-
-
-def test_merging_keeps_the_doubt():
-    """併進來的那根先看成同一種顏色，後來一直看成別的（已經先不說了）：合起來之後也還是先不說。"""
-    tr = Tracker()
-    t = feed(tr, [[at(4.4, 0, yellow=0.9)] for _ in range(50)])
-    t = feed(tr, [[at(3, 3, yellow=0.9)] for _ in range(30)], t0=t)
-    feed(tr, [[at(3, 3, red=0.9)] for _ in range(5)], t0=t)
-    a, b = tr.live
-    assert (a.decided, a.doubt, b.decided) == (Y, 0.0, Y) and b.doubt > tr.cfg.doubt
-    tr._absorb(0, 1, False)
-    tr._name()
-    assert (only(tr).label, only(tr).raw) == ('', R)
-
-
-def test_orange_suspect_is_flagged():
-    tr = Tracker()
-    feed(tr, [[at(3, 0, **({'orange': 0.8} if i % 3 == 0 else {'yellow': 0.8}))] for i in range(40)])
-    assert only(tr).maybe_orange and only(tr).label == ''
-
-
-def test_orange_suspect_stays_unnamed_for_a_while():
-    """黃桿看成橘色一秒多，再看回黃色：橘色的證據還佔兩成以上，不能馬上又叫黃色（撞到橘桿會中止）。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(30)])
-    t = feed(tr, [[at(3, 0, orange=0.9)] for _ in range(12)], t0=t)
-    t = feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(8)], t0=t)
-    assert tr.live[0].decided == Y and tr.live[0].doubt == 0.0 and only(tr).maybe_orange and only(tr).label == ''
-    feed(tr, [[at(3, 0, yellow=0.9)] for _ in range(30)], t0=t)
-    assert only(tr).label == Y
-
-
-def test_tall_pole_does_not_keep_the_name():
-    """近處一直被認成黃色的橘桿，量到高度就知道不是黃桿：名字馬上讓給真的那根。"""
-    tr = Tracker()
-    t = feed(tr, [[at(3, -1.5, tall=None, yellow=0.9), at(5, 2, near=False, yellow=0.9)] for _ in range(80)])
-    assert [(k.label, k.how) for k in tr.tracks()] == [(Y, 'seen'), ('', 'conflict')]
-    feed(tr, [[at(3, -1.5, tall=True, yellow=0.9), at(5, 2, near=False, yellow=0.9)]], t0=t)
-    assert [(k.label, k.how) for k in tr.tracks()] == [('', ''), (Y, 'seen')]
-
-
-def test_result_does_not_depend_on_frame_rate():
+def test_position_does_not_depend_on_frame_rate():
     got = []
     for fps in (5, 15, 30):
         tr = Tracker()
-        feed(tr, [[at(3, 0, red=0.8)] for _ in range(int(1.6 * fps))], dt=1 / fps)
-        got.append((only(tr).label, sum(only(tr).evidence.values()), only(tr).sigma))
+        feed(tr, [[at(3, 0)] for _ in range(int(3 * fps))], dt=1 / fps)
+        got.append((only(tr).label, only(tr).sigma))
     assert {g[0] for g in got} == {R}
-    assert max(g[1] for g in got) - min(g[1] for g in got) < 0.5
-    assert max(g[2] for g in got) - min(g[2] for g in got) < 0.1
+    assert max(g[1] for g in got) < 1.1 * min(g[1] for g in got)
+
+
+# ---------- 承認、刪除 ----------
+
+def test_flash_is_never_confirmed():
+    tr = Tracker()
+    t = feed(tr, [[at(3, 0)] for _ in range(3)])
+    assert not only(tr).confirmed and only(tr).probs == {}
+    feed(tr, [[]] * 25, t)
+    assert tr.tracks() == []
+
+
+@pytest.mark.parametrize('fps', [5, 60])
+def test_one_burst_of_frames_is_not_enough(fps):
+    """一秒內連續幾幀等於只看到一次，不管相機多快；隔一秒又看到才承認。"""
+    tr = Tracker()
+    t = feed(tr, [[at(3, 0)] for _ in range(int(0.9 * fps))], dt=1 / fps)
+    assert not only(tr).confirmed
+    feed(tr, [[at(3, 0)] for _ in range(int(0.4 * fps))], t, dt=1 / fps)
+    assert only(tr).confirmed
+
+
+@pytest.mark.parametrize('first', [G, O, None])
+@pytest.mark.parametrize('dist', [3.0, 7.0])
+def test_gate_posts_are_not_poles(first, dist):
+    """門柱跟橘桿一樣高：在門的位置上的不算桿子，不管先看到門、先看到門柱還是同時。別的地方的橘桿照樣算。"""
+    rng, tr = random.Random(1), Tracker()
+    gate, post = [at(dist, 0, G, rng=rng) for _ in range(60)], [at(dist, 0.75, O, tall=True, rng=rng) for _ in range(60)]
+    t = feed(tr, [[a] if first == G else [b] if first == O else [a, b] for a, b in zip(gate[:30], post)])
+    t = feed(tr, [[a, b] for a, b in zip(gate[30:], post[30:])], t)
+    assert [k.label for k in tr.tracks() if k.confirmed] == [G]
+    feed(tr, [[at(dist, 3, O, tall=True)] for _ in range(20)], t)
+    assert sorted(k.label for k in tr.tracks() if k.confirmed) == [G, O]
+
+
+def test_short_pole_near_the_gate_is_a_pole():
+    """沒量過高度的先當成門柱。"""
+    tr = Tracker()
+    feed(tr, [[at(5, 0, G), at(5, 0.8, O, tall=None)] for _ in range(20)])
+    assert [k.label for k in tr.tracks() if k.confirmed] == [G]
+    tr = Tracker()
+    feed(tr, [[at(5, 0, G), at(5, 0.8, R)] for _ in range(20)])
+    assert sorted(k.label for k in tr.tracks()) == [G, R]
+
+
+@pytest.mark.parametrize('seed', range(5))
+def test_only_as_many_as_on_the_field(seed):
+    """假框各黏在同一個地方兩三秒，也看到兩次以上：但每一種只承認場上那麼多個，看得最久的真桿子不會一直被擠掉，
+    擠不進去的假桿子慢慢刪掉。真的四根每次只看到兩秒。"""
+    real = [(3, -2, R), (4, 0, Y), (3, 2, B), (6, 1, O)]
+    rng, tr, t = random.Random(seed), Tracker(), 0.0
+    for _ in range(12):
+        x, y, label = rng.uniform(2, 8), rng.choice((-1, 1)) * rng.uniform(4, 7), rng.choice((R, Y, B))
+        t = feed(tr, [[at(a, b, n, tall=n == O, rng=rng) for a, b, n in real] for _ in range(20)], t)
+        t = feed(tr, [[at(x, y, label, rng=rng)] for _ in range(25)], t)
+    t = feed(tr, [[at(a, b, n, tall=n == O, rng=rng) for a, b, n in real] for _ in range(25)], t)
+    known = [k for k in tr.tracks() if k.confirmed]
+    assert [k.label for k in known] == [R, Y, B, O] and len(tr.tracks()) < 8
+    assert all(math.hypot(k.x - a, k.y - b) < 0.5 for k, (a, b, _) in zip(known, real))
+
+
+def test_long_seen_poles_are_not_pushed_out():
+    """真的四根看了 10 秒，之後 2 秒只看到一根假的：留看最多次的，不是最近看到的。"""
+    tr = Tracker()
+    t = feed(tr, [[at(3, -2, R), at(4, 0, Y), at(3, 2, B), at(6, 1, O, tall=True)] for _ in range(100)])
+    feed(tr, [[at(5, -5, R)] for _ in range(20)], t)
+    assert [k.confirmed for k in tr.tracks()] == [True] * 4 + [False]
+
+
+def test_different_kinds_are_different_things():
+    """同一個地方先看到桿子、再看到桶子：是兩個東西。"""
+    tr = Tracker()
+    t = feed(tr, [[at(3, 0, R)] for _ in range(20)])
+    feed(tr, [[at(3, 0, RD)] for _ in range(20)], t)
+    assert sorted((k.kind, k.hits) for k in tr.tracks()) == [('drum', 2), ('flare', 2)]
+
+
+def test_new_landmark_shares_the_error_of_the_boat():
+    """船漂了多少不知道，但新看到的東西跟船差多遠是剛剛量的：一樣準。"""
+    got = []
+    for lost in (False, True):
+        tr = Tracker()
+        for i in range(300):
+            tr.update(0.1 * i, (0.0, 0.0), [], lost=lost)
+        tr.update(30.0, (0.0, 0.0), [at(3, 0)])
+        got.append(only(tr).sigma)
+    assert got[0] == pytest.approx(got[1], rel=0.01) and got[0] < 0.5
+
+
+@pytest.mark.parametrize('flip', [False, True])
+def test_colour_and_height_are_averages(flip):
+    """顏色、高度是全部看過的平均，不是第一次或最後一次的。"""
+    tr = Tracker()
+    parts = [[[at(3, 0, colour=(-1.0, 0.5), tall=True)]] * 30, [[at(3, 0, colour=(1.0, -0.5), tall=False)]] * 70]
+    feed(tr, sum(parts[::-1] if flip else parts, []))
+    k = only(tr)
+    assert k.colour == (pytest.approx(0.4, abs=0.02), pytest.approx(-0.2, abs=0.02)) and k.tall is False
+
+
+def test_seen_together_are_never_merged():
+    """兩根只隔 1 m，常常只看到其中一根。"""
+    tr = Tracker()
+    feed(tr, [[at(3, 0, R), at(3, 1, B)] if i < 10 or i % 7 == 0 else [at(3, i % 2)] for i in range(100)])
+    assert len(tr.tracks()) == 2
+
+
+def test_everything_is_recognised_after_a_while():
+    """20 秒不知道船怎麼動，位置差了 0.6 m：回來時三根都還是原本的。"""
+    poles = [(3, -1.2, R), (4.2, 0.3, Y), (3.4, 1.6, B)]
+    for seed in range(20):
+        rng, tr = random.Random(seed), Tracker()
+        t = feed(tr, [[at(x, y, n, rng=rng) for x, y, n in poles] for _ in range(40)])
+        for _ in range(200):
+            t += 0.1
+            tr.update(t, (0.0, 0.0), [], lost=True)
+        way = rng.uniform(0, 2 * math.pi)
+        for _ in range(30):
+            t += 0.1
+            tr.update(t, (0.0, 0.0), [at(x + 0.6 * math.cos(way), y + 0.6 * math.sin(way), n, rng=rng) for x, y, n in poles])
+        assert [(k.id, k.label) for k in tr.tracks()] == [(1, R), (2, Y), (3, B)], seed
+
+
+def test_two_seen_together_do_not_both_join_an_old_one():
+    """記住一根，位置變得很不準之後同時看到兩根：最多只有一根是它。"""
+    for seed in range(20):
+        rng, tr = random.Random(seed), Tracker()
+        t = feed(tr, [[at(4, 0, rng=rng)] for _ in range(20)])
+        for _ in range(300):
+            t += 0.1
+            tr.update(t, (0.0, 0.0), [], lost=True)
+        tr.update(t + 0.1, (0.0, 0.0), [at(4, 0.3, rng=rng), at(5, 0.3, rng=rng)])
+        assert len(tr.tracks()) >= 2, seed
+
+
+def test_most_seen_ones_win_not_the_first_ones():
+    """假的先出現、看到兩次，之後一直只看到真的四根：名額要讓給看得比較久的。"""
+    ghosts = [(x, y, n) for (x, y), n in zip(((8, -6), (8, 6), (9, -2), (9, 2)), (R, Y, B, O))]
+    real = [(3, -2, R), (4, 0, Y), (3, 2, B), (6, 1, O)]
+    tr = Tracker()
+    t = feed(tr, [[at(x, y, n, tall=n == O) for x, y, n in ghosts] for _ in range(20)])
+    feed(tr, [[at(x, y, n, tall=n == O) for x, y, n in real] for _ in range(100)], t)
+    assert sorted((round(k.x), round(k.y), k.label) for k in tr.tracks()) == sorted(real)
+
+
+def test_ids_are_not_reused():
+    tr = Tracker()
+    feed(tr, [[at(3, 0)]])
+    tr.reset()
+    feed(tr, [[at(3, 0)]])
+    assert only(tr).id == 2
+
+
+def test_near_and_far_pole_in_one_line():
+    """近的紅桿、遠的橘桿幾乎在同一個方向，先後只看得到其中一根：一根矮、一根高，不能當成同一根。
+    只有一兩幀的紅桿距離還很不準。這是模擬裡遇到的那一次；位置稍微不一樣時，約四次有一次還是會當成同一根。"""
+    tr = Tracker()
+    short = at(11 * math.cos(0.35), 11 * math.sin(0.35), yellow_flare=0.3, blue_flare=0.2)
+    tall = at(23 * math.cos(0.43), 23 * math.sin(0.43), tall=True, yellow_flare=0.35, orange_flare=0.15)
+    t = feed(tr, [[short]] * 2, dt=0.2)
+    feed(tr, [[tall]] * 15, t, dt=0.2)
+    k, = (k for k in tr.tracks() if k.confirmed)
+    assert k.label == O and k.dist == pytest.approx(23, abs=3)
+
+
+# ---------- 取名字 ----------
+
+def look(label, says=None, score=0.9, colour=True, shift=(0.0, 0.0)):
+    """真的是 label、模型說是 says 的桿子。shift：水把所有東西的顏色一起偏掉多少。"""
+    c = tuple(a + b for a, b in zip(COLOUR[label], shift)) if colour else None
+    return Look({says or label: score}, c, 1.0 if label == O else 0.0)
+
+
+def best(looks, counts=FLARES):
+    return [max(p, key=p.get) for p in name(looks, counts)]
+
+
+def test_probabilities_add_up():
+    for p in name([look(R), look(Y), look(B), look(O)], FLARES):
+        assert sum(p.values()) == pytest.approx(1.0) and set(p) == {R, Y, B, O, ''}
+
+
+@pytest.mark.parametrize('shift', [(0.0, 0.0), (-3.0, -0.5), (1.0, 0.3)])
+def test_three_poles_side_by_side(shift):
+    """模型全部說是藍的（沒看過的深藍泳池），不管水把顏色偏掉多少，比一比就知道。"""
+    for order in itertools.permutations((R, Y, B)):
+        assert best([look(n, says=B, shift=shift) for n in order]) == list(order)
+
+
+def test_two_poles_side_by_side():
+    assert best([look(R, says=B), look(B)]) == [R, B]
+    assert best([look(Y, says=B), look(B)]) == [Y, B]
+
+
+def test_red_and_yellow_without_blue():
+    """只看到紅、黃兩根：黃的比較綠，但「比較不紅的那根」也可能是藍的，所以還要模型至少有一點覺得是黃的。"""
+    yellow = dataclasses.replace(look(Y), scores={R: 0.6, Y: 0.3})
+    assert best([yellow, look(R)]) == [Y, R]
+
+
+def test_model_decides_when_there_is_nothing_to_compare():
+    assert best([look(Y)]) == [Y]
+    assert best([look(R, colour=False), look(B, colour=False)]) == [R, B]
+    p, = name([look(R, says=B)], FLARES)
+    assert p[B] < 0.9                               # 只有模型的話，不能太有把握
+
+
+def test_alike_colours_leave_it_to_the_model():
+    """兩根的顏色量起來一樣（太遠、太暗）：不能硬說誰比較紅。"""
+    same = dataclasses.replace(look(R), colour=COLOUR[B])
+    assert best([same, look(B)]) == [R, B]
+
+
+def test_name_comes_from_all_the_looks():
+    """看了 20 秒都說是紅的，最後兩秒（或一開始兩秒）改口說藍的：還是紅的。"""
+    for order in ((R, 200, B, 20), (B, 20, R, 200)):
+        tr = Tracker()
+        a, n, b, m = order
+        feed(tr, [[at(4, 0, a)]] * n + [[at(4, 0, b)]] * m)
+        k = max(tr.tracks(), key=lambda k: k.hits)
+        assert k.label == R, order
+
+
+@pytest.mark.parametrize('chance', [0.1, 0.3])
+def test_model_changing_its_mind_does_not_split_a_pole(chance):
+    """模型有幾成的幀把紅藍叫反：還是只有兩根，名字也對。"""
+    for seed in range(5):
+        tr, rng, other = Tracker(), random.Random(seed), {R: B, B: R}
+        frames = [[at(4, y, other[n] if rng.random() < chance else n, rng=rng) for y, n in ((0, R), (2, B))]
+                  for _ in range(300)]
+        feed(tr, frames)
+        found = sorted((round(k.y), k.label) for k in tr.tracks() if k.confirmed)
+        assert found == [(0, R), (2, B)], seed
+
+
+def test_drums_do_not_change_the_name_of_a_pole():
+    """桶子不當基準：三個紅桶都比紅桿紅，不能因此把紅桿叫成藍的。"""
+    tr = Tracker()
+    drums = [at(6, 2 * i - 3, BD if i == 3 else RD, colour=COLOUR[BD if i == 3 else RD]) for i in range(4)]
+    feed(tr, [[at(3, 0, colour=COLOUR[R], red_flare=0.56, blue_flare=0.11), *drums] for _ in range(20)])
+    pole, = (k for k in tr.tracks() if k.kind == 'flare')
+    assert pole.label == R and not pole.compared
+
+
+def test_deep_blue_water():
+    """真實影片（沒看過的深藍泳池）量到的顏色，模型三根都說是藍的。紅色只剩雜訊，紅桿的 R 反而比藍桿低。"""
+    pixels = {R: (11, 48, 95), Y: (22, 68, 111), B: (16, 53, 111)}
+    boxes = sight([pole_box(B, 3.0, right=0.8 * i - 0.8) for i in range(3)])
+    tr = Tracker()
+    rgb = {s.abs_bearing: [(v / 255) ** 2.2 for v in p] for s, p in zip(sorted(boxes, key=lambda s: s.abs_bearing), pixels.values())}
+    feed(tr, [observations(boxes, 1.2, 2.0, 1.15, colours=[rgb[s.abs_bearing] for s in boxes]) for _ in range(20)])
+    assert [k.label for k in sorted(tr.tracks(), key=lambda k: k.bearing)] == [R, Y, B]
+
+
+def test_many_poles_do_not_take_forever():
+    """一堆假的桿子：只承認看到最多次的四根，只替它們取名字，其他的還是列出來。"""
+    tr, c = Tracker(), COLOUR[R]
+    spots = [(3 + 2 * (i % 4), 3 * (i // 4) - 4) for i in range(12)]
+    t = feed(tr, [[at(x, y, R, colour=c) for x, y in spots] for _ in range(20)])
+    feed(tr, [[at(x, y, R, colour=c) for x, y in spots[:4]] for _ in range(11)], t)
+    tracks = tr.tracks()
+    assert len(tracks) == 12 and [k.confirmed for k in tracks] == [True] * 4 + [False] * 8
+    assert all(set(k.probs) == {R, Y, B, O} and k.compared for k in tracks[:4])
+    assert all(k.probs == {} and not k.compared for k in tracks[4:])
+
+
+def test_height_decides_orange():
+    assert best([look(O, says=Y), look(Y)]) == [O, Y]
+    assert best([look(Y, says=O)]) != [O]
+    unknown = dataclasses.replace(look(O), tall=None)
+    assert best([unknown]) == [O]
+
+
+def test_each_name_only_once():
+    """第四根矮的（誤認、重複的）不能再叫同一個名字。"""
+    looks = name([look(R), look(Y), look(B), look(R, score=0.45)], FLARES)
+    assert [next((n for n, p in q.items() if p > 0.5), '') for q in looks] == [R, Y, B, '']
+
+
+def test_three_red_drums_and_one_blue():
+    counts = {RD: 3, BD: 1}
+    assert best([look(RD), look(RD), look(BD), look(RD)], counts=counts) == [RD, RD, BD, RD]
+    assert best([look(RD), look(RD), look(BD, says=RD), look(RD)], counts=counts) == [RD, RD, BD, RD]
+
+
+def test_compared_needs_something_to_compare_with():
+    def seen(*labels):
+        tr = Tracker()
+        feed(tr, [[at(4, 2 * i, n, colour=COLOUR[n], tall=n == O) for i, n in enumerate(labels)] for _ in range(20)])
+        return {k.label: k.compared for k in tr.tracks()}
+    assert seen(R) == {R: False} and seen(R, O) == {R: False, O: False}
+    assert seen(R, B) == {R: True, B: True} and seen(R, RD) == {R: False, RD: False}
+
+
+def test_nothing_is_named_twice():
+    """兩根矮的都說是紅的、分數一樣、沒有顏色可以比：不能兩根都叫紅的。"""
+    tr = Tracker()
+    feed(tr, [[at(3, -1, R), at(3, 1, R)] for _ in range(20)])
+    assert [k.label for k in tr.tracks()].count(R) <= 1
 
 
 # ---------- 框 → 觀測 ----------
@@ -919,24 +597,34 @@ def pole_box(label, dist, right=0.0, size=0.8, cam=1.2, floor=2.0, score=0.9):
     return label, score, CX + FX * right / dist, (top + bottom) / 2, 5.0, bottom - top
 
 
+def test_top_cut_off_means_unknown_height():
+    """頂端在畫面外：量不出高度，也不能用框高估距離。底還在畫面裡，距離照樣知道。"""
+    box = pole_box(O, 2.0, size=1.5, cam=1.5)
+    o, = observations(sight([box]), 1.5, 2.0, 1.15)
+    assert o.tall is None and o.dist == pytest.approx(2.0, abs=0.05)
+    assert math.isnan(observations(sight([box]), math.nan, 2.0, 1.15)[0].dist)
+
+
 def test_distance_of_a_pole_at_the_side():
     """池底的角度算出來的是沿光軸的距離，畫面旁邊的桿子要再除以 cos。"""
     o, = observations(sight([pole_box(R, 3.0, right=1.4)]), 1.2, 2.0, 1.15)
     assert o.dist == pytest.approx(math.hypot(3.0, 1.4), abs=0.02)
-    assert o.dist_sigma == pytest.approx(CFG.range_frac * o.dist)
 
 
-def test_red_and_blue_count_only_up_close():
-    """框高夠了，但算出來的距離還是太遠：紅、藍不算數。"""
-    near, far = (observations(sight([pole_box(R, d)]), 1.2, 2.0, 1.15)[0] for d in (CFG.color_max_dist - 0.2, CFG.color_max_dist + 0.2))
-    assert near.near and not far.near
+def test_far_distances_are_less_certain():
+    """同樣的角度誤差，越遠差越多公尺：4 m 差不到兩成，10 m 就差三成以上。"""
+    near, far = (observations(sight([pole_box(R, d)]), 1.2, 2.0, 1.15)[0] for d in (4.0, 10.0))
+    tr = Tracker()
+    assert tr._dist_sigma(4.0, near) < 0.2 * 4 and tr._dist_sigma(10.0, far) > 0.3 * 10
 
 
-def test_two_boxes_on_one_pole_become_one():
-    a, b = pole_box(R, 4.0), pole_box(B, 4.0, right=0.01, score=0.5)
-    obs = observations(sight([a, b]), 1.2, 2.0, 1.15)
-    assert len(obs) == 1 and obs[0].scores == {R: 0.9, B: 0.5}
-    assert obs[0].dist == pytest.approx(4.0, abs=0.05)
+def test_boxes_on_one_pole_are_added_up():
+    """模型把分數分給三種顏色，每一種都不到 0.4：加起來就看得到，位置用分數最高的框。"""
+    boxes = [pole_box(R, 4.0, score=0.3), pole_box(B, 4.0, right=0.01, score=0.25), pole_box(Y, 4.0, score=0.1)]
+    o, = observations(sight(boxes), 1.2, 2.0, 1.15)
+    assert o.kind == 'flare' and o.scores == {R: 0.3, B: 0.25, Y: 0.1} and o.score == pytest.approx(0.65)
+    assert o.dist == pytest.approx(4.0, abs=0.05)
+    assert observations(sight(boxes[1:]), 1.2, 2.0, 1.15) == []
 
 
 def test_poles_one_behind_the_other_stay_two():
@@ -944,20 +632,10 @@ def test_poles_one_behind_the_other_stay_two():
     assert len(obs) == 2
 
 
-def test_tall_pole_is_orange_whatever_the_label():
-    obs = observations(sight([pole_box(Y, 5.0, size=1.5)]), 1.2, 2.0, 1.15)
-    assert list(obs[0].scores) == [O]
-
-
-def test_far_is_not_near():
-    far, close = (observations(sight([pole_box(R, d)]), 1.2, 2.0, 1.15)[0] for d in (6.0, 3.0))
-    assert not far.near and close.near
-
-
 def test_distance_from_box_height_when_the_floor_is_unknown():
     """不知道深度：整根都在畫面裡就用框高估，比較不準。"""
     o, = observations(sight([pole_box(R, 3.0)]), math.nan, 2.0, 1.15)
-    assert o.dist == pytest.approx(3.0, abs=0.2) and o.dist_sigma == pytest.approx(CFG.size_frac * o.dist)
+    assert o.dist == pytest.approx(3.0, abs=0.2) and Tracker()._dist_sigma(3.0, o) == pytest.approx(CFG.size_frac * 3)
     cut = (R, 0.9, 320, H - 100, 30, 200)                   # 下緣被切到，深度又不知道：真的估不出來
     assert math.isnan(observations(sight([cut]), math.nan, 2.0, 1.15)[0].dist)
 
@@ -970,16 +648,9 @@ def test_hanging_things_are_not_poles():
 
 
 def test_pole_cut_off_at_the_bottom():
-    """很近，框的下緣被畫面切到：距離至少有上限，0.8 m 的桿子頂端也不可能太高。"""
+    """很近，框的下緣被畫面切到：只知道比「底剛好在畫面邊緣」近，高度量不出來。"""
     o, = observations(sight([pole_box(B, 0.8)]), 1.2, 2.0, 1.15)
-    assert 0.4 < o.dist < 2.2 and o.tall is None and o.near and list(o.scores) == [B]
-    o, = observations(sight([pole_box(Y, 0.9, size=1.5)]), 1.2, 2.0, 1.15)      # 橘桿被認成黃色
-    assert o.tall and list(o.scores) == [O]
-
-
-def test_bearing_is_less_certain_when_turning():
-    still, turning = (observations(sight([pole_box(R, 3.0)]), 1.2, 2.0, 1.15, rate)[0].bearing_sigma for rate in (0, 60))
-    assert turning > still + 1.0
+    assert math.isnan(o.dist) and 0.8 < o.within < 2.5 and o.tall is None
 
 
 def test_height_is_reported():
@@ -992,11 +663,33 @@ def test_box_almost_at_the_edge_counts_as_cut_off():
     label, score, u, _, w, _ = pole_box(R, 0.8)
     top = pole_box(R, 0.8)[3] - pole_box(R, 0.8)[5] / 2
     o, = observations(sight([(label, score, u, (top + H - 8) / 2, w, H - 8 - top)]), 1.2, 2.0, 1.15)
-    assert o.dist < 1.2 and o.tall is None
+    assert math.isnan(o.dist) and o.tall is None
 
 
-def test_other_objects_are_ignored():
-    assert observations(sight([('gate', 0.9, 320, 240, 200, 100)]), 1.2, 2.0, 1.15) == []
+def test_gate_and_drums():
+    """門、桶子跟桿子一樣用底的角度算距離。"""
+    obs = observations(sight([pole_box(G, 6.0, size=1.5), pole_box(RD, 5.0, right=2.0, size=0.3)]), 1.2, 2.0, 1.15)
+    gate, drum = sorted(obs, key=lambda o: o.kind, reverse=True)
+    assert (gate.kind, gate.tall, drum.kind) == ('gate', None, 'drum')
+    assert gate.dist == pytest.approx(6.0, abs=0.05) and drum.dist == pytest.approx(math.hypot(5, 2), abs=0.05)
+    assert observations(sight([('qualification_gate', 0.9, 320, 240, 200, 100)]), 1.2, 2.0, 1.15) == []
+
+
+def test_half_a_gate_is_not_used():
+    """門只有一半在畫面裡：框的中間不是門的中間。桿子很細，沒關係。"""
+    label, score, u, v, _, h = pole_box(G, 4.0, size=1.5)
+    assert observations(sight([(label, score, W - 60, v, 120, h)]), 1.2, 2.0, 1.15) == []
+    assert observations(sight([(R, score, W - 60, v, 120, h)]), 1.2, 2.0, 1.15)
+
+
+def test_colour_goes_with_its_box():
+    """顏色跟著分數最高的框；量不出來的是 None，全黑也不會出錯。"""
+    boxes = sight([pole_box(R, 4.0, score=0.5), pole_box(B, 4.0, score=0.8), pole_box(Y, 4.0, right=2.0, score=0.7)])
+    assert [s.label for s in boxes] == [B, Y, R]
+    a, b = observations(boxes, 1.2, 2.0, 1.15, colours=[[0.1, 0.2, 0.4], [0.0, 0.0, 0.0], None])
+    assert a.colour == (pytest.approx(math.log(0.104 / 0.404)), pytest.approx(math.log(0.204 / 0.404)))
+    assert b.colour == (0.0, 0.0)
+    assert all(o.colour is None for o in observations(boxes, 1.2, 2.0, 1.15))
 
 
 # ---------- 記錄 ----------
@@ -1035,6 +728,25 @@ def test_log_starts_over_when_armed():
     assert summary(rec).strip() == '沒有'
 
 
+def raw(t, boxes, colours, frame_id=FRONT.frame_id):
+    return dict(stamp=t, frame_id=frame_id, boxes=[[*b, c] for b, c in zip(boxes, colours)])
+
+
+def test_raw_detections_replace_the_plain_ones():
+    """有 /detections/raw 就只用它（同一次推論），顏色要跟到對的框。"""
+    log = ready_log()
+    fly(log, 0.0)
+    boxes = [pole_box(B, 4.0, right=1.0, score=0.6), pole_box(R, 4.0, score=0.9)]
+    assert log.on_detections(0.0, FRONT.frame_id, boxes)['boxes'] == 2      # 舊的 rosbag 只有這個
+    fly(log, 1.1)
+    rec = log.on_raw(raw(1.1, boxes, [[0.05, 0.1, 0.2], [0.2, 0.1, 0.1]]))
+    red, blue = sorted(rec['tracks'], key=lambda k: abs(k['bearing']))
+    assert red['colour'][0] > 0 > blue['colour'][0]
+    assert log.on_detections(1.2, FRONT.frame_id, boxes) is None and log.problem == ''
+    assert log.on_raw(raw(1.3, [], [], 'other')) is None and 'other' in log.problem
+    json.dumps(rec, allow_nan=False)
+
+
 def test_turning_on_the_spot_does_not_move_the_poles():
     """相機在轉動中心前面，原地轉的時候也會移動：算進去，桿子的位置才不會跟著轉。"""
     log = ready_log()
@@ -1065,8 +777,10 @@ def dive(log, poles=(R, Y, B)):
     for i in range(3):
         fly(log, 0.05 * i, yaw=30.0)
     for i in range(3, 60):
-        fly(log, 0.05 * i, yaw=30.0, depth=min(1.0, 0.05 * i), armed=True)
-        log.on_detections(0.05 * i, FRONT.frame_id, [pole_box(p, 3.0, 1.5 * (q - 1)) for q, p in enumerate(poles)])
+        depth = min(1.0, 0.05 * i)
+        fly(log, 0.05 * i, yaw=30.0, depth=depth, armed=True)
+        log.on_detections(0.05 * i, FRONT.frame_id,
+                          [pole_box(p, 3.0, 1.5 * (q - 1), cam=depth + 0.2) for q, p in enumerate(poles)])
     return 0.05 * 59
 
 
@@ -1127,19 +841,19 @@ def test_zero_is_the_one_the_adapter_uses():
     for i in range(3, 60):
         fly(log, 0.05 * i, yaw=30.0, depth=0.2, armed=i > 20)
         hold(log, 0.05 * i, 0.2, 30.0, 0.0, 10.0, armed=i > 20)
-        rec = log.on_detections(0.05 * i, FRONT.frame_id, [pole_box(R, 3.0, cam=0.2)])
+        rec = log.on_detections(0.05 * i, FRONT.frame_id, [pole_box(R, 5.0, cam=0.2)])
         if 20 < i < 26:
             assert rec['depth'] is None and rec['run'] == 2                             # 還不知道，不能用岸上的
         elif i > 27:
             assert log.vehicle.heading_at(0.05 * i - 0.05) == pytest.approx(0.0)        # 換之前拍的影像也對
             assert rec['depth'] == 0.0 and abs(rec['heading']) < 0.1 and rec['run'] == 3
     k, = rec['tracks']
-    assert (k['x'], k['y']) == (pytest.approx(3.0 + CAM_FORWARD_M, abs=0.05), pytest.approx(0.0, abs=0.05))
+    assert (k['x'], k['y']) == (pytest.approx(5.0 + CAM_FORWARD_M, abs=0.1), pytest.approx(0.0, abs=0.05))
     ids = {k['id']}
     for i in range(60, 120):                                        # 之後零點都一樣：不能又重來
         fly(log, 0.05 * i, yaw=30.0, depth=1.2, armed=True)
         hold(log, 0.05 * i, 0.2, 30.0, 1.0, 10.0)
-        rec = log.on_detections(0.05 * i, FRONT.frame_id, [pole_box(R, 3.0, cam=1.2)])
+        rec = log.on_detections(0.05 * i, FRONT.frame_id, [pole_box(R, 5.0, cam=1.2)])
         assert {k['id'] for k in rec['tracks']} == ids
     assert rec['depth'] == 1.0
 
@@ -1271,15 +985,6 @@ def test_reason_when_nothing_can_be_recorded():
     assert log.on_detections(0.0, FRONT.frame_id, []) and log.problem == ''
 
 
-def test_ghosts_go_away_in_the_log():
-    log = ready_log()
-    t = dive(log)
-    for i in range(1, 140):
-        fly(log, t + 0.05 * i, yaw=30.0, depth=1.0, armed=True)
-        rec = log.on_detections(t + 0.05 * i, FRONT.frame_id, [])
-    assert len(rec['tracks']) == 2 and all(abs(k['bearing']) > 20 for k in rec['tracks'])       # 畫面邊緣的不一定看得到
-
-
 def test_record_uses_the_moment_of_the_picture():
     """影像比遙測晚到：位置、航向要用拍攝那一刻的，不是最新的。bearing 相對船頭，右邊為正。"""
     log = ready_log()
@@ -1293,18 +998,6 @@ def test_record_uses_the_moment_of_the_picture():
     assert seen['tracks'][0]['bearing'] == pytest.approx(math.degrees(math.atan2(1.0, 3.0)), abs=1.0)
 
 
-def test_turning_makes_new_poles_less_certain():
-    got = []
-    for rate in (0.0, 40.0):
-        log = ready_log()
-        for i in range(20):
-            fly(log, 0.05 * i, yaw=rate * 0.05 * i)
-        log.on_detections(0.95, FRONT.frame_id, [pole_box(R, 6.0)])
-        (xx, xy), (_, yy) = (row[-2:] for row in log.tracker.p[-2:])
-        got.append(xx * yy - xy * xy)                   # 誤差橢圓的面積（平方）
-    assert got[1] > 1.3 * got[0]
-
-
 def test_clock_set_back():
     """Jetson 校時把時鐘往回調：從頭開始，不要等到時鐘追上來。"""
     log = ready_log()
@@ -1315,7 +1008,7 @@ def test_clock_set_back():
     for i in range(30):
         fly(log, 10.0 + 0.05 * i, armed=True)
         rec = log.on_detections(10.0 + 0.05 * i, FRONT.frame_id, [pole_box(R, 3.0)])
-    assert rec['tracks'][0]['hits'] == 30 and rec['run'] == 1
+    assert rec['tracks'][0]['hits'] == 2 and rec['run'] == 1       # 1.5 秒，一秒算一次
     for start, surface in ((2000.0, 0.1), (20.0, 0.3)):     # /auv_control 的目標沒變，也要從新的時間重新算「多久沒變」
         for when in (start, start + 0.5, start + 1.0):
             fly(log, when, depth=1.0, armed=True)
@@ -1324,10 +1017,9 @@ def test_clock_set_back():
 
 
 def test_water_scales_the_focal_length():
-    """內參在空氣中校正：水裡放大 1.33 倍，不修的話距離會少算。"""
-    box = pole_box(R, 3.0)
-    _, _, u, v, w, h = box
-    seen = (R, 0.9, u, CY + (v - CY) * 1.33, w, h * 1.33)
+    """內參在空氣中校正：水裡放大 1.33 倍，不修的話距離會少算、方位會偏。"""
+    _, _, u, v, w, h = pole_box(R, 3.0, right=1.2)
+    seen = (R, 0.9, CX + (u - CX) * 1.33, CY + (v - CY) * 1.33, w, h * 1.33)
     got = []
     for water in (1.0, 1.33):
         log = TrackLog([FRONT], OdomConfig(), water=water)
@@ -1335,8 +1027,9 @@ def test_water_scales_the_focal_length():
         fly(log, 0.0)
         fly(log, 0.05, armed=True)
         fly(log, 0.10, armed=True, depth=1.2 - log.loc.cfg.cam_offset)
-        got.append(log.on_detections(0.1, FRONT.frame_id, [seen])['tracks'][0]['dist'])
-    assert got[0] < 2.4 and got[1] == pytest.approx(3.0, abs=0.1)
+        k, = log.on_detections(0.1, FRONT.frame_id, [seen])['tracks']
+        got.append((k['x'] - CAM_FORWARD_M, k['y']))
+    assert got[0][0] < 2.4 and got[1] == (pytest.approx(3.0, abs=0.1), pytest.approx(1.2, abs=0.05))
 
 
 def test_report_is_about_the_armed_part():
@@ -1381,7 +1074,7 @@ def test_log_stale_control_and_unknown_camera():
 class Watched(Harness):
     """任務照跑，旁邊的 TrackLog 收到一樣的資料；偵測另外加上實拍影片看到的毛病，只給 TrackLog。"""
 
-    def __init__(self, world, odom, seed, magn=1.0):
+    def __init__(self, world, odom, seed, magn=1.0, orange_as=O):
         super().__init__(world, FLARE_HIT)
         self.magn = magn            # 水下折射把角度放大幾倍（內參沒校正）
         self.log = TrackLog([FRONT], odom)
@@ -1390,14 +1083,22 @@ class Watched(Harness):
         inner = self.perception.on_detections
 
         def on_detections(stamp, frame_id, dets, heading_at):
-            rec = self.log.on_detections(stamp, frame_id, [self.spoil(d) for d in dets if self.rng.random() > 0.2])
+            seen = [d for d in dets if self.rng.random() > 0.2]
+            rec = self.log.on_raw(raw(stamp, [self.spoil(d, orange_as) for d in seen], [self.paint(d[0]) for d in seen],
+                                      frame_id))
             if rec:
                 self.records.append(rec)
-            return inner(stamp, frame_id, dets, heading_at)
+            return inner(stamp, frame_id, [(orange_as if d[0] == O else d[0], *d[1:]) for d in dets], heading_at)
         self.perception.on_detections = on_detections
 
-    def spoil(self, d):
+    def paint(self, label):
+        """量到的顏色。"""
+        return [0.2 * math.exp(c + self.rng.gauss(0, 0.33)) for c in COLOUR[label]] + [0.2]
+
+    def spoil(self, d, orange_as):
         label, score, u, v, w, h = d
+        if label == O:
+            label = orange_as
         if label == B and h / H < 0.15 and self.rng.random() < 0.7:
             label = R
         u, h = u + self.rng.gauss(0, 2), h * (1 + self.rng.gauss(0, 0.04))
@@ -1415,15 +1116,15 @@ class Watched(Harness):
 
 
 class Truth(Tracker):
-    """記下每根桿子的框其實是哪一支 flare 的。"""
+    """記下每個地標的框其實是哪一支 flare 的。"""
 
     def __init__(self, real):
         super().__init__()
         self.real, self.hits = real, collections.defaultdict(collections.Counter)
 
-    def _hit(self, i, o):
-        self.hits[self.live[i].id][self.real(o)] += 1
-        super()._hit(i, o)
+    def _seen(self, k, o):
+        self.hits[k.id][self.real(o)] += 1
+        super()._seen(k, o)
 
 
 @pytest.mark.parametrize('seed,scale,magn,orange_as', [
@@ -1434,8 +1135,9 @@ def test_whole_flare_mission(seed, scale, magn, orange_as):
     推算的速度差 25%、水下折射（角度放大 1.33 倍）沒校正、橘桿被認成別的顏色都一樣。"""
     flares = {R: (-6.0, 0.5), Y: (-5.0, 5.0), B: (-6.0, -4.5)}
     where = {**flares, O: (-3.0, 2.5)}
-    world = FlareWorld(flares, orange_xy=where[O], orange_as=orange_as, fallen_visible=True)
-    h = Watched(world, OdomConfig(speed_surge=1.5 * scale, speed_sway=1.5 * scale, deadband=0.0, tau=1.5), seed, magn)
+    world = FlareWorld(flares, orange_xy=where[O], fallen_visible=True)
+    h = Watched(world, OdomConfig(speed_surge=1.5 * scale, speed_sway=1.5 * scale, deadband=0.0, tau=1.5), seed, magn,
+                orange_as)
 
     def real(o):
         """這個觀測是哪一支：方位跟真的最接近的。"""
@@ -1542,7 +1244,7 @@ def test_replay_a_bag(tmp_path, capsys):
     k, = last['tracks']
     assert k['label'] == Y and k['tall'] is False and k['dist'] == pytest.approx(3.0, abs=0.3)
     said = capsys.readouterr()
-    assert records[-1]['tracks'] == [] and '第 2 段（3 秒，53 幀），最後承認的桿子：\n    ' in said.out      # 只看解鎖著的時候
+    assert records[-1]['tracks'][0]['age'] > 100 and '第 2 段（3 秒，53 幀），最後承認的地標：\n    ' in said.out      # 只看解鎖著的時候
     assert 'yellow_flare' in said.out and 'gone_0.mcap' in said.err and '有 1 則訊息' in said.err
     meta.unlink()                                       # 沒正常收尾的錄影也讀得到
     track_log.main(['--bag', str(tmp_path / 'bag'), '--out', str(out)])
