@@ -23,7 +23,8 @@ deploy/slice.sh --match <名稱> 就能從場次的 rosbag 切出這次遙控。
 - 視窗失去焦點時所有軸歸零；焦點回來後，要先放開所有移動鍵才會再出力。
 - 結束時（關視窗、Ctrl+Q、Ctrl-C、SIGTERM、SIGHUP、Ctrl-Z、Ctrl-\\）送 MANUAL、全 0、DISARM，確認上鎖。
   收尾時再按 Ctrl-C 不理，收尾最多約 6 秒。
-- mavros 沒連上或 adapter 沒在跑時不發任何指令；開始發送時的模式沿用飛控目前的模式。
+- mavros 沒連上或 adapter 沒在跑時不發任何指令，這時按的 Enter 不算，連上後要再按一次；
+  開始發送時的模式沿用飛控目前的模式。
 
 用法：
   deploy/teleop.sh [--gain 0.3] [--max-depth 0.25]      # 真船（Jetson），視窗開在筆電上
@@ -398,6 +399,9 @@ def step(t, ui, max_depth):
 
     if not ui.started:
         if not (t.connected() and t.adapter_alive()):
+            # 現在送不出去的 ARM 作廢，不能留到連上後才解鎖。DISARM 留著，連上後照送
+            if ui.arm == M.ARM:
+                ui.arm = M.ARM_NO_CHANGE
             return True
         # 沿用飛控目前的模式，啟動 teleop 本身不切模式
         ui.mode = FC_MODE.get(t.state.mode, M.MODE_MANUAL)
