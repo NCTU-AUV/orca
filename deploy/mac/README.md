@@ -60,7 +60,7 @@ deploy/mac/check.sh                                            # push 之前：�
 |---|---|
 | `docker compose …`（在 `deploy/sim/` 底下） | `deploy/mac/compose.sh …`，在哪個資料夾跑都可以，例如 `deploy/mac/compose.sh logs -f simulator` |
 | `python3 tools/…`、`python3 ml/…` | `deploy/mac/py.sh tools/…`。NumPy、SciPy、Matplotlib、OpenCV、pymavlink、PyTorch 都裝好了 |
-| `ml/rfdetr/export_onnx.sh` | `deploy/mac/export_onnx.sh`（約 20 秒，不用 Docker）。換了權重才跑：匯出過 Jetson 就會重轉引擎，要幾分鐘 |
+| `ml/rfdetr/export_onnx.sh` | `deploy/mac/export_onnx.sh [輸入邊長]`（約 20 秒，不用 Docker）。換了權重才跑：匯出過 Jetson 就會重轉引擎，要幾分鐘 |
 
 模擬跑著時 Mac 不會自己睡著（螢幕照常關），但闔上螢幕還是會睡。跑其他很久的指令，前面加 `caffeinate -i`。
 

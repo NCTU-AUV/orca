@@ -28,6 +28,8 @@ import numpy as np
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 NUM_SELECT = 300
+# 每個灰階值（0～255）正規化後是多少，三個通道各一張表：(x / 255 - MEAN) / STD
+NORM = (np.arange(256, dtype=np.float32) / (255.0 * STD)[:, None] - (MEAN / STD)[:, None]).astype(np.float32)
 
 
 @dataclass
@@ -38,18 +40,18 @@ class Detections:
     confidence: np.ndarray  # N
 
 
-def preprocess(rgb, height, width):
-    """uint8 RGB（H×W×3）→ 1×3×height×width 的 float32。
+def preprocess(rgb, height, width, out=None):
+    """uint8 RGB（H×W×3）→ 1×3×height×width 的 float32。給 out（一樣的形狀）就直接寫進去，不另外配置。
 
-    先拆成單一通道再正規化，算式是 (x / 255 - MEAN) / STD 展開後的 x * 比例 - 位移。
-    對 H×W×3 的陣列直接用廣播算，結果一樣，但慢約 3 倍。
+    先查表正規化再縮放：正規化是線性的，跟先縮放再正規化只差 float32 的捨入（1e-6 以下，一個灰階是 0.017），
+    但是在比較小的原圖上做，而且每個通道直接縮放到輸出的位置，記憶體搬動量約是原本的五分之一。
     """
-    x = cv2.resize(rgb.astype(np.float32), (width, height), interpolation=cv2.INTER_LINEAR)
-    out = np.empty((1, 3, height, width), np.float32)
-    for c in range(3):
-        cv2.extractChannel(x, c, out[0, c])
-        out[0, c] *= 1.0 / (255.0 * STD[c])
-        out[0, c] -= MEAN[c] / STD[c]
+    if out is None:
+        out = np.empty((1, 3, height, width), np.float32)
+    plane = np.empty(rgb.shape[:2], np.float32)
+    for c, channel in enumerate(cv2.split(rgb)):
+        cv2.LUT(channel, NORM[c], plane)
+        cv2.resize(plane, (width, height), out[0, c], interpolation=cv2.INTER_LINEAR)
     return out
 
 
@@ -58,10 +60,8 @@ def decode(boxes, logits, width, height, threshold, num_classes):
     logits = logits.astype(np.float32)
     scores = 1.0 / (1.0 + np.exp(-np.clip(logits, -88, 88)))
     flat = scores.reshape(-1)
-    k = min(NUM_SELECT, flat.size)
-    top = np.argpartition(-flat, k - 1)[:k]
-    top = top[np.lexsort((top, -flat[top]))]          # 分數由高到低，同分時索引小的在前（同 rfdetr）
-    top = top[flat[top] > threshold]
+    top = np.flatnonzero(flat > threshold)            # 先挑過門檻的再排，通常只剩幾個
+    top = top[np.lexsort((top, -flat[top]))][:NUM_SELECT]   # 分數由高到低，同分時索引小的在前（同 rfdetr）
     query, cls = np.divmod(top, scores.shape[1])
     keep = cls < num_classes
     query, cls, conf = query[keep], cls[keep], flat[top][keep]
@@ -96,11 +96,20 @@ def _check(result):
 
 
 class TrtModel:
-    """載入 TensorRT 引擎，predict(rgb, threshold) → Detections。輸入、輸出的位置在建立時配置一次，之後重複用。"""
+    """載入 TensorRT 引擎，predict(rgb, threshold) → Detections。輸入、輸出的位置在建立時配置一次，之後重複用。
 
-    def __init__(self, engine_path):
+    spin：等 GPU 算完的時候 CPU 要不要原地空轉。CUDA 的預設在 Orin 上可能是空轉（官方文件：看電源模式決定），
+    每一幀都白白佔住一個核心二十幾毫秒，所以預設改成睡著等，GPU 算完再叫醒。兩種差多少用 bench 量。
+    stages：最近一次 predict() 各段花的時間 [s]（前處理、GPU（含資料進出）、後處理），偵測節點印在紀錄裡。
+    """
+
+    def __init__(self, engine_path, spin=False):
         import tensorrt as trt
         self.cudart = cudart = _cudart()
+        flag = cudart.cudaDeviceScheduleSpin if spin else cudart.cudaDeviceScheduleBlockingSync
+        err, = cudart.cudaSetDeviceFlags(flag)
+        if int(err) != 0:                   # 只影響 CPU 用量，不影響結果：設不了就照預設跑
+            print(f'cudaSetDeviceFlags 失敗（CUDA error {err}），等 GPU 的方式照預設', file=sys.stderr)
         meta = load_meta(engine_path)
         self.class_names = list(meta['class_names'])
         self.logger = trt.Logger(trt.Logger.WARNING)
@@ -126,13 +135,15 @@ class TrtModel:
         _, _, self.height, self.width = self.host[self.input].shape
         self.out_boxes = next(n for n in self.outputs if 'dets' in n)
         self.out_logits = next(n for n in self.outputs if 'labels' in n)
+        self.stages = (0.0, 0.0, 0.0)
 
     def infer(self, x):
         """前處理好的輸入 → (boxes Q×4, logits Q×C)。"""
         cudart = self.cudart
         h2d, d2h = cudart.cudaMemcpyKind.cudaMemcpyHostToDevice, cudart.cudaMemcpyKind.cudaMemcpyDeviceToHost
         inp = self.host[self.input]
-        np.copyto(inp, x, casting='same_kind')
+        if x is not inp:
+            np.copyto(inp, x, casting='same_kind')
         _check(cudart.cudaMemcpyAsync(self.device[self.input], inp.ctypes.data, inp.nbytes, h2d, self.stream))
         if not self.context.execute_async_v3(self.stream):
             raise RuntimeError('TensorRT 推論失敗')
@@ -143,8 +154,15 @@ class TrtModel:
         return self.host[self.out_boxes][0], self.host[self.out_logits][0]
 
     def predict(self, rgb, threshold):
-        boxes, logits = self.infer(preprocess(rgb, self.height, self.width))
-        return decode(boxes, logits, rgb.shape[1], rgb.shape[0], threshold, len(self.class_names))
+        t0 = time.perf_counter()
+        inp = self.host[self.input]
+        x = preprocess(rgb, self.height, self.width, inp if inp.dtype == np.float32 else None)
+        t1 = time.perf_counter()
+        boxes, logits = self.infer(x)
+        t2 = time.perf_counter()
+        det = decode(boxes, logits, rgb.shape[1], rgb.shape[0], threshold, len(self.class_names))
+        self.stages = (t1 - t0, t2 - t1, time.perf_counter() - t2)
+        return det
 
 
 def engine_path(onnx_path):

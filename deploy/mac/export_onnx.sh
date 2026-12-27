@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # 在 Mac 上把 RF-DETR 權重匯出成 ONNX（給 Jetson 轉 TensorRT）並驗證。產生的檔案、比對的方法同 ml/rfdetr/export_onnx.sh：
-#   deploy/mac/export_onnx.sh
+#   deploy/mac/export_onnx.sh [輸入邊長，預設 704]
 # 那支要 orca-perception 映像（arm64 要下載約 3 GB 的 CUDA 套件）；這裡用 py.sh 的 PyTorch，不需要 Docker。
 #
 # - 三個檔先放暫存資料夾，驗證通過才換掉 ml/rfdetr/weights/ 裡的：中途失敗時，update.sh 不會把新舊混在一起的檔案帶上船。
 # - 換了權重才跑：Mac 和 Ubuntu 匯出的 ONNX 內容一樣、位元組不同，Jetson 的 up.sh 會當成換了模型，重轉引擎（幾分鐘）。
 set -euo pipefail
+export SIZE=${1:-704}
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 WEIGHTS=$ROOT/ml/rfdetr/weights
@@ -39,7 +40,7 @@ CHECK=$ROOT/ml/rfdetr/check_export.py
 export ORCA_PERCEPTION=$ROOT/src/orca_perception
 cd "$WORK"
 on_cpu export.py
-on_cpu "$CHECK" reference images --out reference.json --weights model/checkpoint_best_total.pth
+on_cpu "$CHECK" reference images --size "$SIZE" --out reference.json --weights model/checkpoint_best_total.pth
 # Jetson 的容器把 docs/sim/reference 掛在 /images，up.sh 照這裡記的路徑找影像
 sed 's#"path": "images/#"path": "/images/#' reference.json > model/check_reference.json
 on_cpu "$CHECK" onnx model/rfdetr-large.onnx --ref model/check_reference.json --images images

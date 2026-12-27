@@ -72,6 +72,7 @@ deploy/autostart.sh enable                             # 開機自動起相機�
 - Jetson 上第一次 `up.sh` 時用 `build_engine` 轉成 FP16 引擎 `rfdetr-large.sm87.trt10.3.0.fp16.engine`，再跟 `check_reference.json` 比對（`ml/rfdetr/check_export.py`），對不上就停下來。引擎只能在同一種 GPU、同一版 TensorRT 上用，檔名帶這兩個，換了會自動重轉。驗證通過時把上面三個檔的指紋和映像的 ID 記在 `*.engine.checked`（都沒變的話 `up.sh` 就不用再開容器確認），之後指紋不同就是模型換過了，會自動重轉、重驗證。
 - 前後處理用 numpy 寫在 `src/orca_perception/orca_perception/rfdetr_trt.py`，照 rfdetr 1.12 的 `predict()`，Jetson 的映像不裝 torch。偵測節點看權重的副檔名選後端：`.pth` 是 PyTorch（筆電、模擬），`.onnx` 是 TensorRT（Jetson）。
 - 映像 `docker/perception-jetson.Dockerfile`：NVIDIA 的 `l4t-tensorrt:r10.3.0-runtime`（CUDA 12.6、TensorRT 10.3，跟 JetPack 6.2 同版）加 ROS 2 Humble。JetPack 6 的 nvidia runtime 只把驅動掛進容器，CUDA、TensorRT 要在映像裡。
+- CPU 這一側盡量少做事：前處理先在小的原圖上查表正規化，再直接縮放到模型的輸入緩衝區；等 GPU 時 CPU 睡著，不空轉；畫框、壓 JPEG 在另一條執行緒，不擋下一張推論；OpenCV 只用一條執行緒（參數 `cv_threads`）。模型的輸入也可以從 704 縮小到 640，GPU 會更快，準確度在測試圖片上一樣，見 [ml/rfdetr/README.md 的「輸入解析度」](../ml/rfdetr/README.md#輸入解析度)。改完跑 `src/orca_perception/test`，結果要跟原本的公式一樣。
 
 換了權重：在筆電上依序跑 `ml/rfdetr/export_onnx.sh`、`deploy/update.sh`、`deploy/up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `deploy/up.sh`。`fetch_weights.sh` 指定的版本換了的話，匯出之前先跑一次 `ml/rfdetr/fetch_weights.sh`（會蓋掉 `weights/` 裡自己訓練的 `.pth`）。
 
@@ -169,11 +170,68 @@ deploy/qgc.sh disable     # 改回 mavros 直接開 if00
 | 拍攝到 `/detections` | 約 106 ms | 約 90～97 ms |
 | 整機功耗 | 約 14 W | 約 18 W |
 
+這張表是 2026-12-25 改寫前處理、2026-12-26 改寫偵測節點之前量的，還沒重量。重量的方法見下面「量偵測的速度」。
+
 - 前視相機固定 15 fps 的理由見 [architecture.md 的「幀率」](architecture.md#幀率)。
-- 推論 39 ms 裡 GPU 約 22～24 ms，其餘是縮放與正規化（CPU）。這是改寫前處理之前量的；新的寫法在 Mac 的 arm64 容器裡快約 3 倍、結果一樣，Orin 上還沒重量。
+- 推論 39 ms 裡 GPU 約 22～24 ms，其餘是縮放與正規化（CPU）。
 - 25W 模式 GPU 被鎖在 408 MHz，會慢很多（[ml/rfdetr/README.md](../ml/rfdetr/README.md#jetson-orin-nx-實測2026-11-26)），所以 `install.sh` 設 MAXN、開機跑 `jetson_clocks`。
 - 飛控遙測：`imu/data`、`rel_alt`、`rc/out` 都是 20 Hz。
 - 引擎：轉檔 146 秒、62 MB，載入不到 1 秒。記憶體用約 3.5／15.6 GB。
+
+### 量偵測的速度
+
+**平常跑的時候**：偵測節點每 5 秒每台相機印一行，`docker compose logs --tail 20 object_detector`（在 `deploy/jetson` 裡），錄下來的 `/rosout` 也有：
+
+```
+camera_color_optical_frame: 15.0 fps, wait 45 ms, infer 28 ms (pre 3.0, gpu 24.0, post 0.5), total 74 ms, worst 101 ms
+```
+
+（上面的數字是格式範例。）`wait` 是拍攝到開始處理（曝光、USB、相機節點、傳輸、排隊），`total` 是拍攝到 `/detections` 發出去，`worst` 是這 5 秒最久的一次。兩台相機輪流用同一個模型，所以 `infer` 加上發布要在 33 ms 以內，兩台才都有 15 fps；超過時 `image_topics` 排在後面的那台掉得比較多（預設是底部相機），直接看各自的 fps，跟 `wait` 長短無關。
+
+**只量模型**：不需要相機，會把幾種設定各跑 10 秒，印每一段的時間和佔多少 CPU。
+
+```bash
+cd deploy/jetson
+docker compose stop object_detector
+docker compose run --rm object_detector ros2 run orca_perception bench
+docker compose start object_detector
+```
+
+「睡」和「轉」那兩行的 CPU 差多少，就是等 GPU 時不空轉省下來的。整機的 GPU、功耗、溫度另外開一個終端機看 `tegrastats`。
+
+## 前視相機的白平衡
+
+固定在 6500，不讓相機自己調（[`deploy/jetson/compose.yaml`](../deploy/jetson/compose.yaml) 的 `camera`）。追蹤層靠比桿子的顏色分紅黃藍，相機中途自己改顏色就不能比；之後錄來訓練模型的影片，顏色也要一致。曝光還是自動的。**還沒在真的相機上確認過**，只用驅動的程式接假的相機試過。
+
+- 岸上看畫面會偏黃，是正常的。
+- 6500 是還沒下水前選的：它是相機的上限，把水裡最弱的紅色放大最多。拿 110 張真實照片加上偏藍、偏黃試過，偵測找到的桿子和認錯顏色的比例都差不多，所以選多少對偵測影響不大。**選定之後就不要再改**，改了前後的影片不能放在一起比。
+- 只有 Jetson 這樣設。舊機體的 RPi 轉接（`deploy/rpi-relay/cam_relay.py`）還是自動白平衡。
+
+**改數值**：在筆電上改 `deploy/jetson/compose.yaml`，跑 `deploy/update.sh`，再到 Jetson 的 `deploy/jetson` 裡套用（`up.sh` 不會重開在跑的容器）。以下都在那個資料夾跑：
+
+```bash
+docker compose up -d camera
+```
+
+**看相機真正的設定**：D435i 要是自動 0、數值 6500。底部相機也可能列出來，不用管它。
+
+```bash
+docker compose exec -T camera bash -c 'for d in /dev/video*; do v4l2-ctl -d $d -l 2>/dev/null | grep white_balance && echo "↑ $d"; done'
+```
+
+不要用 `ros2 param get` 看：那是程式想要的值，相機沒收下時它照樣印 6500。
+
+**在水裡試別的值**：2800～6500、10 的倍數，一定要有小數點。馬上生效：
+
+```bash
+docker compose exec camera /entrypoint.sh ros2 param set /camera/camera rgb_camera.white_balance 5500.0
+```
+
+試完一定要重開相機，才會變回 `compose.yaml` 裡的值。這裡用 `up -d` 沒有用，設定沒改過它就不會重開：
+
+```bash
+docker compose restart camera
+```
 
 ## 踩過的坑
 
@@ -182,6 +240,7 @@ deploy/qgc.sh disable     # 改回 mavros 直接開 if00
 - **標記漏寫進 `markers.csv`**：Jetson 上 DDS 的配對比筆電慢，發布端看到訂閱者時，marker_log 那端可能還沒配對好。`Marker` 等訂閱者到齊後再等 0.3 秒才發。
 - **`import tensorrt` 在 docker build 時會失敗**：要主機的驅動函式庫（`libnvdla_compiler.so`），nvidia runtime 只在容器跑起來時掛進來。Dockerfile 只檢查檔案在不在。
 - **剛加進 docker 群組時，使用者的 systemd 沒有這個群組**：它是開機時啟動的，要重開機才會更新。`orca.service` 用 `sg docker` 跑，不用等重開機。
+- **`rs_launch.py` 會丟掉它不認得的參數**：只印一行黃色的警告，相機照樣起來，看起來像有設定。白平衡就是這樣，要寫在 `config_file` 裡；型別不對（要小數卻寫整數）也只有警告。寫在 `config_file` 裡也會印類似的警告（`in config file is not supported`），但值有傳進去，不用管它（2026-12-27，4.59.2）。
 - **D435i 接在 USB2 也能跑**：640×480 彩色 15～30 fps 夠用；要開深度影像就要接 USB3。
 - **別的程式會佔相機和飛控**：隊友的 `~/workspace/hw_check` 面板（已停用開機自啟，`systemctl --user enable orca-dashboard` 可以開回來）、`~/rfdetr_jetson/stream_rs.py`。跑 orca 時這些要關掉。
 

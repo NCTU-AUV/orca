@@ -27,6 +27,7 @@ AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、
 - `/camera/camera/color/image_raw`、`camera_info`：前視相機，名稱跟 `realsense2_camera` 預設一樣，換相機來源時下游不用改。`frame_id` 是 `camera_color_optical_frame`。
 - `/bottom_camera/image_raw`、`camera_info`：底部相機（水平視角 120°，USB 接 Jetson），`frame_id` 是 `bottom_camera_optical_frame`。模擬已經有；Jetson 上由 `bottom_camera` 服務（`usb_cam`，640×480 MJPEG）發，還沒校正，`camera_info` 是空的，`orca_mission` 先用標稱的 120° 換算（`config/orca.yaml` 的 `hfov`），校正後就用校正的。RPi 轉接沒有這一路。
 - `/detections`（`vision_msgs/Detection2DArray`）：`class_id` 是類別名稱，例如 `gate`、`red_drum`。前視、底部共用這個 topic，`header.frame_id` 分辨是哪一台相機，`header.stamp` 是拍攝時間；bbox 是原始影像的像素座標。
+- `/detections/raw`（`std_msgs/String`，JSON）：前視相機的，跟 `/detections` 同一次推論，多了分數低到 0.1 的框，和桿子、桶子量到的顏色。只給 `track_log` 記錄用，任務程式不讀；沒人訂閱（沒在錄影）時不會產生。格式見 [`detector.py`](../src/orca_perception/orca_perception/detector.py) 開頭。
 - `/ball_dropper/set_hold`（`std_srvs/SetBool`）：放球的電磁鐵，`true` 吸住、`false` 放開；`/ball_dropper/holding`（`std_msgs/Bool`，transient local）是目前的狀態。實機由 `orca_actuators` 的 `ball_dropper` 控制 Jetson 40-pin 的 GPIO，模擬由 `sim_dropper` 提供同一套介面，見 [src/orca_actuators/README.md](../src/orca_actuators/README.md)。
 - `/comms/flare_order`（`std_msgs/String`，transient local）：水下通訊收到的 flare 順序，例如 `R-B-Y`。`orca_mission` 訂閱（topic 名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）；模擬由 `sim_referee` 發，實機由水下通訊的節點發（還沒做）。
 - `/mission/status`（`std_msgs/String`，JSON，2 Hz）：行為樹目前跑到哪個節點、執行器的回饋、深度、航向、指令。

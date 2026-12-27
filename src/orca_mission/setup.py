@@ -23,5 +23,6 @@ setup(
     entry_points={'console_scripts': [
         'mission = orca_mission.node:main',
         'render_tree = orca_mission.bt.render:main',
+        'track_log = orca_mission.track_log:main',
     ]},
 )

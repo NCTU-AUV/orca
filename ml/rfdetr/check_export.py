@@ -65,7 +65,7 @@ def reference(args):
     out = {'class_names': names, 'images': {}}
     for path in images:
         rgb = load_rgb(path)
-        det = model.predict(Image.fromarray(rgb), threshold=LIST_THRESHOLD)
+        det = model.predict(Image.fromarray(rgb), threshold=LIST_THRESHOLD, shape=(args.size, args.size))
         out['images'][os.path.basename(path)] = {'path': path, 'detections': to_list(det, names)}
         n = sum(d['conf'] >= CHECK_THRESHOLD for d in out['images'][os.path.basename(path)]['detections'])
         print(f'  {os.path.basename(path)}: {n} 個框 ≥ {CHECK_THRESHOLD}')
@@ -136,6 +136,7 @@ def main():
     r.add_argument('images')
     r.add_argument('--out', required=True)
     r.add_argument('--weights', default='/model/checkpoint_best_total.pth')
+    r.add_argument('--size', type=int, default=704, help='輸入邊長，要跟匯出的 ONNX 一樣')
     for mode in ('onnx', 'trt'):
         c = sub.add_parser(mode)
         c.add_argument('model')

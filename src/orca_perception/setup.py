@@ -18,5 +18,6 @@ setup(
     entry_points={'console_scripts': [
         'detector = orca_perception.detector:main',
         'build_engine = orca_perception.rfdetr_trt:main',   # ONNX → 這台的 TensorRT 引擎（Jetson）
+        'bench = orca_perception.bench:main',               # 量推論每一段的時間和 CPU（Jetson）
     ]},
 )
