@@ -3,6 +3,7 @@
 要有 ROS（rclpy、sensor_msgs、vision_msgs），缺的環境整個檔案跳過；CI 設 ORCA_REQUIRE_ROS_TESTS=1，缺套件就算失敗。
 用獨立的 ROS_DOMAIN_ID：這些測試會往相機的 topic 發假影像，不能碰到船上在跑的系統。
 """
+import json
 import os
 import sys
 import time
@@ -16,6 +17,7 @@ try:
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     from sensor_msgs.msg import CompressedImage, Image
+    from std_msgs.msg import String
     from vision_msgs.msg import Detection2DArray
 
     from orca_perception import detector as module
@@ -102,6 +104,59 @@ def test_two_cameras(ros):
         bgr = cv2.imdecode(np.frombuffer(jpegs[name].data, np.uint8), cv2.IMREAD_COLOR)
         assert bgr.shape == (48, 64, 3) and abs(int(bgr[45, 2].mean()) - value) < 12      # 沒畫到的角落是原圖
         assert '1' in node.stats[name].line(1.0) and node.stats[name].n == 1
+
+
+def low_and_high(rgb, threshold):
+    """一根桿子兩個框：分數 0.75 和 0.2，跟真的模型一樣只給超過門檻的。"""
+    score = np.array([0.75, 0.2], np.float32)
+    keep = score > threshold
+    return Detections(np.array([[20, 5, 30, 45]] * 2, np.float32)[keep], np.array([1, 0])[keep], score[keep])
+
+
+def test_raw_has_low_scores_and_colours(ros):
+    """/detections/raw 多了分數低的框和顏色；/detections 還是只有超過 threshold 的。底部相機沒有 raw。"""
+    node, peer, model, until = ros
+    model.predict, node.names = low_and_high, ['red_flare', 'gate']
+    plain, raw = [], []
+    peer.create_subscription(Detection2DArray, '/detections', plain.append, 10)
+    peer.create_subscription(String, '/detections/raw', raw.append, 10)
+    pub = peer.create_publisher(Image, CAMERAS['front'][0], 1)
+    assert until(lambda: pub.get_subscription_count() and node.pub_det.get_subscription_count()
+                 and node.pub_raw.get_subscription_count())
+    sent = image(peer, 'front', 128)
+    sent.data = bytes([200, 100, 50]) * (64 * 48)                          # 三個數字不同：R、B 弄反了看得出來
+    pub.publish(sent)
+    assert until(lambda: plain and raw)
+    node.on_image(image(node, 'bottom', 200), (node.pub_det, node.pub_det))
+    assert until(lambda: len(plain) == 2) and not until(lambda: len(raw) > 1, 0.3)
+    assert [d.results[0].hypothesis.class_id for d in plain[0].detections] == ['gate']
+    rec = json.loads(raw[0].data)
+    assert rec['frame_id'] == 'front'
+    assert rec['stamp'] == pytest.approx(sent.header.stamp.sec + sent.header.stamp.nanosec / 1e9, abs=1e-5)
+    gate, pole = rec['boxes']
+    assert gate == ['gate', 0.75, 25.0, 25.0, 10.0, 40.0, None]             # 門不量顏色
+    assert pole[:6] == ['red_flare', 0.2, 25.0, 25.0, 10.0, 40.0]
+    assert pole[6] == pytest.approx([(v / 255) ** 2.2 for v in (200, 100, 50)], abs=1e-3)
+
+
+def test_colour_error_does_not_stop_detection(ros):
+    """量顏色壞掉，偵測照發。"""
+    node, peer, _, until = ros
+    tried, got = [], []
+
+    def raw_record(*args):
+        tried.append(1)
+        raise RuntimeError('boom')
+
+    node.raw_record = raw_record
+    peer.create_subscription(Detection2DArray, '/detections', got.append, 10)
+    peer.create_subscription(String, '/detections/raw', lambda m: None, 10)
+    pub = peer.create_publisher(Image, CAMERAS['front'][0], 1)
+    assert until(lambda: pub.get_subscription_count() and node.pub_det.get_subscription_count()
+                 and node.pub_raw.get_subscription_count())
+    for n in (1, 2):
+        pub.publish(image(peer, 'front', 40))
+        assert until(lambda: len(got) == n and len(tried) == n)
 
 
 def test_annotation_error_does_not_stop_detection(ros):

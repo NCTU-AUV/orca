@@ -5,6 +5,11 @@
            /camera/camera/color/image_raw   前視（D435i）
            /bottom_camera/image_raw         底部
     發布 /detections                      vision_msgs/Detection2DArray（header 沿用影像的）
+         /detections/raw                  std_msgs/String（JSON），同一次推論的結果，給追蹤紀錄（track_log）用。只有前視相機：
+           {"stamp": 拍攝時間 [s], "frame_id": 相機的 frame_id,
+            "boxes": [[類別, 分數, 中心 u, 中心 v, 寬, 高, 顏色], ...]}（像素）
+           跟 /detections 差在分數低到 raw_threshold 的也有（同一根桿子的紅、黃、藍分數要加起來看），
+           桿子、桶子多了量到的顏色 [R, G, B]（見 colour.py；量不出來、其他類別是 null）
          annotated_topics                 sensor_msgs/Image（畫好框，給人看），跟 image_topics 一一對應：
            /detections/image、/detections/bottom_image
          <annotated_topics>/compressed     sensor_msgs/CompressedImage（同一張畫好框的影像，JPEG；
@@ -14,10 +19,11 @@
 模型只載入一次，各相機的影像輪流推論；每台只處理最新的一幀（佇列深度 1），
 推論比相機慢時舊幀直接丟掉，延遲不會累積。沒接的相機不會有影像，不影響其他台。
 
-畫框的影像只在有人訂閱時才產生（原始、JPEG 各自判斷），沒人看就不花時間。畫框、壓 JPEG 在另一條執行緒做，
+/detections/raw 和畫框的影像只在有人訂閱時才產生（原始、JPEG 各自判斷），沒人看就不花時間。畫框、壓 JPEG 在另一條執行緒做，
 不佔推論的時間；來不及時每台相機只留最新的一張。
 
-參數：weights（/model/checkpoint_best_total.pth）、threshold（0.4）、
+參數：weights（/model/checkpoint_best_total.pth）、threshold（0.4）、raw_threshold（0.1）、
+      raw_topic（/camera/camera/color/image_raw：哪一台相機要發 /detections/raw）、
       image_topics、annotated_topics、publish_image（true）、jpeg_quality（80）、
       cv_threads（1：OpenCV 用幾條執行緒。影像小，多條省不了多少時間，CPU 卻多用將近一倍）
 
@@ -33,6 +39,7 @@
 兩種的前後處理一樣，結果只差在 FP16 的數值誤差（ml/rfdetr/check_export.py 驗證）。
 """
 
+import json
 import threading
 import time
 
@@ -43,7 +50,10 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CompressedImage, Image
+from std_msgs.msg import String
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
+
+from orca_perception import colour
 
 # 每個類別一個框色（BGR）
 COLORS = [(0, 200, 0), (0, 255, 255), (0, 128, 255), (0, 0, 255),
@@ -141,6 +151,8 @@ class Detector(Node):
         super().__init__('detector')
         weights = self.declare_parameter('weights', '/model/checkpoint_best_total.pth').value
         self.threshold = self.declare_parameter('threshold', 0.4).value
+        self.raw_threshold = min(self.threshold, self.declare_parameter('raw_threshold', 0.1).value)
+        raw_topic = self.declare_parameter('raw_topic', '/camera/camera/color/image_raw').value
         topics = list(self.declare_parameter(
             'image_topics', ['/camera/camera/color/image_raw', '/bottom_camera/image_raw']).value)
         annotated = list(self.declare_parameter(
@@ -158,6 +170,7 @@ class Detector(Node):
         self.get_logger().info(f'classes: {self.names}')
 
         self.pub_det = self.create_publisher(Detection2DArray, '/detections', 10)
+        self.pub_raw = self.create_publisher(String, '/detections/raw', 10)
         # 深度 1、best effort：推論比相機慢時只留最新一幀。
         # （qos_profile_sensor_data 的深度是 5，會排隊排出約 150 ms 的延遲）
         qos = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
@@ -165,7 +178,7 @@ class Detector(Node):
         for topic, out in zip(topics, annotated):
             pubs = (self.create_publisher(Image, out, 1),
                     self.create_publisher(CompressedImage, out + '/compressed', 1))
-            self.create_subscription(Image, topic, lambda m, p=pubs: self.on_image(m, p), qos)
+            self.create_subscription(Image, topic, lambda m, p=pubs, r=topic == raw_topic: self.on_image(m, p, r), qos)
 
         self.annotator = Annotator(self.annotate, lambda e: self.get_logger().error(
             f'annotated image: {e}', throttle_duration_sec=5))
@@ -174,7 +187,7 @@ class Detector(Node):
         self.create_timer(5.0, self.report)
         self.get_logger().info(f'waiting for images on {", ".join(topics)}')
 
-    def on_image(self, msg, pubs):
+    def on_image(self, msg, pubs, raw_wanted=False):
         t0 = time.time()
         if msg.encoding not in ('rgb8', 'bgr8'):
             self.get_logger().warn(f'unsupported encoding {msg.encoding}', throttle_duration_sec=5)
@@ -185,21 +198,23 @@ class Detector(Node):
         rgb = img if msg.encoding == 'rgb8' else cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
         t1 = time.time()
-        det = self.model.predict(rgb, self.threshold)
+        found = self.model.predict(rgb, self.raw_threshold)
         t2 = time.time()
+        raw = list(zip(found.xyxy.tolist(), found.class_id.tolist(), found.confidence.tolist()))
+        det = [d for d in raw if d[2] > self.threshold]     # 跟直接用這個門檻推論的結果一樣
 
         out = Detection2DArray()
         out.header = msg.header
-        for (x1, y1, x2, y2), cid, conf in zip(det.xyxy, det.class_id, det.confidence):
+        for (x1, y1, x2, y2), cid, conf in det:
             d = Detection2D()
             d.header = msg.header
-            d.bbox.center.position.x = float(x1 + x2) / 2
-            d.bbox.center.position.y = float(y1 + y2) / 2
-            d.bbox.size_x = float(x2 - x1)
-            d.bbox.size_y = float(y2 - y1)
+            d.bbox.center.position.x = (x1 + x2) / 2
+            d.bbox.center.position.y = (y1 + y2) / 2
+            d.bbox.size_x = x2 - x1
+            d.bbox.size_y = y2 - y1
             h = ObjectHypothesisWithPose()
-            h.hypothesis.class_id = self.names[int(cid)]
-            h.hypothesis.score = float(conf)
+            h.hypothesis.class_id = self.names[cid]
+            h.hypothesis.score = conf
             d.results.append(h)
             out.detections.append(d)
         self.pub_det.publish(out)
@@ -207,8 +222,24 @@ class Detector(Node):
         taken = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
         self.stats.setdefault(camera, Stats()).add(
             t0 - taken, t2 - t1, time.time() - taken, getattr(self.model, 'stages', None))
+        if raw_wanted and self.pub_raw.get_subscription_count():    # 在 /detections 之後：量顏色不拖慢任務，出錯也不影響
+            try:
+                self.pub_raw.publish(String(data=json.dumps(self.raw_record(rgb, raw, taken, camera))))
+            except Exception as e:
+                self.get_logger().error(f'/detections/raw 發不出去：{e!r}', throttle_duration_sec=5.0)
         if self.publish_image and any(p.get_subscription_count() for p in pubs):
             self.annotator.put(camera, rgb, det, msg.header, pubs)
+
+    def raw_record(self, rgb, raw, taken, camera):
+        """/detections/raw 的內容，格式見檔頭。"""
+        boxes = []
+        for (x1, y1, x2, y2), cid, conf in raw:
+            name = self.names[cid]
+            pole = name.endswith('_flare')
+            rgb_seen = colour.measure(rgb, (x1, y1, x2, y2), pole) if pole or name.endswith('_drum') else None
+            boxes.append([name, round(conf, 3), *(round(v, 1) for v in (
+                (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1)), rgb_seen])
+        return {'stamp': taken, 'frame_id': camera, 'boxes': boxes}
 
     def annotate(self, rgb, det, header, pubs):
         """畫框的影像（原始、JPEG 各自有人訂閱才做）。在 Annotator 的執行緒跑。"""
@@ -223,11 +254,11 @@ class Detector(Node):
 
     def draw(self, rgb, det):
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        for (x1, y1, x2, y2), cid, conf in zip(det.xyxy, det.class_id, det.confidence):
-            c = COLORS[int(cid) % len(COLORS)]
+        for (x1, y1, x2, y2), cid, conf in det:
+            c = COLORS[cid % len(COLORS)]
             p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
             cv2.rectangle(bgr, p1, p2, c, 2)
-            label = f'{self.names[int(cid)]} {conf:.2f}'
+            label = f'{self.names[cid]} {conf:.2f}'
             cv2.putText(bgr, label, (p1[0], max(p1[1] - 6, 12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, c, 1, cv2.LINE_AA)
         return bgr
