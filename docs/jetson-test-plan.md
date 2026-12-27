@@ -88,6 +88,22 @@ ssh -t $JETSON 'cd workspace/orca/deploy/jetson && docker compose logs -f --tail
 
 做完把相機插回去，跑 `deploy/up.sh`。
 
+前視相機的白平衡改成固定的（[jetson.md](jetson.md#前視相機的白平衡)）。先套用，再看相機真正的設定：
+
+```bash
+ssh $JETSON 'cd workspace/orca/deploy/jetson && docker compose up -d camera'
+```
+
+```bash
+ssh $JETSON 'cd workspace/orca/deploy/jetson && docker compose exec -T camera bash -c "for d in /dev/video*; do v4l2-ctl -d \$d -l 2>/dev/null | grep white_balance && echo \$d; done"'
+```
+
+| 編號 | 做什麼 | 應該看到 | 結果 |
+|---|---|---|---|
+| 2.6 | 跑上面兩行（相機起來要等幾秒） | 有一台是自動 `value=0`、數值 `value=6500`（另一台可能是底部相機） | |
+| 2.7 | `deploy/view.sh` 看前視相機，對著白紙。拿一塊藍色或紅色的東西占滿畫面 10 秒，再拿開 | 畫面偏黃是正常的；亮度變一下也正常（曝光還是自動的）。等亮度穩定後，白紙的顏色跟之前一樣 | |
+| 2.8 | 拔掉前相機再插回去，再跑第二行 | 跟 2.6 一樣 | |
+
 ## 3. 鍵盤操控
 
 ```bash

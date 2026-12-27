@@ -63,20 +63,20 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - /dev:/dev
       - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
+    # 白平衡固定，不讓相機自己調：追蹤層靠比桿子的顏色分紅黃藍，要整趟、每一趟都一樣才能比（orca_mission/README.md）。
+    # 6500 是相機的上限，把水裡最弱的紅色放大最多。岸上看會偏黃，偵測不受影響（110 張真實照片加上偏色試過）。
+    # - 要經 config_file：直接寫成 rs_launch.py 的參數會被丟掉。兩種寫法都會印 not supported 的警告，config_file 的有傳進去
+    # - 要寫小數，2800～6500、10 的倍數：寫成整數 6500 不會套用
+    # 改了要跑 docker compose up -d camera。看相機真正的設定、在水裡試別的值：docs/jetson.md 的「前視相機的白平衡」
     command:
-      - ros2
-      - launch
-      - realsense2_camera
-      - rs_launch.py
-      - camera_namespace:=camera
-      - camera_name:=camera
-      - enable_color:=true
-      - enable_depth:=false
-      - enable_infra1:=false
-      - enable_infra2:=false
-      - enable_gyro:=false
-      - enable_accel:=false
-      - rgb_camera.color_profile:=640,480,15
+      - bash
+      - -c
+      - >-
+        echo '{rgb_camera.enable_auto_white_balance: false, rgb_camera.white_balance: 6500.0}' > /tmp/color.yaml
+        && exec ros2 launch realsense2_camera rs_launch.py config_file:=/tmp/color.yaml
+        camera_namespace:=camera camera_name:=camera
+        enable_color:=true enable_depth:=false enable_infra1:=false enable_infra2:=false
+        enable_gyro:=false enable_accel:=false rgb_camera.color_profile:=640,480,15
 
   # 底部相機：USB UVC 相機（lihappe8 USB 2.0 Camera）→ /bottom_camera/image_raw、camera_info
   # （.../compressed 是 JPEG，Foxglove 看這個）。frame_id 同模擬，object_detector 不用改。

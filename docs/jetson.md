@@ -199,6 +199,40 @@ docker compose start object_detector
 
 「睡」和「轉」那兩行的 CPU 差多少，就是等 GPU 時不空轉省下來的。整機的 GPU、功耗、溫度另外開一個終端機看 `tegrastats`。
 
+## 前視相機的白平衡
+
+固定在 6500，不讓相機自己調（[`deploy/jetson/compose.yaml`](../deploy/jetson/compose.yaml) 的 `camera`）。追蹤層靠比桿子的顏色分紅黃藍，相機中途自己改顏色就不能比；之後錄來訓練模型的影片，顏色也要一致。曝光還是自動的。**還沒在真的相機上確認過**，只用驅動的程式接假的相機試過。
+
+- 岸上看畫面會偏黃，是正常的。
+- 6500 是還沒下水前選的：它是相機的上限，把水裡最弱的紅色放大最多。拿 110 張真實照片加上偏藍、偏黃試過，偵測找到的桿子和認錯顏色的比例都差不多，所以選多少對偵測影響不大。**選定之後就不要再改**，改了前後的影片不能放在一起比。
+- 只有 Jetson 這樣設。舊機體的 RPi 轉接（`deploy/rpi-relay/cam_relay.py`）還是自動白平衡。
+
+**改數值**：在筆電上改 `deploy/jetson/compose.yaml`，跑 `deploy/update.sh`，再到 Jetson 的 `deploy/jetson` 裡套用（`up.sh` 不會重開在跑的容器）。以下都在那個資料夾跑：
+
+```bash
+docker compose up -d camera
+```
+
+**看相機真正的設定**：D435i 要是自動 0、數值 6500。底部相機也可能列出來，不用管它。
+
+```bash
+docker compose exec -T camera bash -c 'for d in /dev/video*; do v4l2-ctl -d $d -l 2>/dev/null | grep white_balance && echo "↑ $d"; done'
+```
+
+不要用 `ros2 param get` 看：那是程式想要的值，相機沒收下時它照樣印 6500。
+
+**在水裡試別的值**：2800～6500、10 的倍數，一定要有小數點。馬上生效：
+
+```bash
+docker compose exec camera /entrypoint.sh ros2 param set /camera/camera rgb_camera.white_balance 5500.0
+```
+
+試完一定要重開相機，才會變回 `compose.yaml` 裡的值。這裡用 `up -d` 沒有用，設定沒改過它就不會重開：
+
+```bash
+docker compose restart camera
+```
+
 ## 踩過的坑
 
 - **改了 `MAV1_*` 要重開飛控**：遙測頻率寫進參數後不會馬上生效，重開才會。重開後 mavros 自己會重新連上，`fc_adapter` 不用重開。
@@ -206,6 +240,7 @@ docker compose start object_detector
 - **標記漏寫進 `markers.csv`**：Jetson 上 DDS 的配對比筆電慢，發布端看到訂閱者時，marker_log 那端可能還沒配對好。`Marker` 等訂閱者到齊後再等 0.3 秒才發。
 - **`import tensorrt` 在 docker build 時會失敗**：要主機的驅動函式庫（`libnvdla_compiler.so`），nvidia runtime 只在容器跑起來時掛進來。Dockerfile 只檢查檔案在不在。
 - **剛加進 docker 群組時，使用者的 systemd 沒有這個群組**：它是開機時啟動的，要重開機才會更新。`orca.service` 用 `sg docker` 跑，不用等重開機。
+- **`rs_launch.py` 會丟掉它不認得的參數**：只印一行黃色的警告，相機照樣起來，看起來像有設定。白平衡就是這樣，要寫在 `config_file` 裡；型別不對（要小數卻寫整數）也只有警告。寫在 `config_file` 裡也會印類似的警告（`in config file is not supported`），但值有傳進去，不用管它（2026-12-27，4.59.2）。
 - **D435i 接在 USB2 也能跑**：640×480 彩色 15～30 fps 夠用；要開深度影像就要接 USB3。
 - **別的程式會佔相機和飛控**：隊友的 `~/workspace/hw_check` 面板（已停用開機自啟，`systemctl --user enable orca-dashboard` 可以開回來）、`~/rfdetr_jetson/stream_rs.py`。跑 orca 時這些要關掉。
 
