@@ -1,0 +1,19 @@
+# 讓 ArduSub（4.7.2）用 DVL 的速度做水平定位，POSHOLD 才進得去。說明見 README.md
+
+# 收 MAVLink 送來的速度（VISION_POSITION_DELTA）。改了要重開飛控
+VISO_TYPE         1
+
+# 速度送到飛控時已經是多久以前的 [ms]：DVL 自己 143（DF21 的 DT2，2026-12-12 實測），加上傳輸。
+# 一定要小於 200：到了 200，EKF 會一直覺得資料太舊，永遠不開始用
+VISO_DELAY_MS     150
+
+# 水平速度用外部的（6），水平位置沒有來源（0），由速度累加。高度照舊用深度計（1）
+EK3_SRC1_POSXY    0
+EK3_SRC1_VELXY    6
+EK3_SRC1_POSZ     1
+EK3_SRC1_VELZ     0
+
+# DVL 相對飛控 IMU 的位置 [m]：前、右、下為正。沒設對的話，原地轉彎會被當成平移。要量實際的船再改
+VISO_POS_X        0
+VISO_POS_Y        0
+VISO_POS_Z        0.2
