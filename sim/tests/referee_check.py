@@ -271,7 +271,7 @@ class Check(Node):
         self.expect('碰到導航門扣 2 分', 'penalty_gate', points=-2)
         v = self.vehicle_arena()
         self.record('導航門的柱子把船擋住', v[1] < gate[1], f'船在 arena y = {v[1]:.2f}，門在 y = {gate[1]:.2f}')
-        # 橫桿（水面下 0.52 m）：z = -0.71 時只碰得到浮力體高出 CAD 外框的那 7 cm，外框在桿子底下約 3 cm。
+        # 橫桿（水面下 0.52 m）：z = -0.71 時碰到的是浮力體高出車角、厚樑的那 6 cm（正面還有把手）。
         # 推力不要加大：桿子勾住船頂會讓船傾斜，傾太多外框的邊緣也會碰到，就測不到這一段了。
         # 要在放球之前做：球放掉後 HOLD_Z 抵銷不完浮力，船會慢慢上浮，高度就不對了
         for n, (way, heading) in enumerate((('正面', math.pi / 2), ('側面', 0.0)), start=2):
@@ -289,7 +289,7 @@ class Check(Node):
         self.record('/comms/flare_order 收到同一個順序', self.announced == code, f'收到 {self.announced!r}')
 
         # 池底、池壁：各扣 5 分（y = 10：橘色 flare 的區域與門的線之間，隨機佈局也不會有道具）
-        self.teleport(36.0, 10.0, -1.7, math.pi / 2)
+        self.teleport(36.0, 10.0, -1.6, math.pi / 2)
         self.push(fz=-40, seconds=2.0)
         self.expect('碰到池底扣 5 分', 'penalty_floor_wall', what='floor', points=-5)
         self.teleport(49.0, 10.0, -1.0, 0.0)
@@ -355,7 +355,7 @@ class Check(Node):
         # 池底碰 5 次 abort
         self.reset()
         for i in range(5):
-            self.teleport(36.0, 10.0, -1.75, math.pi / 2)
+            self.teleport(36.0, 10.0, -1.65, math.pi / 2)
             self.push(fz=-40, seconds=1.2)
             self.teleport(36.0, 10.0, -1.2, math.pi / 2)
             self.spin(0.8)
@@ -363,7 +363,7 @@ class Check(Node):
 
         # 壓在池底超過 10 秒 abort
         self.reset()
-        self.teleport(36.0, 10.0, -1.75, math.pi / 2)
+        self.teleport(36.0, 10.0, -1.65, math.pi / 2)
         self.push(fz=-40)
         self.expect('壓在池底累計超過 10 秒 abort', 'abort', 16.0, reason='floor_wall_time')
         self.clear()
@@ -373,7 +373,7 @@ class Check(Node):
         # 起點那面牆邊的池底只有 1.28 m 深：下潛只推 0.7 秒（約到 0.7 m），推太久會碰到池底（資格賽失敗）
         P = self.props
         gate = P['q_gate_2']
-        start = self.vehicle_arena() or (0.248, 12.2, -0.21)
+        start = self.vehicle_arena() or (0.280, 12.2, -0.21)
         home = (start[0], start[1], -0.2)
 
         def go_home():
@@ -415,7 +415,7 @@ class Check(Node):
 
         # 碰到池底、池壁：失敗
         go_home()
-        self.teleport(5.0, 12.0, -1.2, 0.0)
+        self.teleport(5.0, 12.0, -1.0, 0.0)
         self.push(fz=-40, seconds=2.5)
         self.expect('碰到池底：失敗', 'qualification_failed', reason='touched_floor')
         go_home()

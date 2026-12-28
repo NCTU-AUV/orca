@@ -384,7 +384,7 @@ def surface(gate=True, touched=False, dx=0.0):
 def test_surfacing():
     assert surface().score == 15 + 5 + 20
     assert surface(touched=True).score == 15 + 5
-    assert surface(dx=0.8).score == 15 + 5                  # 船身超出框（內緣的一半約 0.95 m、半個船長 0.25 m）
+    assert surface(dx=0.8).score == 15 + 5                  # 船身超出框（內緣的一半約 0.95 m、半個船長 0.28 m）
     assert surface(gate=False).score == 5
 
 

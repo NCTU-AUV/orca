@@ -1,12 +1,16 @@
 <?xml version="1.0"?>
 <!--
   Orca 載具：船體、浮力體、阻力、8 顆推進器。
-  外觀與推進器位置取自 CAD「外殼重作版組合件.SLDASM」（ORCA AUV 5.0）：tools/cad/sldasm_mesh.py
-  從組合件讀出網格（meshes/*.stl，零件座標）與各零件的姿態。CAD 沒有電子艙內容物，
-  質量、慣量、浮力、阻力係數仍是 https://github.com/NCTU-AUV/SAUVC-Simulation 的 models/orca_auv 的估計值。
+  外觀與推進器位置取自 CAD（ORCA AUV 5.0）：
+    外殼、推進器、壓克力艙  「外殼重作版組合件.SLDASM」，tools/cad/sldasm_mesh.py 讀出網格（零件座標）與姿態。
+                          側板連同推進器往左右各移 13.5 mm：組合件裡的側板會撞到底座的柱子，實車比較寬。
+    底座、DVL、車頂零件    「防傾斜零件」的 STEP（2026-12-27 版：側桿和柱子下端齊平、沒有腳墊），tools/cad/step_mesh.py。
+  CAD 沒有電子艙內容物，質量、慣量、浮力、阻力係數仍是 https://github.com/NCTU-AUV/SAUVC-Simulation 的
+  models/orca_auv 的估計值，加了底座、DVL、車頂零件之後也沒有改（實車還沒秤重、沒量重心）。
 
-  座標：機體 FLU（x 前、y 左、z 上），原點 = CAD 整台外框的中心（長 0.500、寬 0.483、高 0.283 m），
-  並假設質心就在這裡（還沒實測）。CAD 前後對稱，看不出哪一端是船頭，這裡取組合件的 +Z 為船頭、+Y 為上。
+  座標：機體 FLU（x 前、y 左、z 上），原點 = 外殼加推進器的外框中心（長 0.500、寬 0.510、高 0.283 m），
+  並假設質心就在這裡（還沒實測）。組合件的 -Z 是船頭、+Y 是上。整台含底座、車頂零件：長 0.564、寬 0.510、
+  高 0.485 m，最低 z = -0.291（柱子下端），最高 z = 0.194（把手）。
   浮力體（main_body_buoyancy）中心在質心上方 0.115 m，浮心高於重心，靜止時自動回正。
   推進器 0-3 垂直、4-7 水平（與 x 軸夾 45 度）；推力沿各自 joint 的 x 軸。位置 = CAD 裡 T200 零件的外框中心。
   推力：ArduPilotPlugin 送 PWM 到 /model/orca/joint/thruster_N_joint/cmd_pwm，orca::ThrustCurve 依 T200 推力表
@@ -31,7 +35,7 @@
         <geometry><cylinder><radius>0.1953125</radius><length>0.200263</length></cylinder></geometry>
       </collision>
 
-      <!-- 浮力體的接觸也要回報：它比 orca_cam 的碰撞外框（bumper_link）高出約 7 cm，細的橫桿（資格賽門的浮桿、
+      <!-- 浮力體的接觸也要回報：它的頂面比 orca_cam 的碰撞外框（bumper_link）高：比車角、厚樑高約 6 cm，比把手高約 2 cm。細的橫桿（資格賽門的浮桿、
            起始區與 Surfacing Square 的浮框、導航門的橫桿）可能只碰到這一段，船被擋住但外框沒有接觸。
            跟 bumper_link 發到同一個 topic，sim/referee.py 不用改，事件的 vehicle_part 會是 main_body_buoyancy。
            contact sensor 只能列同一個 link 的 collision，所以寫在這裡。沒有 Contact 系統的世界（orca_pool.sdf）不受影響。 -->
@@ -43,83 +47,112 @@
         </contact>
       </sensor>
 
-      <!-- 外觀：CAD 的網格，pose 由 tools/cad/sldasm_mesh.py 印出。推進器的外殼也放在 base_link
+      <!-- 外殼、推進器、壓克力艙：CAD 的網格，pose 由 tools/cad/sldasm_mesh.py 印出。推進器的外殼也放在 base_link
            （thruster_N link 會隨螺旋槳轉，不放 visual）。 -->
       <visual name="side_panel_left">
-        <pose>-0.4 0.0468 0 1.5707963268 0 1.5707963268</pose>
+        <pose>-0.4 0.0603 0 1.5707963268 0 1.5707963268</pose>
         <geometry><mesh><uri>model://orca/meshes/side_panel.stl</uri></mesh></geometry>
-        <material><diffuse>0.8 0.8 0.82 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+        <material><diffuse>0.1 0.1 0.11 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="side_panel_right">
-        <pose>0.4 -0.0468 0 1.5707963268 0 -1.5707963268</pose>
+        <pose>0.4 -0.0603 0 1.5707963268 0 -1.5707963268</pose>
         <geometry><mesh><uri>model://orca/meshes/side_panel.stl</uri></mesh></geometry>
-        <material><diffuse>0.8 0.8 0.82 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+        <material><diffuse>0.1 0.1 0.11 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="tube">
-        <pose>-0.1987 0 0.0064 1.5707963268 0 0</pose>
+        <pose>0.1987 0 0.0064 1.5707963268 0 3.1415926536</pose>
         <geometry><mesh><uri>model://orca/meshes/tube.stl</uri></mesh></geometry>
         <material><diffuse>0.75 0.85 0.95 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
         <transparency>0.6</transparency>
       </visual>
       <visual name="ring_0">
-        <pose>-0.1538 0 0.0064 1.5489 0 3.1415926536</pose>
+        <pose>0.1538 0 0.0064 1.5489 0 0</pose>
         <geometry><mesh><uri>model://orca/meshes/ring.stl</uri></mesh></geometry>
         <material><diffuse>0.65 0.65 0.7 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="ring_1">
-        <pose>-0.1538 0 0.0064 -1.5927 0 3.1415926536</pose>
+        <pose>0.1538 0 0.0064 -1.5927 0 0</pose>
         <geometry><mesh><uri>model://orca/meshes/ring.stl</uri></mesh></geometry>
         <material><diffuse>0.65 0.65 0.7 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="ring_2">
-        <pose>0.151 0 0.0064 1.4763 0 3.1415926536</pose>
+        <pose>-0.151 0 0.0064 1.4763 0 0</pose>
         <geometry><mesh><uri>model://orca/meshes/ring.stl</uri></mesh></geometry>
         <material><diffuse>0.65 0.65 0.7 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="ring_3">
-        <pose>0.151 0 0.0064 -1.6653 0 3.1415926536</pose>
+        <pose>-0.151 0 0.0064 -1.6653 0 0</pose>
         <geometry><mesh><uri>model://orca/meshes/ring.stl</uri></mesh></geometry>
         <material><diffuse>0.65 0.65 0.7 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_0">
-        <pose>0.055 0.1933 0.0053 0 0 3.1415926536</pose>
+        <pose>0.055 0.2068 0.0053 0 0 3.1415926536</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_1">
-        <pose>0.055 -0.1933 0.0053 0 0 0</pose>
+        <pose>0.055 -0.2068 0.0053 0 0 0</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_2">
-        <pose>-0.055 0.1933 0.0053 0 0 3.1415926536</pose>
+        <pose>-0.055 0.2068 0.0053 0 0 3.1415926536</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_3">
-        <pose>-0.055 -0.1933 0.0053 0 0 0</pose>
+        <pose>-0.055 -0.2068 0.0053 0 0 0</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_4">
-        <pose>0.1927 0.1711 -0.0023 1.5707963268 0 0.7853981634</pose>
+        <pose>0.1927 0.1846 -0.0023 1.5707963268 0 0.7853981634</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_5">
-        <pose>0.1927 -0.1711 -0.0023 1.5707963268 0 2.3561944902</pose>
+        <pose>0.1927 -0.1846 -0.0023 1.5707963268 0 2.3561944902</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_6">
-        <pose>-0.1927 0.1711 -0.0023 1.5707963268 0 -0.7853981634</pose>
+        <pose>-0.1927 0.1846 -0.0023 1.5707963268 0 -0.7853981634</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
       <visual name="t200_7">
-        <pose>-0.1927 -0.1711 -0.0023 1.5707963268 0 -2.3561944902</pose>
+        <pose>-0.1927 -0.1846 -0.0023 1.5707963268 0 -2.3561944902</pose>
         <geometry><mesh><uri>model://orca/meshes/t200.stl</uri></mesh></geometry>
         <material><diffuse>0.08 0.08 0.1 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+      </visual>
+
+      <!-- 底座、DVL、車頂零件：tools/cad/step_mesh.py 從 STEP 產生，網格已經在機體座標上，不用 pose -->
+      <visual name="base_frame">
+        <geometry><mesh><uri>model://orca/meshes/base_frame.stl</uri></mesh></geometry>
+        <material><diffuse>0.65 0.65 0.7 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+      </visual>
+      <visual name="dvl">
+        <geometry><mesh><uri>model://orca/meshes/dvl.stl</uri></mesh></geometry>
+        <material><diffuse>0.22 0.22 0.25 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+      </visual>
+      <visual name="roof">
+        <geometry><mesh><uri>model://orca/meshes/roof.stl</uri></mesh></geometry>
+        <material><diffuse>0.1 0.1 0.11 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+      </visual>
+      <visual name="handles">
+        <geometry><mesh><uri>model://orca/meshes/handles.stl</uri></mesh></geometry>
+        <material><diffuse>0.1 0.1 0.11 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+      </visual>
+      <!-- 車頂前、後橫桿（2020 鋁擠，長 28 cm），厚樑鎖在上面 -->
+      <visual name="top_crossbar_front">
+        <pose>0.15 0 0.1197 0 0 0</pose>
+        <geometry><box><size>0.02 0.28 0.02</size></box></geometry>
+        <material><diffuse>0.65 0.65 0.7 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
+      </visual>
+      <visual name="top_crossbar_rear">
+        <pose>-0.15 0 0.1197 0 0 0</pose>
+        <geometry><box><size>0.02 0.28 0.02</size></box></geometry>
+        <material><diffuse>0.65 0.65 0.7 1</diffuse><specular>0.2 0.2 0.2 1</specular></material>
       </visual>
 
       <!-- ArduPilotPlugin 必需：JSON 封包的陀螺儀與加速度取自這顆 IMU。
@@ -146,7 +179,7 @@
     </plugin>
 
     <link name="thruster_0">
-      <pose relative_to="base_link">0.055 0.193 0.0163 0 1.5707963268 0</pose>
+      <pose relative_to="base_link">0.055 0.2065 0.0163 0 1.5707963268 0</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>
@@ -164,7 +197,7 @@
       <thrust_coefficient>1.0</thrust_coefficient>
     </plugin>
     <link name="thruster_1">
-      <pose relative_to="base_link">0.055 -0.193 0.0163 0 1.5707963268 0</pose>
+      <pose relative_to="base_link">0.055 -0.2065 0.0163 0 1.5707963268 0</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>
@@ -182,7 +215,7 @@
       <thrust_coefficient>1.0</thrust_coefficient>
     </plugin>
     <link name="thruster_2">
-      <pose relative_to="base_link">-0.055 0.193 0.0163 0 1.5707963268 0</pose>
+      <pose relative_to="base_link">-0.055 0.2065 0.0163 0 1.5707963268 0</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>
@@ -200,7 +233,7 @@
       <thrust_coefficient>1.0</thrust_coefficient>
     </plugin>
     <link name="thruster_3">
-      <pose relative_to="base_link">-0.055 -0.193 0.0163 0 1.5707963268 0</pose>
+      <pose relative_to="base_link">-0.055 -0.2065 0.0163 0 1.5707963268 0</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>
@@ -218,7 +251,7 @@
       <thrust_coefficient>1.0</thrust_coefficient>
     </plugin>
     <link name="thruster_4">
-      <pose relative_to="base_link">0.2005 0.1633 -0.002 0 0 -0.7853981634</pose>
+      <pose relative_to="base_link">0.2005 0.1768 -0.002 0 0 -0.7853981634</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>
@@ -236,7 +269,7 @@
       <thrust_coefficient>1.0</thrust_coefficient>
     </plugin>
     <link name="thruster_5">
-      <pose relative_to="base_link">0.2005 -0.1633 -0.002 0 0 0.7853981634</pose>
+      <pose relative_to="base_link">0.2005 -0.1768 -0.002 0 0 0.7853981634</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>
@@ -254,7 +287,7 @@
       <thrust_coefficient>1.0</thrust_coefficient>
     </plugin>
     <link name="thruster_6">
-      <pose relative_to="base_link">-0.2005 0.1633 -0.002 0 0 0.7853981634</pose>
+      <pose relative_to="base_link">-0.2005 0.1768 -0.002 0 0 0.7853981634</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>
@@ -272,7 +305,7 @@
       <thrust_coefficient>1.0</thrust_coefficient>
     </plugin>
     <link name="thruster_7">
-      <pose relative_to="base_link">-0.2005 -0.1633 -0.002 0 0 -0.7853981634</pose>
+      <pose relative_to="base_link">-0.2005 -0.1768 -0.002 0 0 -0.7853981634</pose>
       <inertial>
         <mass>0.427</mass>
         <inertia><ixx>0.0006</ixx><iyy>0.0003</iyy><izz>0.0003</izz></inertia>

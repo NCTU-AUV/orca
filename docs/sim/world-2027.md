@@ -31,7 +31,7 @@
 | 紅／黃／藍 flare | 高約 80 cm、直徑約 1.6 cm，頂端一顆高爾夫球 | 硬桿插在 13 cm 的同色圓底盤上，**沒有固定、沒有浮力**：撞了會晃、會倒、會被推走，不會回正。球擱在 6 顆小球排成的球座上，桿子歪約 10° 球就掉 | `flare_red`、`flare_yellow`、`flare_blue` |
 | 綠墊 | 8 × 2 m | 同左，偏黃的亮綠色（實拍）。沒有碰撞（貼著池底，碰到等於碰池底） | `target_mat` |
 | drum | 直徑 60 cm、深 30 cm，一藍三紅，一個紅的裝 45 kHz pinger | 上寬下窄的塑膠盆（盆口 60、盆底 52 cm），碰撞是一圈 box，球掉得進去、留得住。pinger 只有外觀 | `drum_blue`、`drum_red`、`drum_red_pinger` |
-| 球 | 直徑 3.5～4.5 cm、200 g 以內 | 直徑 4 cm、200 g，掛在船底（電磁鐵），放開就沉 | `dropper_ball` |
+| 球 | 直徑 3.5～4.5 cm、200 g 以內 | 直徑 4 cm、200 g，掛在底座前下橫桿的前緣（電磁鐵；實機位置還沒量），放開就沉 | `dropper_ball` |
 | Surfacing Square | 200 × 200 cm 浮框，下方約 30 cm 掛藍色標記 | 外緣 200 cm 的白色浮框，四個角各一根 30 cm 的藍色標記（官方只有側視圖，放在四角是假設）。static | `surfacing_square` |
 
 泳池、水、門、flare、drum 由 [`tools/sim/gen_assets.py`](../../tools/sim/gen_assets.py) 產生（貼圖、mesh、SDF）；要改尺寸、顏色就改那支再重跑，不要手改產生出來的 SDF。
@@ -142,7 +142,7 @@ docker compose exec sim_referee bash -ic 'ros2 topic echo /sim/referee/events'
 | `ball_in_drum` | 球停在 drum 裡：藍 30、裝 pinger 的紅 50、其他紅 10（只算第一顆） | 球靜止後在 drum 內側的圓柱範圍內；停在外面發 `ball_missed` |
 | `surfaced` | 上浮 +5，這次結束；過門後在 Surfacing Square 內上浮且整趟沒碰到框，再 +20 | 船下潛過、又在水面停 1 秒。附 `inside_square`、`square_touched` |
 | `submerged`、`left_start_zone` | 決賽：完全下潛、離開起始區（`submerged: false` 表示沒先下潛就走） | |
-| `contact_begin`、`contact_end` | 每一段接觸，含碰到的模型、collision、船的哪個部位 | 船的部位（`vehicle_part`）是 `main_body_buoyancy` 時，碰到的是浮力體高出 CAD 外框的那約 7 cm |
+| `contact_begin`、`contact_end` | 每一段接觸，含碰到的模型、collision、船的哪個部位 | 船的部位（`vehicle_part`）是 `main_body_buoyancy` 時，碰到的是浮力體高出車角、厚樑的那約 6 cm |
 | `run_ended` | 這次結束（`surfaced`、`abort`、`failed`、`completed`），之後的事件 `points` 都是 0 | 資格賽附 `qual_points`（這次的資格賽分數） |
 
 規則沒寫清楚、這裡自己決定的：資格賽過門後上浮當成「結束、保留分數」；「過門之前做其他任務不算分」事件照發但 `points` 是 0、`counted: false`；`left_start_zone` 只回報，不扣分（規則沒有罰則）。

@@ -11,8 +11,10 @@ SolidWorks 2015 之後的檔案是一串用 raw deflate 壓縮的區段，從裡
 零件網格用 vertex clustering 減面到 --max-tris 以下，以零件自己的座標輸出成 binary STL（一個零件一個檔）。
 
 座標換算：組合件 → 模擬機體 FLU（x 前、y 左、z 上）。預設照 ORCA AUV 5.0 的組合件：
-船頭 = 組合件 +Z、上 = +Y（SolidWorks 預設的上視方向），左 = +X；原點 = 整台網格外框的中心。
-船頭朝哪一端從 CAD 看不出來（前後對稱），換方向用 --fwd、--up。
+船頭 = 組合件 -Z、上 = +Y，左 = -X；原點 = 整台網格外框的中心。換方向用 --fwd、--up。
+
+--side-out：側板連同推進器往左右各移多少。預設 0.0135 m：組合件裡兩片側板太近，會撞到底座的柱子，
+「防傾斜零件」的 STEP 是照移開之後的位置做的（底座、DVL、車頂零件由 step_mesh.py 轉）。
 
 印出每個實例在 FLU 的 pose（x y z roll pitch yaw，SDF 的格式），以及 T200 推進器的中心（外框中心）與軸向，
 貼進 sim/models/orca/model.sdf。外框中心只是幾何中心，不是質心。
@@ -132,8 +134,9 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--name', action='append', default=None, help='零件名=STL 檔名（不含 .stl），可重複')
     ap.add_argument('--max-tris', type=int, default=12000, help='每個零件的三角形上限')
-    ap.add_argument('--fwd', default='+Z', choices=AXES, help='船頭方向（組合件座標）')
+    ap.add_argument('--fwd', default='-Z', choices=AXES, help='船頭方向（組合件座標）')
     ap.add_argument('--up', default='+Y', choices=AXES, help='上方（組合件座標）')
+    ap.add_argument('--side-out', type=float, default=0.0135, help='側板、推進器往左右各移多少 [m]')
     a = ap.parse_args()
     names = dict(s.split('=', 1) for s in (a.name or DEFAULT_NAMES))
 
@@ -177,8 +180,12 @@ def main():
     ui, us = AXES[a.up]
     ex, ez = np.eye(3)[fi] * fs, np.eye(3)[ui] * us
     A = np.stack([ex, np.cross(ez, ex), ez])
-    world = np.concatenate([np.einsum('ij,nkj->nki', A @ c['R'], meshes[c['part']]) + A @ c['t'] for c in comps])
-    v = world.reshape(-1, 3)
+    placed = [np.einsum('ij,nkj->nki', A @ c['R'], meshes[c['part']]) + A @ c['t'] for c in comps]
+    mid = np.mean([t.mean((0, 1)) for t in placed if len(t)], axis=0)[1]
+    for c, t in zip(comps, placed):
+        side = t.mean((0, 1))[1] - mid
+        c['out'] = np.array([0, np.sign(side) * a.side_out if abs(side) > 0.05 else 0.0, 0])     # 艙體在正中間，不動
+    v = np.concatenate([t + c['out'] for c, t in zip(comps, placed)]).reshape(-1, 3)
     origin = (v.min(0) + v.max(0)) / 2
     print(f'整台（FLU，原點 = 外框中心）：長 {np.ptp(v[:, 0]):.4f}、寬 {np.ptp(v[:, 1]):.4f}、高 {np.ptp(v[:, 2]):.4f} m')
     print(f'原點在組合件座標 {np.round(A.T @ origin, 5)}')
@@ -193,14 +200,14 @@ def main():
 
     print('\n# 實例在 FLU 的 pose：x y z roll pitch yaw')
     for c in comps:
-        r, p = A @ c['R'], A @ c['t'] - origin
+        r, p = A @ c['R'], A @ c['t'] + c['out'] - origin
         print(f"{names.get(c['part'], c['part']):12s} {c['inst']:32s} " + ' '.join(f'{x:.4f}' for x in np.r_[p, rpy(r)]))
 
     print('\n# 推進器（零件名含 T200）：中心 = 零件外框中心，軸 = 零件 z 軸')
     for c in comps:
         if 'T200' in c['part']:
             t = meshes[c['part']].reshape(-1, 3)
-            ctr = A @ (c['R'] @ ((t.min(0) + t.max(0)) / 2) + c['t']) - origin
+            ctr = A @ (c['R'] @ ((t.min(0) + t.max(0)) / 2) + c['t']) + c['out'] - origin
             ax = A @ c['R'][:, 2]
             print(f"{c['inst']:32s} 中心 " + ' '.join(f'{x:.4f}' for x in ctr) + '  軸 ' + ' '.join(f'{x:.4f}' for x in ax))
 
