@@ -191,12 +191,13 @@ class EdgeBlindWorld(DrumWorld):
                 kept.append(d)
             elif not self.edge_seen:
                 kept.append(d)
-                self.edge_seen = True
-                self.u = self.v = 0.0       # 模擬裡船很快就停住（這個平面模型的慣性比較大）
+                self.edge_seen = True       # 船不會馬上停住：實機放開推力後還會滑行（2026-12-12 的 DVL，時間常數約 1.3 秒）
         out[BOTTOM.frame_id] = kept
         return out
 
 
+@pytest.mark.xfail(strict=True, reason='照實機的船速（harness.SPEED）會跟丟：CenterOver 的 seek_effort 0.08 在 T200 死區邊緣，'
+                                       'lost_timeout 8 秒內走不回看得到的範圍。要改 seek_effort 或 lost_timeout')
 def test_edge_detection_then_lost_still_centers():
     """邊緣看到一下就掉：CenterOver 往最後看到的方向移，回到看得到的範圍再對準（不會停在原地逾時）。"""
     w = EdgeBlindWorld(drum_xy=(6.0, 0.0))

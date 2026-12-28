@@ -23,9 +23,9 @@
 | `surge` | `0.2` |
 | `near_dist` | `2.5` |
 | `ram_surge` | `0.3` |
-| `ram_s` | `8` |
+| `ram_s` | `16` |
 | `back_surge` | `-0.2` |
-| `back_s` | `3` |
+| `back_s` | `6` |
 | `ready_timeout` | `60` |
 
 ```mermaid
@@ -71,11 +71,11 @@ flowchart TD
   n17 -->|2| n19
   n20(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n19 --> n20
-  n21(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n21(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n17 -->|3| n21
   n22["<b>記成撞過（MarkHit）</b>"]:::mission
   n17 -->|4| n22
-  n23(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n23(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n17 -->|5| n23
   n24["→ 再找一次、撞"]:::seq
   n16 -->|2| n24
@@ -91,11 +91,11 @@ flowchart TD
   n27 -->|2| n29
   n30(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n29 --> n30
-  n31(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n31(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n27 -->|3| n31
   n32["<b>記成撞過（MarkHit）</b>"]:::mission
   n27 -->|4| n32
-  n33(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n33(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n27 -->|5| n33
   n34{{"✓ 失敗也算成功"}}:::dec
   n7 -->|4| n34
@@ -117,11 +117,11 @@ flowchart TD
   n40 -->|2| n42
   n43(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n42 --> n43
-  n44(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n44(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n40 -->|3| n44
   n45["<b>記成撞過（MarkHit）</b>"]:::mission
   n40 -->|4| n45
-  n46(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n46(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n40 -->|5| n46
   n47["→ 再找一次、撞"]:::seq
   n39 -->|2| n47
@@ -137,11 +137,11 @@ flowchart TD
   n50 -->|2| n52
   n53(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n52 --> n53
-  n54(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n54(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n50 -->|3| n54
   n55["<b>記成撞過（MarkHit）</b>"]:::mission
   n50 -->|4| n55
-  n56(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n56(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n50 -->|5| n56
   n57{{"✓ 失敗也算成功"}}:::dec
   n7 -->|5| n57
@@ -163,11 +163,11 @@ flowchart TD
   n63 -->|2| n65
   n66(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n65 --> n66
-  n67(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n67(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n63 -->|3| n67
   n68["<b>記成撞過（MarkHit）</b>"]:::mission
   n63 -->|4| n68
-  n69(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n69(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n63 -->|5| n69
   n70["→ 再找一次、撞"]:::seq
   n62 -->|2| n70
@@ -183,11 +183,11 @@ flowchart TD
   n73 -->|2| n75
   n76(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n75 --> n76
-  n77(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n77(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n73 -->|3| n77
   n78["<b>記成撞過（MarkHit）</b>"]:::mission
   n73 -->|4| n78
-  n79(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n79(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n73 -->|5| n79
   n80{{"✓ 失敗也算成功"}}:::dec
   n7 -->|6| n80
@@ -209,11 +209,11 @@ flowchart TD
   n86 -->|2| n88
   n89(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n88 --> n89
-  n90(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n90(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n86 -->|3| n90
   n91["<b>記成撞過（MarkHit）</b>"]:::mission
   n86 -->|4| n91
-  n92(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n92(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n86 -->|5| n92
   n93["→ 再找一次、撞"]:::seq
   n85 -->|2| n93
@@ -229,11 +229,11 @@ flowchart TD
   n96 -->|2| n98
   n99(["<b>接近（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>near_dist = 2.5"]):::task
   n98 --> n99
-  n100(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n100(["<b>衝過去（Cruise）</b><br/>surge = 0.3<br/>seconds = 16"]):::task
   n96 -->|3| n100
   n101["<b>記成撞過（MarkHit）</b>"]:::mission
   n96 -->|4| n101
-  n102(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 3"]):::task
+  n102(["<b>後退（Cruise）</b><br/>surge = -0.2<br/>seconds = 6"]):::task
   n96 -->|5| n102
   n103(["<b>停（Hold）</b>"]):::task
   n7 -->|7| n103

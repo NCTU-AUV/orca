@@ -8,8 +8,8 @@
 |---|---|
 | `depth` | `0.3` |
 | `surge` | `0.2` |
-| `pass_s` | `7` |
-| `return_s` | `12` |
+| `pass_s` | `16` |
+| `return_s` | `22` |
 | `labels` | `gate/qualification_gate` |
 | `min_score` | `0.5` |
 | `center_tol` | `0.1` |
@@ -40,7 +40,7 @@ flowchart TD
   n7 -->|2| n10
   n11(["<b>接近門（ApproachGate）</b>"]):::task
   n7 -->|3| n11
-  n12(["<b>盲走過門（Cruise）</b><br/>seconds = 7"]):::task
+  n12(["<b>盲走過門（Cruise）</b><br/>seconds = 16"]):::task
   n7 -->|4| n12
   n13(["<b>停（Hold）</b>"]):::task
   n7 -->|5| n13
@@ -48,7 +48,7 @@ flowchart TD
   n7 -->|6| n14
   n15(["<b>U-turn（TurnTo）</b><br/>yaw = 180<br/>relative = True"]):::task
   n14 --> n15
-  n16(["<b>回程過門（Cruise）</b><br/>seconds = 12"]):::task
+  n16(["<b>回程過門（Cruise）</b><br/>seconds = 22"]):::task
   n7 -->|7| n16
   n17["<b>上浮（上鎖）（Finish）</b>"]:::mission
   n7 -->|8| n17

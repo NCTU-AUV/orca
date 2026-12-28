@@ -88,7 +88,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 
 ```bash
 deploy/mission.sh sim                                        # 過門（gate_pass），資格賽場地
-deploy/mission.sh sim gate_pass -p depth=0.5 -p pass_s=6     # -p 覆寫樹的參數
+deploy/mission.sh sim gate_pass -p depth=0.5 -p pass_s=20    # -p 覆寫樹的參數
 deploy/mission.sh sim smoke_test --world pool                # 動作測試，空池，不需要相機
 deploy/mission.sh sim gate_pass_yaw --seed 7 -p depth=1.0    # 決賽主場地的隨機佈局
 deploy/mission.sh sim drop_ball --start drum                 # 投球：從藍 drum 前方 4 m 出發
@@ -126,7 +126,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 - 每次執行都會重開 `simulator`（用 `up.sh sim` 先開好的也一樣），其他服務沿用已經在跑的（省掉 mavros、偵測模型重新載入的時間）。要重跑就再執行一次。
 - 任何時候 Ctrl-C：上鎖、船浮上來。rosbag 錄到船浮上水面（最多等 30 秒，再按一次 Ctrl-C 不等）。
 - 跑完服務繼續跑，全部關掉用 `deploy/down.sh sim`（`docker compose down` 不會停相機和偵測）。
-- 模擬裡 surge 0.2 約 0.8 m/s，盲走 8 秒會衝過門約 6 m（`gate_pass.yaml` 的 `pass_s` 預設是 7 秒）。
+- 模擬裡 surge 0.2 約 0.16 m/s、0.3 約 0.29 m/s（用實機的 DVL 速度校正過，見 [notes.md](notes.md#船的動力參數2026-12-28)）。`gate_pass.yaml` 的 `pass_s` 預設 16 秒，盲走約 2.5 m；太短會停在門下、沒有穿過去，行為樹照樣回報 SUCCESS，要看裁判的 `gate_passed`。
 
 ## 只起模擬（`up.sh`）
 

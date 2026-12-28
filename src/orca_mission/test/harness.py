@@ -28,7 +28,7 @@ DT = 0.05
 W, H, FX, CX, CY = 640, 480, 462.0, 320.0, 240.0
 FXB = (W / 2) / math.tan(math.radians(60.0))      # 底部相機：水平視角 120°（同 sim/models/orca_cam）
 GATE_W = 1.5
-SPEED = 1.5         # 推力 1.0 時的速度 [m/s]（surge 0.2 → 0.3 m/s）
+SPEED = 1.0         # 推力 1.0 時的速度 [m/s]（surge 0.3 → 0.3 m/s，2026-12-12 實機的 DVL 量到的）
 FRONT = CameraConfig('front', 'front_frame', '/front/camera_info')
 BOTTOM = CameraConfig('bottom', 'bottom_frame', '/bottom/camera_info', mount_pitch=-90.0)
 
