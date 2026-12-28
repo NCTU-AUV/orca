@@ -178,6 +178,10 @@ class Vehicle:
         def coef(tags):
             return [-float(hy.findtext(t, '0')) if hy is not None else 0.0 for t in tags]
         self.added = coef(['xDotU', 'yDotV', 'zDotW', 'kDotP', 'mDotQ', 'nDotR'])
+        fam = base.find('inertial/fluid_added_mass')    # 附加質量也可能寫在 base_link 的慣量裡（正值）
+        if fam is not None:
+            self.added = [a + float(fam.findtext(t, '0'))
+                          for a, t in zip(self.added, ('xx', 'yy', 'zz', 'pp', 'qq', 'rr'))]
         self.lin = coef(['xU', 'yV', 'zW', 'kP', 'mQ', 'nR'])
         self.quad = coef(['xUabsU', 'yVabsV', 'zWabsW', 'kPabsP', 'mQabsQ', 'nRabsR'])
 
