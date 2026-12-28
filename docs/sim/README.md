@@ -349,7 +349,7 @@ while (m := f.recv_match(type=['ATT', 'RATE', 'CTUN', 'BARO'])) is not None:
 
 **模擬與實機的差異**
 
-- 船的外觀、推進器位置取自 CAD（ORCA AUV 5.0 的「外殼重作版組合件」）；質量、慣量、浮力、阻力仍沿用 [NCTU-AUV/SAUVC-Simulation](https://github.com/NCTU-AUV/SAUVC-Simulation) 的估計值，質心假設在 CAD 外框的中心（都還沒實測），而且模型沒有推進器的反應延遲。結果是模擬比實機「好控」：定深、轉向的過衝比實機小很多（轉 90° 過衝約 1.4°，實機 9～13°），定深時抵銷浮力的垂直出力約 −13 µs（實機約 −50 µs）。**模擬適合驗證流程、方向與邏輯，不適合拿來調 PID。**
+- 船的外觀、推進器位置取自 CAD（ORCA AUV 5.0 的「外殼重作版組合件」，加上「防傾斜零件」的底座、DVL、車頂零件）；質量、慣量、浮力、阻力沒有跟著改，仍沿用 [NCTU-AUV/SAUVC-Simulation](https://github.com/NCTU-AUV/SAUVC-Simulation) 的估計值，質心假設在 CAD 外框的中心（都還沒實測），而且模型沒有推進器的反應延遲。結果是模擬比實機「好控」：定深、轉向的過衝比實機小很多（轉 90° 過衝約 1.4°，實機 9～13°），定深時抵銷浮力的垂直出力約 −13 µs（實機約 −50 µs）。**模擬適合驗證流程、方向與邏輯，不適合拿來調 PID。**
 - 推進器的 PWM → 推力查 T200 的公開推力表（自寫的 `orca::ThrustCurve` 外掛，16 V），有跟實機一樣的死區（約 1472～1528 µs 推力為 0）。鎖航向、定深的誤差小時 PWM 會落在死區，收斂比直線換算時慢。電壓要跟實機下水時的電池電壓一致（`model.sdf` 的 `<voltage>`）。細節見 [notes.md](notes.md)。
 - **過門的平移對準（CenterGate）要有最小推力**：偏離只比門檻大一點時，算出來的 sway 只有約 0.03，換成 PWM 只偏離中位約 12 µs，落在 T200 的死區裡，推力是 0，會卡滿 40 秒才往前。`a25b087` 起還沒對準時 sway 至少 `sway_min`（0.08），模擬裡約 4 秒對準；實機還沒下水確認。往前時（ApproachGate）的 sway 修正沒有這個下限，小偏離一樣推不動。細節見 [notes.md](notes.md) 的「CAD 船體、推力死區」。
 - 船的 yaw 阻尼很小：MANUAL 下 r = 300 約 170°/s。受控模式（STABILIZE、DEPTH_HOLD）有 `ATC_RATE_WPY_MAX` 60°/s 限住，跟實機一樣。
@@ -383,6 +383,7 @@ while (m := f.recv_match(type=['ATT', 'RATE', 'CTUN', 'BARO'])) is not None:
 | `sim/models/` 其他 | 2027 的道具：`gate`、`q_gate`、`orange_flare`、`flare_red/yellow/blue`、`drum_red/blue/red_pinger`、`target_mat`、`surfacing_square`、`start_zone`、`start_marker`、`dropper_ball` |
 | `tools/sim/gen_assets.py` | 產生泳池、水、門、flare、drum 的貼圖、mesh、SDF |
 | `tools/cad/sldasm_mesh.py` | SolidWorks 組合件 → `sim/models/orca/meshes/*.stl` 與各零件、推進器的姿態（不需要 SolidWorks） |
+| `tools/cad/step_mesh.py` | 底座、DVL、車頂零件的 STEP → 同一個資料夾的 STL，並印出每個零件的外框（碰撞外框照它寫） |
 | `sim/gz_camera_bridge.py`、`sim/underwater.py` | Gazebo 前視、底部相機 → ROS 影像，含水下後處理（`sim_cameras`） |
 | `sim/referee.py`、`sim/gz_dropper_bridge.py` | 模擬裁判（`sim_referee`）、放球機構（`sim_dropper`） |
 | `sim/tests/` | 規則事件的驗收（`referee_check.sh`）、佈局、浮力、相機的檢查 |
@@ -393,6 +394,7 @@ while (m := f.recv_match(type=['ATT', 'RATE', 'CTUN', 'BARO'])) is not None:
 
 ## 之後要加東西
 
+- **底座、DVL、車頂零件改版**：跑 `uv run tools/cad/step_mesh.py <ORCA AUV 5.0 資料夾> sim/models/orca/meshes`，網格已經在機體座標上，`model.sdf` 不用改 pose；尺寸有變的話，照印出來的外框改 `sim/models/orca_cam/model.sdf` 的碰撞外框，和 `sim/referee.py` 的 `HALF_LENGTH`、`HALF_WIDTH`。
 - **CAD 改版**（外殼、推進器位置）：從雲端硬碟下載新的 `.SLDASM`，跑 `python3 tools/cad/sldasm_mesh.py <組合件.SLDASM> sim/models/orca/meshes`。它會重寫 STL，並印出各零件在機體座標的 pose、各推進器的中心與軸向，手動更新 `sim/models/orca/model.sdf` 的 `<visual>`、`thruster_N` 的 `<pose>`，以及 `sim/models/orca_cam/model.sdf` 的碰撞外框。推力方向沿用原本 joint 軸的正負號，`ArduPilotPlugin` 的對應與 `<multiplier>` 就不用改。零件名稱換了要用 `--name 零件名=檔名` 指定 STL 檔名。
 - **新的世界**：`<include>` `pool_2027`、`water`（夾在 `UNDERWATER:BEGIN`／`END` 之間）、道具與 `orca_cam`，Buoyancy 一定要 `<enable>orca::base_link</enable>`（原因見 `models/orca_cam` 的註解）。`sauvc_qual.sdf`、`sauvc_final.sdf` 可以當範本。
 - **新的出發位置**：在 `tools/sim/start_at.py` 的 `STARTS` 加一個、寫對應的轉換函式。

@@ -45,7 +45,7 @@
 怎麼判斷：
     碰撞   model://orca_cam 的 bumper_link 上有 contact sensor，訊息裡有對方 collision 的名稱
            （模型::link::collision）。模型是哪一種道具，從世界檔的 <include><uri> 查。
-           浮力體（model://orca 的 main_body_buoyancy）也有一顆，發到同一個 topic：它比外框高約 7 cm，
+           浮力體（model://orca 的 main_body_buoyancy）也有一顆，發到同一個 topic：它的頂面比外框高，
            細的橫桿可能只碰到這一段。兩邊同時碰到同一個道具只算一次。
            放球機構的球（model://dropper_ball）也有 contact sensor（/orca/ball_contacts）：球還吸在船上時
            它是船最低的一點，它的接觸算成船的（vehicle_part = ball）；放開之後就不算了。
@@ -81,8 +81,8 @@ SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ---- 尺寸（要跟 sim/models 一致）
 VEHICLE = 'orca'
-FOOTPRINT = [(0.25, 0.242), (0.25, -0.242), (-0.25, 0.242), (-0.25, -0.242)]     # 含推進器的外緣 [m]（CAD 外框，見 model://orca）
-HALF_LENGTH = 0.25
+HALF_LENGTH, HALF_WIDTH = 0.282, 0.255     # 含車角、推進器的外緣 [m]（CAD 外框，見 model://orca）
+FOOTPRINT = [(x, y) for x in (HALF_LENGTH, -HALF_LENGTH) for y in (HALF_WIDTH, -HALF_WIDTH)]
 GATE_HALF_WIDTH = 0.75          # 兩柱中心距的一半（gate、q_gate 都是 150 cm）
 GATE_HEIGHT = 1.48              # 導航門橫桿底下的淨高（原點在池底）
 Q_GATE_DEPTH = 1.0              # 資格賽門的柱子往下多深（原點在水面）

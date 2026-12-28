@@ -192,7 +192,9 @@
          DetachableJoint 啟動時才找得到它 -->
     <include>
       <uri>model://dropper_ball</uri>
-      <pose>0 0 -0.365 0 0 0</pose>
+      <!-- 吸在底座前下橫桿的前緣底下，比船的原點往前 0.165 m、往下 0.15 m：原本的正中央現在是 DVL。
+           底部相機看不到它。實機電磁鐵的位置還沒量，量到再改 -->
+      <pose>0.165 0 -0.35 0 0 0</pose>
     </include>
 
     <!-- Orca + 相機 + 碰撞外框（model://orca_cam：model://orca 原封不動併入）。
