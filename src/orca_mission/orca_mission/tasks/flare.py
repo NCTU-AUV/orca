@@ -2,8 +2,8 @@
 
 行為樹（trees/flare_hit.yaml），每一支：
   PickFlare（任務層，決定顏色）→ Search（原地掃一圈，沒看到就照 legs 走一段再掃）→ AlignTo
-  → ApproachFlare → Cruise（衝過去）→ MarkHit，接著找下一支。深度全程固定（行為樹的 depth）
-只撞一支的測試（trees/flare_single.yaml）：ScanFor → AlignTo → ApproachFlare（until_lost：接近到看不見）→ Cruise → MarkHit
+  → ApproachFlare（until_lost：接近到看不見）→ Cruise（盲衝）→ MarkHit，接著找下一支。深度全程固定（行為樹的 depth）
+只撞一支的測試（trees/flare_single.yaml）：ScanFor 找到之後，撞的那一段一樣
 
 距離：flare 立在池底、高度已知，用框下緣（池底）或上緣（頂端）的俯角和相機深度估（flare_distance）。
 桿子只有 1.6 cm 粗，框寬不可靠；框高在相機比 flare 頂端高時會先變大再變小（下半截出畫面），也不能當遠近。
@@ -253,7 +253,8 @@ class Search(Task):
       ignore 裡的（已經撞過的，行為樹給 '@flares_hit'）不擋：撞倒的 flare 躺在旁邊還認得出來，
       2026-12-03 模擬撞完藍的之後一直被它擋住、走不回黃的那邊。
     - 推算的位置再往前 look_ahead 公尺會出 bounds（arena 座標，見 Area）：這段不走了（不撞池壁、不回到門的另一邊）。
-      剛開始走就出界的那段直接跳過、不掃。
+      剛開始走就出界的那段直接跳過、不掃。還在轉頭（沒有往前）時不算：盲衝過 flare 之後船頭常常朝著界外，
+      一轉頭就被取消的話走不到地圖上的下一支。
     """
 
     @dataclasses.dataclass
@@ -387,7 +388,7 @@ class Search(Task):
             if self.held(seen is not None, snap.now, self.p.see_s if seen and seen[0] == 'target' else 0.0):
                 kind, s = seen
                 stop = '看到目標' if kind == 'target' else f'前面約 {s.bearing:+.0f}° 近處有 {s.label}，不撞它'
-            elif not self.area.ahead_ok(snap.pose, snap.heading, self.p.look_ahead):
+            elif cmd.surge > 0 and not self.area.ahead_ok(snap.pose, snap.heading, self.p.look_ahead):
                 stop = '再往前會出界'
                 if isinstance(self.sub, Cruise) and snap.now - self.t_sub < self.p.min_leg_s:
                     self.sub.status = Status.CANCELED
@@ -434,7 +435,7 @@ class ApproachFlare(Task):
     這樣衝的（估約 2.1～2.3 m），沒有確認目標還在前面。改成停下來等之後，同一天 seed 8 在 2～3 m
     偵測時有時無，每掉一幀就停、surge 從 0 重新 ramp，surge 一直在 0.01～0.06（推進器死區）不動，
     90 秒逾時，所以加了 lost_grace_s。
-    until_lost（只撞一支的測試 flare_single 用）：不看 near_dist，看得到就一直往前，直到連續
+    until_lost（flare_hit、flare_single 都用這個）：不看 near_dist，看得到就一直往前，直到連續
     lost_grace_s 秒看不見才成功（接著盲衝）。只有上一次估的 ≤ lost_near_dist、或最後一幀的下半截已經出畫面，
     才算「太近所以看不見」；還遠就看不見的是偵測不穩，照上面的跟丟處理（停下來等，等不到就失敗，不衝）。
     until_lost 時，下半截出畫面（約 2 m 內）連續 near_s 秒之後就不再平移，照鎖住的航向直直往前：

@@ -11,15 +11,16 @@
 # 深度固定（depth），整段不換深度。每一支：PickFlare（決定顏色）→ Search（原地掃一圈，沒看到就照 legs
 #   走一段再掃；之前看過的先往推算的位置走；走的時候前面近處有 flare 就停下來掃，不會順手撞掉別支，
 #   快出 arena_bounds 就不走了）→ AlignTo
-#   → ApproachFlare（看得到目標、估的距離 ≤ near_dist；偶爾掉幀照樣往前，跟丟久了停下來等，重新看到才衝）→ Cruise（衝過去）→ MarkHit。
-#   衝完不後退，直接找下一支。只撞一支的測試：flare_single.yaml
+#   → ApproachFlare（yaw 鎖住、只用平移對齊著往前；下半截出畫面後直直往前到看不見；偶爾掉幀照樣往前，
+#   還遠就跟丟的停下來等，重新看到才繼續）→ Cruise（盲衝）→ MarkHit。
+#   撞的這一段跟只撞一支的測試 flare_single.yaml 一樣（數值也要一起改）；衝完不後退，直接找下一支。
 # 對準、接近時跟丟（常常是在偵測距離邊上看到的）：再找一次（地圖上推算在遠處就先往那裡走）再撞。找不到（search_timeout）：跳過這支（ForceSuccess），之後改成最近的先撞
 # （順序亂了、60 分拿不到，不再花時間找特定顏色），最後再回頭補撞跳過的。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: flare_hit
 description: >
   歸零（浮在 drum 正上方的水面）→ 解鎖 → 下潛 → 等水下通訊的 flare 順序（3 秒沒收到就用預設的）→
-  三支各自：決定顏色 → 原地掃一圈找它（沒看到就照 legs 走一段再掃）→ 轉向對準 → 接近到約 2 m →
+  三支各自：決定顏色 → 原地掃一圈找它（沒看到就照 legs 走一段再掃）→ 轉向對準 → 接近到看不見 →
   盲衝過去 → 記成撞過 → 接著找下一支 → 補撞跳過的 → 上鎖。深度全程固定。
 
 vars:
@@ -60,10 +61,12 @@ vars:
   search_timeout: 200   # 找一支最多幾秒（原地掃一圈約 40 秒），超過就跳過這支
   align_tol: 3.0        # 轉向對準的門檻 [deg]（3 m 外約 16 cm；船寬約 48 cm；飛控的航向常停在差 2～3° 處）
   surge: 0.2            # 接近時的前進推力
-  near_dist: 2.5        # 估的距離 ≤ 這個 [m] 就停止接近、開始衝。深度 1.0 時 2～2.5 m 內 flare 下半截出畫面、
-                        # 偵測時有時無（2026-12-10 模擬 seed 8 卡在 2.1～2.4 m），所以在還看得穩的 2.5 m 就衝
-  ram_surge: 0.3        # 衝的推力
-  ram_s: 8.0            # 衝幾秒：2026-12-10 模擬實測 8 秒走 4.2～4.9 m（約 0.55 m/s），從 2.5 m 外衝過桿子再多走約 2 m
+  lost_s: 1.0           # 連續這麼久沒看到才算看不見（這段時間照樣往前；偵測偶爾掉幾幀不算）
+  lost_near_dist: 2.5   # 看不見之前估的距離 ≤ 這個 [m]（或下半截已經出畫面）才當作太近、盲衝；
+                        # 更遠就看不見的是跟丟，再找一次。要跟 ram_s 配：從這麼遠開始衝也要到得了桿子
+  ram_surge: 0.3        # 盲衝的推力
+  ram_s: 4.0            # 盲衝幾秒：模擬約 0.55 m/s，走約 1.9 m。通常接近時就碰到桿子了（2026-12-30 模擬
+                        # flare_single），這段是保險，也讓船離開倒下的 flare 再轉頭找下一支
   ready_timeout: 60
 
 root:
@@ -121,10 +124,10 @@ root:
                       - {type: AlignTo, name: 轉向對準, labels: '@flare_target', min_score: $min_score,
                          track_min_score: $track_min_score, track_gate: $track_gate, track_skip: $track_skip,
                          tol: $align_tol, find_timeout: 15.0}
-                      - {type: ApproachFlare, name: 接近, labels: '@flare_target', min_score: $min_score,
+                      - {type: ApproachFlare, name: 接近到看不見, labels: '@flare_target', min_score: $min_score,
                          track_min_score: $track_min_score, track_gate: $track_gate, track_skip: $track_skip,
-                         surge: $surge, near_dist: $near_dist, timeout: 90}
-                      - {type: Cruise, name: 衝過去, surge: $ram_surge, seconds: $ram_s}
+                         surge: $surge, until_lost: true, lost_grace_s: $lost_s, lost_near_dist: $lost_near_dist, timeout: 90}
+                      - {type: Cruise, name: 盲衝, surge: $ram_surge, seconds: $ram_s}
                       - {type: MarkHit, name: 記成撞過}
                   - type: Sequence
                     name: 再找一次、撞
