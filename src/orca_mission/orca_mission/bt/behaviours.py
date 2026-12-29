@@ -5,7 +5,7 @@
   被中斷（逾時、上層改走別條路）時 py_trees 會呼叫 terminate(INVALID)，這裡就取消執行器。
 - 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall，撞柱的 WaitOrder、PickFlare、MarkHit。
   歸零、解鎖、切模式、放球只有這些能做。
-另外有裝飾節點 Timeout（用 Snapshot 的時間）、AvoidObstacle（看到橘色 flare 就平移閃過，tasks/avoid.py）。
+另外有裝飾節點 Timeout（用 Snapshot 的時間）、AvoidObstacle（看到橘色 flare 就規劃路徑繞過，tasks/avoid.py）。
 
 節點透過 Context 拿資料、下指令；Context 由 node.py 提供（測試時用假的）。
 
@@ -21,8 +21,9 @@ import time
 import py_trees
 from py_trees.common import Status as BtStatus
 
-from ..tasks.avoid import Dodge, in_path
+from ..tasks.avoid import Dodge, gate_lateral, needs_dodge, obstacles, to_ab
 from ..tasks.base import Status as TaskStatus
+from ..tasks.base import _labels
 from ..vehicle import Command
 
 
@@ -487,17 +488,16 @@ class Timeout(py_trees.decorators.Decorator):
 
 
 class AvoidObstacle(py_trees.decorators.Decorator):
-    """包住會往前走的動作：前視看到障礙物（橘色 flare）擋在前進線上，就停掉裡面的動作、左右平移閃過、
-    往前走過它、平移回原來的前進線（tasks/avoid.py 的 Dodge），然後從頭重跑裡面的動作。
+    """包住過門的動作：前視一看到障礙物（橘色 flare），就估它和門中線在哪；照現在的位置直直往門中線走會離它
+    < clearance 的話，停掉裡面的動作，跑 tasks/avoid.py 的 Dodge（規劃路徑繞過、回到門中線，航向不動），
+    繞完從頭重跑裡面的動作。不會擋路的（例如在門中線旁邊夠遠）不閃。
 
-    只在裡面的動作 RUNNING、而且已經在送 DEPTH_HOLD 時檢查。往哪邊閃：障礙物在前進線右邊就往左、
-    左邊就往右；差不多正前方（橫向 < 0.1 m）照 prefer。往前走的距離 = 開始閃時估的距離 + past。
-    閃了 max_dodges 次還有障礙物擋路，或 Dodge 失敗：這個節點失敗。
+    只在裡面的動作 RUNNING、而且已經在送 DEPTH_HOLD 時檢查。繞了 max_dodges 次還擋路，或 Dodge 失敗：
+    這個節點失敗。
     """
-    PARAMS = {'labels': ['orange_flare'], 'camera': 'front', 'min_score': 0.5, 'max_age': 0.5,
-              'trigger_dist': 4.0, 'half_width': 0.7, 'near_guess': 2.0,
-              'shift': 1.2, 'past': 1.0, 'prefer': 'right', 'surge': 0.2, 'sway': 0.3, 'settle_s': 1.0,
-              'max_dodges': 2}
+    PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
+              'min_score': 0.5, 'max_age': 0.5, 'see_dist': 8.0, 'clearance': 1.2, 'pass_len': 0.8,
+              'merge': 1.0, 'prefer': 'right', 'surge': 0.2, 'sway': 0.3, 'gate_width': 1.5, 'max_dodges': 2}
 
     def __init__(self, name, child, ctx, **params):
         super().__init__(name=name, child=child)
@@ -511,29 +511,39 @@ class AvoidObstacle(py_trees.decorators.Decorator):
         self.count = 0
 
     def blocking(self):
+        """擋路的障礙物 → (Sighting, 估的距離, zero 框的位置, 門中線 gb 或 NaN)；沒有就 None。"""
         runner = self.ctx.runner
         if runner.mode.value != 'ACTIVE':
             return None
-        c, p = runner.loc.cfg, self.p
-        return in_path(self.ctx.snapshot(), p['labels'], p['camera'], p['min_score'], p['max_age'],
-                       p['trigger_dist'], p['half_width'], c.floor, c.cam_offset, c.pole_max, p['near_guess'])
+        c, p, snap = runner.loc.cfg, self.p, self.ctx.snapshot()
+        yaw = runner.target.target_yaw
+        found = obstacles(snap, p['labels'], p['camera'], p['min_score'], p['max_age'], p['see_dist'],
+                          c.floor, c.cam_offset, c.pole_max)
+        if not found:
+            return None
+        g = gate_lateral(snap, yaw, p['gate_labels'], p['camera'], p['min_score'], p['max_age'], p['gate_width'])
+        here = to_ab(snap.pose, yaw)
+        gb = here[1] if g is None else g
+        for s, d, xy in found:
+            if needs_dodge(here, to_ab(xy, yaw), gb, p['clearance']):
+                return s, d, xy, (math.nan if g is None else g)
+        return None
 
     def start_dodge(self, hit):
-        s, d, lateral = hit
+        s, d, xy, gb = hit
         p = self.p
-        if abs(lateral) < 0.1:
-            side = 1.0 if p['prefer'] == 'right' else -1.0
-        else:
-            side = -1.0 if lateral > 0 else 1.0
         self.decorated.stop(BtStatus.INVALID)       # 取消裡面正在跑的執行器
-        task = Dodge(side=side, shift=float(p['shift']), forward=d + float(p['past']), surge=float(p['surge']),
-                     sway=float(p['sway']), settle_s=float(p['settle_s']), labels=list(p['labels']),
-                     camera=p['camera'], min_score=float(p['min_score']), max_age=float(p['max_age']),
-                     half_width=float(p['half_width']))
+        task = Dodge(obstacle_x=xy[0], obstacle_y=xy[1], gate_b=gb, prefer=1.0 if p['prefer'] == 'right' else -1.0,
+                     clearance=float(p['clearance']), pass_len=float(p['pass_len']), merge=float(p['merge']),
+                     surge=float(p['surge']), sway=float(p['sway']), labels=list(_labels(p['labels'])),
+                     gate_labels=list(_labels(p['gate_labels'])), camera=p['camera'],
+                     min_score=float(p['min_score']), max_age=float(p['max_age']), see_dist=float(p['see_dist']),
+                     gate_width=float(p['gate_width']))
         self.handle = self.ctx.runner.start(task, self.ctx.snapshot())
         self.count += 1
-        self.ctx.log(f'--- {self.name}：前方約 {d:.1f} m 有 {s.label}（方位 {s.bearing:+.1f}°、'
-                     f'橫向 {lateral:+.2f} m），往{"右" if side > 0 else "左"}閃（第 {self.count} 次）')
+        gate = '看不到門' if math.isnan(gb) else '看得到門'
+        self.ctx.log(f'--- {self.name}：前方約 {d:.1f} m 有 {s.label}（方位 {s.bearing:+.1f}°、{gate}），'
+                     f'往{"右" if task.side > 0 else "左"}繞（第 {self.count} 次）')
 
     def tick(self):
         if self.status != BtStatus.RUNNING:
@@ -544,7 +554,7 @@ class AvoidObstacle(py_trees.decorators.Decorator):
             if hit is not None:
                 if self.count >= self.p['max_dodges']:
                     self.decorated.stop(BtStatus.INVALID)
-                    new = self.fail(f'閃了 {self.count} 次，{hit[0].label} 還擋在前面（約 {hit[1]:.1f} m）')
+                    new = self.fail(f'繞了 {self.count} 次，{hit[0].label} 還擋在前面（約 {hit[1]:.1f} m）')
                 else:
                     self.start_dodge(hit)
         if new is None and self.handle is None:

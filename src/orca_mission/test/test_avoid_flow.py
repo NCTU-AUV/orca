@@ -1,7 +1,7 @@
 """過門時閃橘色 flare（trees/gate_pass.yaml 的 AvoidObstacle、tasks/avoid.py 的 Dodge）在平面模型裡跑。
 
-起點和門之間的前進線上立著橘色 flare：接近門時看到它擋路 → 停 → 左右平移 1.2 m → 往前走過它 →
-平移回前進線 → 從「平移對準門」重來 → 過門。不在前進線上的不閃。
+起點和門之間立著橘色 flare：一看到它（不管在畫面哪裡），直直往門中線走會離它太近，就規劃路徑繞過去
+（航向不動、surge 和 sway 一起出）、回到門中線 → 從「平移對準門」重來 → 過門。不擋路的不繞。
 
     cd src/orca_mission && python3 -m pytest test/test_avoid_flow.py
 """
@@ -25,7 +25,8 @@ class GateOrangeWorld(FlareWorld):
         super().__init__({}, orange_xy=orange_xy, **kw)
         self.has_gate, self.gate_xy = True, gate_xy
         self.closest = math.inf
-        self.min_y = math.inf
+        self.min_y, self.max_y = math.inf, -math.inf
+        self.x_at_dodge = None
 
     def detect(self):
         out = super().detect()
@@ -36,7 +37,7 @@ class GateOrangeWorld(FlareWorld):
 
     def step(self, cmd):
         super().step(cmd)
-        self.min_y = min(self.min_y, self.y)
+        self.min_y, self.max_y = min(self.min_y, self.y), max(self.max_y, self.y)
         if self.orange_xy is not None:
             self.closest = min(self.closest, math.hypot(self.orange_xy[0] - self.x, self.orange_xy[1] - self.y))
 
@@ -48,39 +49,48 @@ def run(orange_xy, orange_as='orange_flare', gate_xy=(10.0, 0.0), overrides=None
     return h, w
 
 
-def dodge_sways(h):
-    return [c.sway for c in h.cmds('Dodge') if c.sway != 0]
-
-
-@pytest.mark.parametrize('orange_y, side', [(0.2, -1), (-0.2, 1)])
-def test_dodges_orange_flare_in_path_then_passes_gate(orange_y, side):
-    """橘色 flare 在前進線右邊一點（+0.2 m）就往左閃，左邊一點就往右閃；閃完照樣過門。"""
-    h, w = run((5.0, orange_y))
+def assert_dodged(h, w, side):
     assert h.status == Status.SUCCESS, h.logs
     assert not w.orange_hit, h.logs
     assert w.closest > 1.0, f'離橘色 flare 最近 {w.closest:.2f} m'
+    assert any('往' + ('左' if side < 0 else '右') + '繞' in line for line in h.logs), h.logs
+    # 航向全程鎖住；斜著走（surge、sway 同時出）
+    cmds = h.cmds('Dodge')
+    assert cmds and {round(c.target_yaw, 6) for c in cmds} == {0.0}
+    assert any(c.surge > 0 and c.sway != 0 for c in cmds)
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y   # 相對門中心
+
+
+@pytest.mark.parametrize('orange_y, side', [(0.2, -1), (-0.2, 1)])
+def test_dodges_as_soon_as_seen_then_passes_gate(orange_y, side):
+    """橘色 flare 在門中線右邊一點（+0.2 m）就往左繞，左邊一點就往右繞；一看到就開始繞（還在對準門），
+    不等到接近；繞完照樣過門。"""
+    h, w = run((5.0, orange_y))
+    assert_dodged(h, w, side)
     order = h.task_order()
-    assert order[:4] == ['Dive', 'CenterGate', 'ApproachGate', 'Dodge'], order
+    assert order[:3] == ['Dive', 'CenterGate', 'Dodge'], order
     assert order.count('Dodge') == 1
-    assert order[4:6] == ['CenterGate', 'ApproachGate'], order       # 閃完從對準門重來
-    sways = dodge_sways(h)
-    assert sways[0] == pytest.approx(side * 0.3) and sways[-1] == pytest.approx(-side * 0.3)
-    # 航向全程鎖住；Dodge 平移時不往前、往前時不平移
-    assert {round(c.target_yaw, 6) for c in h.cmds('Dodge')} == {0.0}
-    assert all(c.surge == 0 or c.sway == 0 for c in h.cmds('Dodge'))
-    assert any('往' + ('左' if side < 0 else '右') + '閃' in line for line in h.logs), h.logs
-    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+    assert order[3:5] == ['CenterGate', 'ApproachGate'], order       # 繞完從對準門重來
+    # 繞的時候離門中線最遠約 clearance − 0.2（flare 本來就偏 0.2 m）
+    far = w.min_y if side < 0 else w.max_y
+    assert abs(far) == pytest.approx(1.2 - abs(orange_y), abs=0.2)
 
 
-def test_dodge_shift_distance():
-    """平移的距離照 avoid_shift：最遠的橫向位移約 1.2 m（flare 本來就偏右 0.2 m，間距約 1.4 m）。"""
-    h, w = run((5.0, 0.2))
-    assert h.status == Status.SUCCESS, h.logs
-    assert w.min_y == pytest.approx(-1.2, abs=0.15)
+def test_gate_off_to_side_dodges_toward_shorter_side():
+    """門中線偏右 1.5 m、flare 在門中線左邊 0.1 m：往左繞（離起點近）比往右繞（要多橫移 2.4 m）快。"""
+    h, w = run((5.0, 1.4), gate_xy=(10.0, 1.5))
+    assert_dodged(h, w, -1)
+
+
+def test_flare_at_edge_of_view_dodges_early():
+    """flare 一開始在畫面右邊（6 m 外、偏右 1 m），門在正前方：直直往門走會離它 1 m（< 1.2），一看到就往左繞。"""
+    h, w = run((6.0, 1.0))
+    assert_dodged(h, w, -1)
+    assert h.task_order()[:3] == ['Dive', 'CenterGate', 'Dodge']
 
 
 def test_ignores_orange_flare_off_path():
-    """橘色 flare 離前進線 2 m（> half_width）：不閃，照原本的順序過門。"""
+    """橘色 flare 離門中線 2 m（> clearance）：不繞，照原本的順序過門。"""
     h, w = run((5.0, 2.0))
     assert h.status == Status.SUCCESS, h.logs
     assert 'Dodge' not in h.task_order()
@@ -88,25 +98,34 @@ def test_ignores_orange_flare_off_path():
 
 
 def test_dodges_orange_mislabelled_as_yellow():
-    """橘色被認成 yellow_flare（模擬裡常見）：估出來的實際高度 > pole_max，一樣當障礙物閃。"""
+    """橘色被認成 yellow_flare（模擬裡常見）：估出來的實際高度 > pole_max，一樣當障礙物繞。"""
     h, w = run((5.0, 0.2), orange_as='yellow_flare')
-    assert h.status == Status.SUCCESS, h.logs
-    assert 'Dodge' in h.task_order()
-    assert not w.orange_hit and w.closest > 1.0
+    assert_dodged(h, w, -1)
 
 
 def test_without_avoidance_it_hits():
-    """對照：把觸發距離設成 0（等於不閃），一樣的佈局會撞到橘色 flare。"""
-    h, w = run((5.0, 0.2), overrides={'avoid_dist': 0.0})
+    """對照：看得到的距離設成 0（等於不繞），一樣的佈局會撞到橘色 flare。"""
+    h, w = run((5.0, 0.2), overrides={'avoid_see_dist': 0.0})
     assert 'Dodge' not in h.task_order()
     assert w.orange_hit
+
+
+def test_plan_geometry():
+    from orca_mission.tasks.avoid import needs_dodge, pick_side, plan
+    assert needs_dodge((0, 0), (5, 0.2), 0.0, 1.2)
+    assert not needs_dodge((0, 0), (5, 2.0), 0.0, 1.2)
+    assert not needs_dodge((6, 0), (5, 0.0), 0.0, 1.2)            # 已經在後面
+    assert plan((0, 0), (5, 0.2), 0.0, -1, 1.2, 0.8, 1.0) == [(4.2, -1.0), (5.8, -1.0), (6.8, 0.0)]
+    assert pick_side((0, 0), (5, 0.2), 0.0, 1.2, 0.8, 1.0, 0.3, 0.45) == -1
+    assert pick_side((0, 0), (5, -0.2), 0.0, 1.2, 0.8, 1.0, 0.3, 0.45) == 1
+    assert pick_side((0, 0), (5, 0.0), 0.0, 1.2, 0.8, 1.0, 0.3, 0.45, prefer=-1.0) == -1
 
 
 def test_loader_checks_avoid_params():
     spec = read(GATE_PASS)
     node = spec['root']['children'][-1]['children'][1]
     assert node['type'] == 'AvoidObstacle'
-    for bad in ({'prefer': 'up'}, {'shift': -1.0}, {'labels': 3}, {'bogus': 1}):
+    for bad in ({'prefer': 'up'}, {'clearance': -1.0}, {'labels': 3}, {'bogus': 1}):
         broken = {**node, **bad}
         with pytest.raises(TreeError):
             read({'root': broken})

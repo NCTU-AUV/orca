@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 gate_pass.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 →（橘色 flare 擋路就平移閃過）→ 原地用 sway 平移， 讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
+歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 →（看到橘色 flare 擋路就規劃路徑繞過）→ 原地用 sway 平移， 讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -14,10 +14,10 @@
 | `min_score` | `0.5` |
 | `center_tol` | `0.1` |
 | `ready_timeout` | `60` |
-| `avoid_shift` | `1.2` |
-| `avoid_past` | `1` |
-| `avoid_dist` | `4` |
-| `avoid_half_width` | `0.7` |
+| `avoid_see_dist` | `8` |
+| `avoid_clearance` | `1.2` |
+| `avoid_pass_len` | `0.8` |
+| `avoid_merge` | `1` |
 
 ```mermaid
 flowchart TD

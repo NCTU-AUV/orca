@@ -41,7 +41,7 @@ COMPOSITES = ('Sequence', 'Selector', 'Parallel')
 DECORATORS = {'Timeout': ('seconds',), 'Retry': ('times',), 'Inverter': (), 'ForceSuccess': (), 'AvoidObstacle': ()}
 OPTIONAL = {'AvoidObstacle': AvoidObstacle.PARAMS}     # 裝飾節點可以不給的參數 → 預設值
 COMMON = ('type', 'name', 'timeout', 'retry')
-LABEL_PARAMS = ('labels', 'mat_labels', 'track_skip', 'avoid', 'ignore')    # 可以只寫一個 label（字串），不用列表
+LABEL_PARAMS = ('labels', 'mat_labels', 'track_skip', 'avoid', 'ignore', 'gate_labels')    # 可以只寫一個 label（字串），不用列表
 
 
 class TreeError(ValueError):
