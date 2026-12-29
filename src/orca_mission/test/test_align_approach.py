@@ -181,6 +181,35 @@ def test_until_lost_does_not_ram_when_lost_far_away():
     assert cmds[-1].surge == 0.0
 
 
+def near_sighting(t, i, bearing):
+    s = sighting(t, i, bearing=bearing)
+    s.clip_bottom = s.clipped = True
+    return s
+
+
+def test_until_lost_goes_straight_once_bottom_is_clipped():
+    """先只用平移對齊；下半截出畫面（連續 near_s 秒）之後不管方位差多少都直直往前，yaw 一直鎖住。
+    2026-12-30 模擬：很近時方位差從 1° 跳到 +9°、-21°，sway 衝到上限、surge 停掉。"""
+    task = approach(labels=['red_flare'], until_lost=True)
+
+    def frames(i, t):
+        if i < 25:
+            return sighting(t, i, bearing=4.0, dist=2.5)
+        return near_sighting(t, i, 9.0 if i < 35 else -21.0) if i < 40 else None
+    _, cmds = run(task, frames, 20)
+    assert task.status == Status.SUCCEEDED, task.message
+    assert all(c.sway > 0 for c in cmds[:25])
+    assert all(c.sway == 0.0 and c.surge == task.p.surge for c in cmds[29:-1])
+    assert {c.target_yaw for c in cmds} == {0.0}
+
+
+def test_until_lost_one_clipped_frame_is_not_enough():
+    """只有一幀的框碰到畫面下緣（誤判）：照樣平移對齊。"""
+    task = approach(labels=['red_flare'], until_lost=True)
+    _, cmds = run(task, lambda i, t: near_sighting(t, i, 4.0) if i == 5 else sighting(t, i, bearing=4.0, dist=3.0), 2)
+    assert all(c.sway > 0 for c in cmds)
+
+
 def test_until_lost_clipped_bottom_counts_as_near():
     """估不出距離（下半截出畫面）之後看不見：也是太近。"""
     def frames(i, t):

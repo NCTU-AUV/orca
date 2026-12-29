@@ -437,6 +437,8 @@ class ApproachFlare(Task):
     until_lost（只撞一支的測試 flare_single 用）：不看 near_dist，看得到就一直往前，直到連續
     lost_grace_s 秒看不見才成功（接著盲衝）。只有上一次估的 ≤ lost_near_dist、或最後一幀的下半截已經出畫面，
     才算「太近所以看不見」；還遠就看不見的是偵測不穩，照上面的跟丟處理（停下來等，等不到就失敗，不衝）。
+    until_lost 時，下半截出畫面（約 2 m 內）連續 near_s 秒之後就不再平移，照鎖住的航向直直往前：
+    越近方位差跳得越大，2026-12-30 模擬最後 1 秒從 1° 跳到 9°，sway 衝到上限，差點從旁邊滑過去。
     track_min_score ≥ 0：鎖住的航向 ± track_gate 度內，分數 track_min_score 以上的框也收（base.tracked），
     track_skip 裡的 label 除外。
     一開始 find_timeout 秒都沒看到：失敗。
@@ -482,6 +484,7 @@ class ApproachFlare(Task):
         self.seen_t = None
         self.last_dist = math.inf
         self.last_clipped = False       # 最後看到的那一幀，下半截出畫面了
+        self.straight = False           # until_lost 的最後一段：不再平移
         self.go_t = None                # 這次開始往前（一開始、或跟丟後重新看到）的時間，surge 從這裡重新 ramp
         self.last_surge = 0.0
 
@@ -534,6 +537,12 @@ class ApproachFlare(Task):
             return self.succeed(f'夠近了：估約 {dist:.1f} m、方位差 {rel:+.1f}°', stop)
         ramp = (snap.now - self.go_t) / p.surge_ramp_s if p.surge_ramp_s > 0 else 1.0
         surge = p.surge * min(1.0, ramp)
+        if p.until_lost and self.held(s.clip_bottom, snap.now, p.near_s):
+            self.straight = True
+        if self.straight:
+            self.feedback += '，直直往前'
+            self.last_surge = surge
+            return Command(surge, 0.0, depth, self.yaw)
         sway = 0.0
         if abs(rel) >= p.sway_deadband:
             sway = math.copysign(min(max(p.sway_gain * abs(rel), p.sway_min), p.sway_max), rel)

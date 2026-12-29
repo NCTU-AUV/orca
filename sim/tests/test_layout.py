@@ -164,7 +164,7 @@ def test_start_beside_a_flare():
             continue                    # 會撞牆或撞到別支的佈局：明講不行
         f = lay['flares'][colour]
         assert y == f['y'] and math.isclose(f['x'] - x, 3.5 if side == 'right' else -3.5, abs_tol=1e-6)
-        assert 22 < x < 50 and 22 < f['x'] + (5 if side == 'right' else -5) < 49
+        assert 22 < x < 50 and 22 < f['x'] + (3 if side == 'right' else -3) < 49
         assert clear >= 1.0, lay
     out, start = S.to_flare(template_text())
     world = ET.fromstring(out.encode()).find('world')

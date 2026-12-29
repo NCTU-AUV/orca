@@ -15,9 +15,9 @@
 | `align_tol` | `3` |
 | `surge` | `0.2` |
 | `lost_s` | `1` |
-| `lost_near_dist` | `3` |
+| `lost_near_dist` | `2.5` |
 | `ram_surge` | `0.3` |
-| `ram_s` | `8` |
+| `ram_s` | `4` |
 | `ready_timeout` | `60` |
 
 ```mermaid
@@ -47,9 +47,9 @@ flowchart TD
   n7 -->|3| n11
   n12{{"⏱ 90 s"}}:::dec
   n7 -->|4| n12
-  n13(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True"]):::task
+  n13(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
   n12 --> n13
-  n14(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 8"]):::task
+  n14(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 4"]):::task
   n7 -->|5| n14
   n15["<b>記成撞過（MarkHit）</b>"]:::mission
   n7 -->|6| n15
