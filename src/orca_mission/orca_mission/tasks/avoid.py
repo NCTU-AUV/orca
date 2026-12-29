@@ -14,6 +14,7 @@ b = p·(−sin ψ, cos ψ)，p 是 zero 框的推算位置）。障礙物在 (fa
 過了 W2 就結束。回到門中線交給視覺（AvoidObstacle 從頭重跑 CenterGate、ApproachGate）：
 推算的門中線、障礙物距離在 Gazebo 裡會差 1 m，用它斜著衝回去會在離門很近、還沒對準的地方停下來。
 outputs['gate_bearing']：從繞完的位置看門中線在哪邊（CenterGate 看不到門時往那邊找）。
+整段都沒看到門就不輸出，沿用原來的（FindGate 找到的方位）。
 選邊時多算一段 G = (fa + pass_len + merge, gb)（回到門中線的代價），不實際走。
 s（往右 +1、往左 −1）挑時間比較短的那邊：每一段的時間 = max(|Δa| / 前進速度, |Δb| / 橫移速度)；
 時間一樣（常見：都是前進決定的）就挑橫移總距離比較短的那邊。
@@ -209,7 +210,8 @@ class Dodge(Task):
         self.obs = to_ab((p.obstacle_x, p.obstacle_y), self.yaw)
         self.n_obs = 1
         here = to_ab(snap.pose, self.yaw)
-        self.gb = p.gate_b if math.isfinite(p.gate_b) else here[1]
+        self.gate_seen = math.isfinite(p.gate_b)
+        self.gb = p.gate_b if self.gate_seen else here[1]
         self.u_max = speed_of(p.surge, p.speed_surge, p.deadband)
         self.v_max = speed_of(p.sway, p.speed_sway, p.deadband)
         self.side = p.side or pick_side(here, self.obs, self.gb, p.clearance, p.pass_len, p.merge,
@@ -236,7 +238,8 @@ class Dodge(Task):
             break
         g = gate_lateral(snap, self.yaw, p.gate_labels, p.camera, p.min_score, p.max_age, p.gate_width)
         if g is not None:
-            self.gb += (g - self.gb) * 0.2
+            self.gb = self.gb + (g - self.gb) * 0.2 if self.gate_seen else g
+            self.gate_seen = True
 
     def step(self, snap):
         p = self.p
@@ -266,10 +269,12 @@ class Dodge(Task):
             else:
                 break
         if self.i >= len(points):
-            diff = self.gb - here[1]
-            self.outputs = {'gate_bearing': self.yaw + (0.0 if abs(diff) <= p.lat_tol else math.copysign(45.0, diff))}
-            return self.succeed(f'閃過了：往{self.where}繞，離障礙物最近 {self.closest:.1f} m（推算），'
-                                f'門中線約在{"右" if diff > 0 else "左"}邊 {abs(diff):.1f} m', stop)
+            gate = '沒看到門，照原來的方位找'
+            if self.gate_seen:          # 沒看過門就不輸出：不能蓋掉前面（FindGate）找到的方位
+                diff = self.gb - here[1]
+                self.outputs = {'gate_bearing': self.yaw + (0.0 if abs(diff) <= p.lat_tol else math.copysign(45.0, diff))}
+                gate = f'門中線約在{"右" if diff > 0 else "左"}邊 {abs(diff):.1f} m'
+            return self.succeed(f'閃過了：往{self.where}繞，離障礙物最近 {self.closest:.1f} m（推算），{gate}', stop)
         if self.elapsed(snap) > p.timeout:
             return self.fail(f'{p.timeout:g} 秒還沒繞過（第 {self.i + 1}/2 點）', stop)
         wa, wb = points[self.i]

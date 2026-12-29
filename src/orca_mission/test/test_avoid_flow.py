@@ -191,3 +191,18 @@ def test_flare_too_close_to_gate_fails_safely(gate_xy, orange_xy):
     assert h.status == Status.FAILURE, h.logs
     assert not w.orange_hit and w.closest > 0.9, (w.closest, h.logs)
     assert any('CenterGate FAILED' in line for line in h.logs), h.logs
+
+
+@pytest.mark.parametrize('gate_xy, orange_xy', [
+    ((10.8, 9.0), (3.8, 1.35)),         # 門在右前方很遠
+    ((10.8, -9.0), (3.8, -1.35)),       # 門在左前方很遠
+], ids=['right', 'left'])
+def test_gate_out_of_view_while_dodging_keeps_bearing(gate_xy, orange_xy):
+    """平移去找門的路上閃 flare，整段都看不到門：Dodge 不知道門在哪，不能蓋掉 FindGate 找到的方位
+    （2026-12-29 Gazebo：蓋成相反邊，繞完往反方向平移 20 秒，找不到門）。"""
+    h, w = run(orange_xy, gate_xy=gate_xy)
+    assert 'Dodge' in h.task_order(), h.logs
+    assert any('看不到門），往' in line for line in h.logs), h.logs
+    assert h.status == Status.SUCCESS, h.logs
+    assert not w.orange_hit and w.closest > 0.8, (w.closest, h.logs)
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
