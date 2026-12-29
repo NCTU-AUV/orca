@@ -55,6 +55,7 @@ class Chip:
         return 0 if os.path.exists(os.environ['FAKE'] + '/magnet') else 1
 """
 # 跑真的 kill_switch。REPLY_S 可以改短：要看好幾次「沒回覆」的測試才不用等很久。READ_HZ 可以改慢：第一次讀 GPIO 會變晚
+# 之後的參數（--ros-args …）rclpy.init() 自己會從 sys.argv 讀
 CHILD = ('import sys; from orca_safety import kill_switch as k; '
          'k.REPLY_S, k.READ_HZ = float(sys.argv[1]), float(sys.argv[2]); k.main()')
 
@@ -191,10 +192,10 @@ def magnet(tmp_path):
 @pytest.fixture
 def switch(run, tmp_path, magnet):
     """→ 啟動 kill_switch 的函式（磁鐵在）。"""
-    def start(reply_s=REPLY_S, read_hz=50):
+    def start(reply_s=REPLY_S, read_hz=50, args=()):
         (tmp_path / 'gpiod.py').write_text(GPIOD, encoding='utf-8')
         path = [str(tmp_path), PACKAGE, os.environ.get('PYTHONPATH', '')]
-        return run([sys.executable, '-c', CHILD, str(reply_s), str(read_hz)], FAKE=str(tmp_path), PYTHONPATH=os.pathsep.join(path))
+        return run([sys.executable, '-c', CHILD, str(reply_s), str(read_hz), *args], FAKE=str(tmp_path), PYTHONPATH=os.pathsep.join(path))
     return start
 
 
@@ -266,6 +267,26 @@ def test_magnet_back(mavros, switch, magnet):
     t = pull(magnet)
     assert wait_until(lambda: not m.armed, 3.0), p.text
     assert m.requests[1][0] - t < 0.5 and not any(v for _, v in m.requests), p.text
+
+
+def test_disabled(mavros, switch, magnet):
+    """停用：磁鐵不在也一直回報正常、不上鎖，而且要警告；不是 True 就照常上鎖。"""
+    magnet.unlink()
+    m = mavros(armed=True)
+    p = switch(args=('--ros-args', '-p', 'disabled:=true'))
+    assert wait_until(lambda: m.kill is False, 15.0), p.text
+    time.sleep(RETRY_S + 0.5)
+    assert m.armed and m.requests == [] and m.kill is False, p.text
+    assert 'kill switch 停用中' in p.text, p.text
+
+
+def test_disabled_false(mavros, switch, magnet):
+    """compose 平常傳的是 disabled:=false：照常上鎖。"""
+    m = mavros()
+    p = switch(args=('--ros-args', '-p', 'line:=112', '-p', 'disabled:=false'))
+    connected(m, p)
+    pull(magnet)
+    assert wait_until(lambda: not m.armed and m.kill is True, 3.0), p.text
 
 
 # ---------- 沒成功 ----------

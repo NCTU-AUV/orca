@@ -37,6 +37,7 @@ Mac（Apple 晶片）、Ubuntu 筆電都用同一套，都在 `deploy/` 底下�
 - 舊機體（筆電＋RPi）把 `sim` 換成 `old`，只能在 Ubuntu 筆電上，例如 `deploy/teleop.sh old`。
 - `ssh` 進 Jetson 之後直接跑也可以，操作的就是它自己。只有鍵盤操控、看畫面要在筆電上跑，因為船上沒有螢幕。
 - 真船沒接相機時，`up.sh`、`teleop.sh` 加 `--no-camera`：不起相機和偵測，也不等它們。
+- 岸上測試不想放磁鐵時，先跑 `deploy/up.sh --no-kill-switch` 停用 kill switch，**拿開磁鐵不會停船**。再跑一次 `deploy/up.sh` 就恢復，下水前一定要做，見 [docs/jetson.md](docs/jetson.md#停用-kill-switch)。
 - 船在 `~/.ssh/config` 裡不叫 `orin` 的話，前面加 `JETSON=<名稱>`。
 
 給人跑的只有 `deploy/` 這一層。底下的 `jetson/`、`laptop/`、`sim/`、`mac/` 是各環境不一樣的部分（`env.sh`、`compose.yaml`、紀錄），`lib/` 是共用的，不用直接跑。以前放在那幾個資料夾裡的指令都拿掉了，換成：

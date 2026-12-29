@@ -147,16 +147,19 @@ services:
   # 霍爾感測器：有磁鐵 = 正常運行，沒磁鐵 = kill，飛控解鎖著就直接經 mavros 上鎖。
   # 說明見 src/orca_safety/orca_safety/kill_switch.py、接線見 docs/hardware/kill-switch-hall.md。
   # 腳位（gpiochip0 的 line）每台 Jetson 可以不同：預設 105（J401 排針 Pin 29，orin1），接在別的腳的那台
-  # 在自己的 .env 寫 KILL_SWITCH_LINE（orin2：Pin 11 = 112）。寫錯的話 kill switch 沒有作用
+  # 在自己的 .env 寫 KILL_SWITCH_LINE（orin2：Pin 11 = 112）。寫錯的話 kill switch 沒有作用。
+  # KILL_SWITCH_DISABLED、KILL_SWITCH_RESTART 是 ./up.sh --no-kill-switch 設的（env.sh 的 set_kill_switch），不要寫進 .env：
+  # 停用時不自動重啟，Jetson 重開機後 kill switch 不會默默停用著，下一次起服務就恢復
   kill_switch:
     <<: [*ros, *base]
-    restart: unless-stopped
+    restart: ${KILL_SWITCH_RESTART:-unless-stopped}
     devices:
       - /dev/gpiochip0
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro
-    command: [ros2, run, orca_safety, kill_switch, --ros-args, -p, "line:=${KILL_SWITCH_LINE:-105}"]
+    command: [ros2, run, orca_safety, kill_switch, --ros-args, -p, "line:=${KILL_SWITCH_LINE:-105}",
+              -p, "disabled:=${KILL_SWITCH_DISABLED:-false}"]
 
   # 放球的電磁鐵：驅動模組接 J401 Pin 31（PQ.06），Pin 29 是上面的 kill switch。腳位、極性在
   # src/orca_actuators/config/ball_dropper.yaml，說明見 src/orca_actuators/README.md。

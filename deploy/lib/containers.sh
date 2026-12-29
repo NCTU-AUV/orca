@@ -174,6 +174,7 @@ env_stop() {
     disarmed) echo '飛控：已上鎖' ;;
     armed)
       if [[ $TARGET == sim ]]; then die '警告：飛控還沒上鎖。./down.sh sim 全部關掉'; fi
+      if [[ $(kill_switch_mode) == off ]]; then die '警告：飛控還沒上鎖！kill switch 停用中，馬上斷推進器的電'; fi
       die '警告：飛控還沒上鎖！馬上用 kill switch（拿掉磁鐵）' ;;
     *) echo '飛控：讀不到狀態（服務沒開，或飛控沒連上），沒辦法確認有沒有上鎖' >&2 ;;
   esac

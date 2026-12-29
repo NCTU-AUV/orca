@@ -41,6 +41,7 @@ wait_devices() {
 }
 
 status_devices() { :; }
+kill_switch_mode() { echo none; }       # 舊機體沒有 kill switch
 
 # ---------- 鍵盤操控 ----------
 

@@ -8,8 +8,11 @@
 - 發布 /kill_switch（std_msgs/Bool，true = kill），10 Hz，狀態改變時立刻發。
   任務啟動前（WaitReady）會檢查：收不到或是 kill 就不開始。
 - GPIO 打不開或讀取出錯時當成 kill，每 2 秒重試。
+- disabled:=true（deploy/up.sh --no-kill-switch）：停用。不碰 GPIO、不上鎖，/kill_switch 固定發 false，任務、水池測試才肯開始；
+  每 DISABLED_WARN_S 秒警告一次（錄影的 /rosout 也有）。拿開磁鐵不會停船，只在岸上用。
 
-參數：chip（gpiochip0）、line（105 = J401 排針 Pin 29）、run_value（讀到這個值是正常運行，預設 0 = 有磁鐵）
+參數：chip（gpiochip0）、line（105 = J401 排針 Pin 29）、run_value（讀到這個值是正常運行，預設 0 = 有磁鐵）、
+disabled（停用，預設 false）
 用法：deploy/jetson/compose.yaml 的 kill_switch 服務。
 執行中會佔住這條 GPIO，主機上的 gpioget 會回 Device or resource busy，要看讀值改看 /kill_switch。
 """
@@ -30,6 +33,7 @@ PUBLISH_S = 0.1
 RETRY_S = 1.0       # 上鎖沒成功，隔多久再送
 REPLY_S = 6.0       # 送出去多久沒回覆就當成不會來了，重送（mavros 等飛控的 ACK 最多 5 秒，之後就會回失敗）
 REOPEN_S = 2.0      # GPIO 出錯，隔多久重開
+DISABLED_WARN_S = 30.0
 
 
 class KillSwitch(Node):
@@ -38,6 +42,7 @@ class KillSwitch(Node):
         self.chip_name = self.declare_parameter('chip', 'gpiochip0').value
         self.offset = self.declare_parameter('line', 105).value
         self.run_value = self.declare_parameter('run_value', 0).value
+        self.disabled = self.declare_parameter('disabled', False).value
 
         self.chip = None
         self.line = None
@@ -50,9 +55,18 @@ class KillSwitch(Node):
         self.last_publish = -math.inf
 
         self.pub = self.create_publisher(Bool, '/kill_switch', 10)
+        if self.disabled:
+            self.killed = False
+            self.create_timer(PUBLISH_S, self.on_disabled_timer)
+            return
         self.arming = self.create_client(CommandBool, '/mavros/cmd/arming')
         self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
         self.create_timer(1.0 / READ_HZ, self.on_timer)
+
+    def on_disabled_timer(self):
+        self.get_logger().warn('kill switch 停用中：拿開磁鐵不會停船。恢復：deploy/up.sh（不加 --no-kill-switch）',
+                               throttle_duration_sec=DISABLED_WARN_S)
+        self.publish()
 
     # ---------- GPIO ----------
 

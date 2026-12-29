@@ -7,6 +7,7 @@
 #   check_model             偵測模型的檔案齊不齊
 #   build_detector          偵測的映像、引擎過期就重做，做了就設 RECREATE=1
 #   before_services         起服務之前要做的事
+#   kill_switch_mode        kill switch 是不是停用著（off），見 jetson/env.sh。舊機體沒有 kill switch，一律 none
 #   wait_devices            等設備就緒，等不到就結束（exit 1）
 #   check_window            開得了鍵盤操控的視窗嗎
 #   open_keyboard <名稱> [keyboard.py 的參數...]   開鍵盤操控，等它關掉
@@ -63,15 +64,16 @@ services_up() {
   fi
 }
 
-# env_up [--build] [--record] [--no-camera]
+# env_up [--build] [--record] [--no-camera] [--no-kill-switch]
 env_up() {
   local a
-  FORCE=0 RECORD=0
+  FORCE=0 RECORD=0 NO_KILL_SWITCH=0      # 沒寫 --no-kill-switch 就是要它有作用，停用著的會恢復
   for a in "$@"; do
     case $a in
       --build) FORCE=1 ;;
       --record) RECORD=1 ;;
       --no-camera) NO_CAMERA=1 ;;
+      --no-kill-switch) NO_KILL_SWITCH=1 ;;
     esac
   done
   services_up
@@ -101,6 +103,8 @@ env_teleop() {
     if [[ $a == --no-camera ]]; then up+=("$a"); else keys+=("$a"); fi
   done
   check_window
+  # 下面的 up.sh 不加這個就會恢復：停用著的話維持停用
+  if [[ $(kill_switch_mode) == off ]]; then up+=(--no-kill-switch); fi
   if mission_running; then
     die "任務或水池測試還在跑，先 ./stop.sh${T}（同一時間只能有一個程式發 /auv_control）"
   fi
