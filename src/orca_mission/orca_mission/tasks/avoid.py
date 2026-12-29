@@ -169,6 +169,8 @@ class Dodge(Task):
                                         # 實際（Gazebo）會推著船慢慢漂（2026-12-29：sway 0.092 五秒漂了 1.1 m）
         lost_s: float = 0.5             # 障礙物這麼久沒看到算看不到
         blind_extra: float = 1.0        # 看不到障礙物時，旁邊那段再多走這麼長才斜回去 [m]
+        near_width: float = 0.6         # 繞完時最後看到的門框寬 ≥ 這個（畫面寬的比例）：門已經很近，
+                                        # outputs 的 gate_close 為 True（AvoidObstacle 就當作接近門做完了）
         vel_a: float = 0.0              # 開始時的速度（推算，前進、右舷）[m/s]：前一個動作可能還在橫移
         vel_b: float = 0.0
         timeout: float = 60.0
@@ -211,6 +213,7 @@ class Dodge(Task):
         self.prev = (snap.now, here)
         self.vel = (p.vel_a, p.vel_b)  # 接手時船可能還在動（例如 CenterGate 正在橫移），慣性要算進去
         self.seen_t = snap.now
+        self.gate_w = 0.0               # 最後看到的門框寬
         self.closest = math.inf
         self.where = '右' if self.side > 0 else '左'
 
@@ -227,6 +230,9 @@ class Dodge(Task):
             self.seen_t = snap.now
             self.obs = (self.obs[0] + (ab[0] - self.obs[0]) * k, self.obs[1] + (ab[1] - self.obs[1]) * k)
             break
+        s = snap.best(_labels(p.gate_labels), p.camera, p.max_age, p.min_score)
+        if s is not None:
+            self.gate_w = s.width
         g = gate_lateral(snap, self.yaw, p.gate_labels, p.camera, p.min_score, p.max_age, p.gate_width)
         if g is not None:
             self.gb += (g - self.gb) * 0.2
@@ -260,8 +266,11 @@ class Dodge(Task):
             else:
                 break
         if self.i >= len(points):
+            close = self.gate_w >= p.near_width
+            self.outputs = {'gate_close': close}
             return self.succeed(f'閃過了：往{self.where}繞，離障礙物最近 {self.closest:.1f} m（推算），'
-                                f'回到門中線（b {self.gb:+.2f}）', stop)
+                                f'回到門中線（b {self.gb:+.2f}）' + (f'，門已經很近（框寬 {self.gate_w:.2f}）'
+                                                                    if close else ''), stop)
         if self.elapsed(snap) > p.timeout:
             return self.fail(f'{p.timeout:g} 秒還沒繞過（第 {self.i + 1}/3 點）', stop)
         wa, wb = points[self.i]

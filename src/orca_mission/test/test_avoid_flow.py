@@ -148,3 +148,14 @@ def test_gazebo_like_layout_with_odometry_mismatch():
     assert not w.orange_hit, h.logs
     assert w.closest > 0.8, f'離橘色 flare 最近 {w.closest:.2f} m'
     assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+
+
+def test_flare_close_to_gate_skips_recentering():
+    """flare 離門 3.5 m：繞完時門已經很近（框寬 ≥ 0.6），門太近時 CenterGate 看不到門會失敗
+    （2026-12-29 Gazebo，flare 在門中線右邊 0.8 m）。這時不重跑對準門，直接盲走過門。"""
+    h, w = run((6.5, 0.2), gate_xy=(10.0, 0.0))
+    assert h.status == Status.SUCCESS, h.logs
+    assert h.task_order()[:4] == ['Dive', 'CenterGate', 'Dodge', 'Cruise'], h.task_order()
+    assert any('當作接近門做完了' in line for line in h.logs)
+    assert not w.orange_hit and w.closest > 1.0
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
