@@ -2,7 +2,8 @@
 
 行為樹（trees/flare_hit.yaml），每一支：
   PickFlare（任務層，決定顏色）→ Search（原地掃一圈，沒看到就照 legs 走一段再掃）→ AlignTo
-  → ApproachFlare → Cruise（衝過去）→ MarkHit → Cruise（後退）。深度全程固定（行為樹的 depth）
+  → ApproachFlare → Cruise（衝過去）→ MarkHit，接著找下一支。深度全程固定（行為樹的 depth）
+只撞一支的測試（trees/flare_single.yaml）：ScanFor → AlignTo → ApproachFlare（until_lost：接近到看不見）→ Cruise → MarkHit
 
 距離：flare 立在池底、高度已知，用框下緣（池底）或上緣（頂端）的俯角和相機深度估（flare_distance）。
 桿子只有 1.6 cm 粗，框寬不可靠；框高在相機比 flare 頂端高時會先變大再變小（下半截出畫面），也不能當遠近。
@@ -70,6 +71,7 @@ class ScanFor(Task):
 
     - labels 只有一個：看到就停，不用轉完。
     - labels 有好幾個（沒有順序，最近的先撞）：轉完 sweep 度，挑最近的（flare_distance）。
+      stop_on_seen：不轉完，哪個方向先看到就停（同一個方向看到好幾支才挑最近的）。
     挑定之後把目標航向設成它的絕對方位、outputs['flare_target'] = [挑到的 label]，成功；
     之後的 AlignTo 再細修。轉完都沒看到：失敗。
     """
@@ -87,6 +89,7 @@ class ScanFor(Task):
         settle_s: float = 0.3           # 轉到之後再等這麼久才開始看
         dwell_s: float = 1.0            # 每個方向看幾秒（15 fps 的偵測約 15 幀）
         min_hits: int = 3               # 一次停留至少看到幾幀才算
+        stop_on_seen: bool = False      # labels 有好幾個時，看到任何一個就停，不轉完一圈
         turn_timeout: float = 8.0       # 一步轉這麼久還沒轉到：不等了，照樣在這裡看
         # 這三個不給就用 config/orca.yaml 的 odometry（見檔頭）
         floor: float = None             # 池深 [m]（估 flare 的實際高度用）
@@ -144,7 +147,7 @@ class ScanFor(Task):
             prev = self.found.get(lbl)
             if prev is None or cand['off'] < prev['off']:
                 self.found[lbl] = cand
-        if len(labels) == 1 and self.found:
+        if self.found and (len(labels) == 1 or p.stop_on_seen):
             return self.pick(depth)
         self.k += 1
         self.phase, self.t_phase = 'turn', snap.now
@@ -431,6 +434,9 @@ class ApproachFlare(Task):
     這樣衝的（估約 2.1～2.3 m），沒有確認目標還在前面。改成停下來等之後，同一天 seed 8 在 2～3 m
     偵測時有時無，每掉一幀就停、surge 從 0 重新 ramp，surge 一直在 0.01～0.06（推進器死區）不動，
     90 秒逾時，所以加了 lost_grace_s。
+    until_lost（只撞一支的測試 flare_single 用）：不看 near_dist，看得到就一直往前，直到連續
+    lost_grace_s 秒看不見才成功（接著盲衝）。只有上一次估的 ≤ lost_near_dist、或最後一幀的下半截已經出畫面，
+    才算「太近所以看不見」；還遠就看不見的是偵測不穩，照上面的跟丟處理（停下來等，等不到就失敗，不衝）。
     track_min_score ≥ 0：鎖住的航向 ± track_gate 度內，分數 track_min_score 以上的框也收（base.tracked），
     track_skip 裡的 label 除外。
     一開始 find_timeout 秒都沒看到：失敗。
@@ -454,6 +460,7 @@ class ApproachFlare(Task):
         forward_bearing_max: float = 10.0   # 方位差超過這個 [deg] 先停下來平移
         near_dist: float = 2.0          # 估的距離 ≤ 這個 [m] 算夠近
         near_s: float = 0.3
+        until_lost: bool = False        # 不看 near_dist，接近到看不見為止
         lost_near_dist: float = 3.0     # 下半截出畫面（估不出距離）時，上一次估的在這以內就算夠近
         lost_timeout: float = 5.0       # 跟丟後最多等幾秒重新看到（2026-12-10 模擬：紅 flare 在 2～3 m 時偵測
                                         # 時有時無，中間斷 2～3.5 s 是常有的）
@@ -474,6 +481,7 @@ class ApproachFlare(Task):
         self.yaw = self.hold.target_yaw
         self.seen_t = None
         self.last_dist = math.inf
+        self.last_clipped = False       # 最後看到的那一幀，下半截出畫面了
         self.go_t = None                # 這次開始往前（一開始、或跟丟後重新看到）的時間，surge 從這裡重新 ramp
         self.last_surge = 0.0
 
@@ -490,6 +498,10 @@ class ApproachFlare(Task):
             if self.seen_t is not None and snap.now - self.seen_t <= p.lost_grace_s:
                 self.feedback = f'掉幀 {snap.now - self.seen_t:.1f} s（上次估約 {self.last_dist:.1f} m），照樣往前'
                 return Command(self.last_surge, 0.0, depth, self.yaw)
+            if p.until_lost and self.seen_t is not None and (
+                    self.last_dist <= p.lost_near_dist or self.last_clipped):
+                clipped = '、下半截出畫面' if self.last_clipped else ''
+                return self.succeed(f'看不見了（上次估約 {self.last_dist:.1f} m{clipped}），當作夠近了', stop)
             self.go_t = None
             self.last_surge = 0.0
             if self.seen_t is None:
@@ -507,6 +519,7 @@ class ApproachFlare(Task):
         dist = flare_distance(s, snap.depth + p.cam_offset, p.floor, p.target_size)
         if math.isfinite(dist):
             self.last_dist = dist
+        self.last_clipped = s.clip_bottom
         rel = wrap(s.abs_bearing - self.yaw) if math.isfinite(s.abs_bearing) else s.bearing
         self.feedback = f'{s.label} 方位差 {rel:+.1f}°、估約 {dist:.1f} m（{s.score:.2f}）'
         blocker = self.blocking(snap, s)
@@ -514,7 +527,8 @@ class ApproachFlare(Task):
             return self.fail(f'{blocker.label} 擋在前面（方位 {blocker.bearing:+.1f}°、框高 {blocker.height:.2f}），'
                              '可能是橘色 flare', stop)
         clipped_near = not math.isfinite(dist) and s.clip_bottom and self.last_dist <= p.lost_near_dist
-        if self.held((math.isfinite(dist) and dist <= p.near_dist) or clipped_near, snap.now, p.near_s):
+        near = (math.isfinite(dist) and dist <= p.near_dist) or clipped_near
+        if not p.until_lost and self.held(near, snap.now, p.near_s):
             if clipped_near:
                 return self.succeed(f'下半截出畫面，上次估約 {self.last_dist:.1f} m，當作夠近了', stop)
             return self.succeed(f'夠近了：估約 {dist:.1f} m、方位差 {rel:+.1f}°', stop)

@@ -10,7 +10,8 @@
 | `drop_ball` | 投球：前視轉向對準 drum → 接近到底部相機看到 → 停在正上方 → 放球。要從看得到 drum 的地方出發，需要底部相機與放球機構 | [drop_ball.md](trees/drop_ball.md) |
 | `drop_ball_mat` | 投球，給傳統 CV（[`tools/cv/drum_cv.py`](../../tools/cv/drum_cv.py)）用：前視只對準、接近綠墊（`target_mat`），到了用底部相機沿綠墊左右平移掃出 drum → 停在正上方 → 放球 | [drop_ball_mat.md](trees/drop_ball_mat.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
-| `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 對準 → 接近 → 盲衝 → 後退 | [flare_hit.md](trees/flare_hit.md) |
+| `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 對準 → 接近 → 盲衝，接著找下一支 | [flare_hit.md](trees/flare_hit.md) |
+| `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 對準 → 接近到看不見 → 盲衝 → 上浮。不看順序、不走 `legs`，任何一步失敗就上浮；`-p flare=red_flare` 指定顏色 | [flare_single.md](trees/flare_single.md) |
 | `qual_video` | 資格影片（Rulebook 第 6 節）：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等潛水員按 kill switch。距離用推算位置，不需要相機 | [qual_video.md](trees/qual_video.md) |
 
 ## 跑

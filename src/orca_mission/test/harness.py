@@ -132,8 +132,9 @@ class FlareWorld(World):
     RANGE = {'red_flare': 4.0, 'yellow_flare': 6.0, 'blue_flare': 6.0, 'orange_flare': 8.0}
 
     def __init__(self, flares, orange_xy=None, floor=2.0, hit_r=0.3, orange_as='orange_flare',
-                 max_range=None, float_z=0.2, fallen_visible=True, **kw):
+                 max_range=None, float_z=0.2, fallen_visible=True, near=0.3, **kw):
         super().__init__(has_gate=False, **kw)
+        self.near = near            # 前方比這個近 [m] 就偵測不到
         self.float_z = float_z      # 船浮在水面時中心（相機）已經在水面下這麼深；深度讀數從這裡歸零
         self.fallen_visible = fallen_visible    # 撞倒的 flare 還看得到（躺在原地；Gazebo 裡也是），但不會再撞掉
         self.flares = dict(flares)
@@ -154,7 +155,7 @@ class FlareWorld(World):
         for kind, (px, py), size, label in self.poles(for_camera=True):
             dx, dy = px - self.x, py - self.y
             fwd, right = dx * c + dy * s, -dx * s + dy * c
-            if fwd < 0.3 or math.hypot(dx, dy) > self.range[kind]:
+            if fwd < self.near or math.hypot(dx, dy) > self.range[kind]:
                 continue
             u = CX + FX * right / fwd
             cam = self.depth + self.float_z

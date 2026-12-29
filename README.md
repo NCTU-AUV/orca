@@ -74,6 +74,7 @@ deploy/mission.sh qual_video             # 拍資格影片：直走 5 m → 順�
 deploy/mission.sh drop_ball              # 投球：從看得到藍 drum 的地方出發（4～5 m 內），對準後放球
 deploy/mission.sh drop_test              # 水下放球測試：下潛、停、放球，不用相機
 deploy/mission.sh flare_hit              # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
+deploy/mission.sh flare_single           # 撞柱測試，只撞一支：離 flare 3～4 m 出發，轉頭找、接近到看不見再盲衝；-p flare=red_flare 指定顏色
 
 deploy/mission.sh sim gate_pass                    # 模擬，資格賽場地；每次船都回到出發位置，會錄 rosbag
 deploy/mission.sh sim drop_ball --start drum       # 模擬，決賽場地，從藍 drum 前方 4 m 出發

@@ -52,6 +52,16 @@ def test_default_order_when_none_received():
     assert any('用預設的 R-Y-B' in line for line in h.logs), h.logs
 
 
+def test_no_backing_off_between_flares():
+    """盲衝完直接找下一支：整趟沒有往後的推力，每次盲衝後面接的都是找（最後一支後面是停）。"""
+    w = FlareWorld(LAYOUT)
+    h = run(w, order='R-B-Y')
+    assert min(c.surge for _, _, c in h.trace) >= 0.0
+    order = h.task_order()
+    after = [order[i + 1] for i, name in enumerate(order[:-1]) if name == 'Cruise' and order[i - 1] == 'ApproachFlare']
+    assert after == ['Search', 'Search', 'Hold'], order
+
+
 def test_late_order_overrides_default():
     """用了預設的 R-Y-B 之後才收到 B-Y-R：還沒選的那幾支照收到的。（已經在找、在撞的那支不會中途換）"""
     ctx = FakeCtx('B-Y-R')
