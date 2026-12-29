@@ -494,7 +494,8 @@ class AvoidObstacle(py_trees.decorators.Decorator):
 
     只在裡面的動作 RUNNING、而且已經在送 DEPTH_HOLD 時檢查。繞了 max_dodges 次還擋路，或 Dodge 失敗：
     這個節點失敗。繞完時門已經很近（Dodge 的 gate_close，最後看到的門框寬 ≥ near_width）：不重跑裡面的動作，
-    直接成功（門太近時 CenterGate 看不到門會失敗；這時船已經在門中線上，接著盲走過門就好）。
+    直接成功（門太近時 CenterGate 看不到門會失敗；Dodge 這時已經像 ApproachGate 一樣接近到看不到門，
+    接著盲走過門就好）。
     """
     PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
               'min_score': 0.5, 'max_age': 0.5, 'see_dist': 8.0, 'clearance': 1.2, 'pass_len': 0.8,
