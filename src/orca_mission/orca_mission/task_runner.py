@@ -79,8 +79,8 @@ class TaskRunner:
         self.handle += 1
         self.task = (self.handle, task)
         self.bad_since = None
-        # 池深這幾個值沒給就用 config/orca.yaml 的 odometry，跟 flare 地圖（localizer.py）用的是同一份
-        for k in ('floor', 'cam_offset', 'pole_max'):
+        # 池深這幾個值（和 Dodge 用的 tau、死區、速度比例）沒給就用 config/orca.yaml 的 odometry，跟 flare 地圖（localizer.py）用的是同一份
+        for k in ('floor', 'cam_offset', 'pole_max', 'tau', 'deadband', 'speed_surge', 'speed_sway'):
             if getattr(task.p, k, 0.0) is None:
                 setattr(task.p, k, getattr(self.loc.cfg, k))
         task.start(snap, self.target.stopped())

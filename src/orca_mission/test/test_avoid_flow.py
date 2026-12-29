@@ -1,0 +1,224 @@
+"""過門時閃橘色 flare（trees/gate_pass_yaw.yaml 的 AvoidObstacle、tasks/avoid.py 的 Dodge）在平面模型裡跑。
+
+下潛 → 轉頭找門（FindGate）→ 轉回歸零航向 → 平移到門前 → 開始往前時，前面立著橘色 flare、直直往門中線走會離它太近，就規劃路徑繞過去
+（航向不動、surge 和 sway 一起出），過了它就從「平移對準門」重來（回到門中線靠視覺）→ 過門。不擋路的不繞。
+
+    cd src/orca_mission && python3 -m pytest test/test_avoid_flow.py
+"""
+import math
+import os
+
+import pytest
+from py_trees.common import Status
+
+from harness import CY, GATE_W, FlareWorld, Harness, World
+from orca_mission.bt.loader import TreeError, read
+
+TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
+GATE_PASS = os.path.join(TREES, 'gate_pass_yaw.yaml')
+
+
+class GateOrangeWorld(FlareWorld):
+    """門（World）加上池底的橘色 flare（FlareWorld）。記下船中心離橘色 flare 最近的距離。"""
+
+    def __init__(self, gate_xy, orange_xy, **kw):
+        super().__init__({}, orange_xy=orange_xy, **kw)
+        self.has_gate, self.gate_xy = True, gate_xy
+        self.closest = math.inf
+        self.min_y, self.max_y = math.inf, -math.inf
+        self.x_at_dodge = None
+
+    def detect(self):
+        out = super().detect()
+        seen = World.see(self)
+        if seen is not None:
+            out[next(iter(out))].append(('gate', 0.9, seen[0], CY, seen[1], seen[1] * 0.6))
+        return out
+
+    def step(self, cmd):
+        super().step(cmd)
+        self.min_y, self.max_y = min(self.min_y, self.y), max(self.max_y, self.y)
+        if self.orange_xy is not None:
+            self.closest = min(self.closest, math.hypot(self.orange_xy[0] - self.x, self.orange_xy[1] - self.y))
+
+
+def run(orange_xy, orange_as='orange_flare', gate_xy=(10.0, 0.0), overrides=None):
+    w = GateOrangeWorld(gate_xy, orange_xy, orange_as=orange_as)
+    h = Harness(w, read(GATE_PASS, overrides))
+    h.run(max_s=300)
+    return h, w
+
+
+def assert_dodged(h, w, side):
+    assert h.status == Status.SUCCESS, h.logs
+    assert not w.orange_hit, h.logs
+    assert w.closest > 1.0, f'離橘色 flare 最近 {w.closest:.2f} m'
+    assert any('往' + ('左' if side < 0 else '右') + '繞' in line for line in h.logs), h.logs
+    # 航向鎖在歸零時的航向，繞的時候不轉；有往前走過它（回到門中線交給 CenterGate）
+    cmds = h.cmds('Dodge')
+    assert cmds and {round(c.target_yaw, 6) for c in cmds} == {0.0}
+    assert any(c.surge > 0 for c in cmds)
+    i = h.task_order().index('Dodge')
+    assert h.task_order()[i + 1] == 'CenterGate'
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y   # 相對門中心
+
+
+@pytest.mark.parametrize('orange_y, side', [(0.2, -1), (-0.2, 1)])
+def test_dodges_when_moving_forward_then_passes_gate(orange_y, side):
+    """橘色 flare 在門中線右邊一點（+0.2 m）就往左繞，左邊一點就往右繞；先對準門，
+    一開始往前就繞（不等到接近 flare）；繞完照樣過門。"""
+    h, w = run((5.0, orange_y))
+    assert_dodged(h, w, side)
+    order = h.task_order()
+    assert order[:6] == ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'ApproachGate', 'Dodge'], order
+    assert order.count('Dodge') == 1
+    assert order[6:8] == ['CenterGate', 'ApproachGate'], order       # 繞完從對準門重來
+    # 繞的時候離門中線最遠約 clearance − 0.2（flare 本來就偏 0.2 m）
+    far = w.min_y if side < 0 else w.max_y
+    assert abs(far) == pytest.approx(1.2 - abs(orange_y), abs=0.2)
+
+
+def test_gate_off_to_side_centers_first_then_dodges_shorter_side():
+    """門中線偏右 1.5 m、flare 在門中線左邊 0.1 m：先平移到門前，從門中線看往右繞比較近。"""
+    h, w = run((5.0, 1.4), gate_xy=(10.0, 1.5))
+    assert_dodged(h, w, 1)
+
+
+def test_flare_at_edge_of_view_dodges_early():
+    """flare 一開始在畫面右邊（6 m 外、偏右 1 m），門在正前方：直直往門走會離它 1 m（< 1.2），一往前就往左繞。"""
+    h, w = run((6.0, 1.0))
+    assert_dodged(h, w, -1)
+    assert h.task_order()[:6] == ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'ApproachGate', 'Dodge']
+
+
+def test_ignores_orange_flare_off_path():
+    """橘色 flare 離門中線 2 m（> clearance）：不繞，照原本的順序過門。"""
+    h, w = run((5.0, 2.0))
+    assert h.status == Status.SUCCESS, h.logs
+    assert 'Dodge' not in h.task_order()
+    assert not w.orange_hit
+
+
+def test_dodges_orange_mislabelled_as_yellow():
+    """橘色被認成 yellow_flare（模擬裡常見）：估出來的實際高度 > pole_max，一樣當障礙物繞。"""
+    h, w = run((5.0, 0.2), orange_as='yellow_flare')
+    assert_dodged(h, w, -1)
+
+
+def test_without_avoidance_it_hits():
+    """對照：看得到的距離設成 0（等於不繞），一樣的佈局會撞到橘色 flare。"""
+    h, w = run((5.0, 0.2), overrides={'avoid_see_dist': 0.0})
+    assert 'Dodge' not in h.task_order()
+    assert w.orange_hit
+
+
+def test_plan_geometry():
+    from orca_mission.tasks.avoid import needs_dodge, pick_side, plan
+    assert needs_dodge((0, 0), (5, 0.2), 0.0, 1.2)
+    assert not needs_dodge((0, 0), (5, 2.0), 0.0, 1.2)
+    assert not needs_dodge((6, 0), (5, 0.0), 0.0, 1.2)            # 已經在後面
+    assert plan((0, 0), (5, 0.2), 0.0, -1, 1.2, 0.8, 1.0) == [(4.2, -1.0), (5.8, -1.0), (6.8, 0.0)]
+    assert pick_side((0, 0), (5, 0.2), 0.0, 1.2, 0.8, 1.0, 0.3, 0.45) == -1
+    assert pick_side((0, 0), (5, -0.2), 0.0, 1.2, 0.8, 1.0, 0.3, 0.45) == 1
+    assert pick_side((0, 0), (5, 0.0), 0.0, 1.2, 0.8, 1.0, 0.3, 0.45, prefer=-1.0) == -1
+
+
+def test_loader_checks_avoid_params():
+    spec = read(GATE_PASS)
+    node = spec['root']['children'][-1]['children'][3]
+    assert node['type'] == 'AvoidObstacle'
+    for bad in ({'prefer': 'up'}, {'clearance': -1.0}, {'labels': 3}, {'bogus': 1}):
+        broken = {**node, **bad}
+        with pytest.raises(TreeError):
+            read({'root': broken})
+
+
+def test_gazebo_like_layout_with_odometry_mismatch():
+    """照 2026-12-29 Gazebo 撞到的情形：門在左前方 4.3 m、flare 就在門中線上（門前 5 m），
+    推算位置以為推力 ≤ 0.09 不會動（死區），實際的船（這個平面模型）沒有死區；surge 0.2、sway 0.3 推算得準。
+    以前：接手時沒算 CenterGate 往左的慣性、小推力（sway 0.092）把船推向 flare，撞到。"""
+    from orca_mission.localizer import OdomConfig
+    from harness import SPEED
+    w = GateOrangeWorld((10.8, -4.3), (5.8, -4.3))
+    # 比例照 surge 0.2、sway 0.3 推算得準（跟 Gazebo 一樣），只有接近死區的小推力推算以為不動
+    k = (1.0 - 0.09)
+    odom = OdomConfig(speed_surge=SPEED * 0.2 * k / 0.11, speed_sway=SPEED * 0.3 * k / 0.21, deadband=0.09, tau=1.5)
+    h = Harness(w, read(GATE_PASS), odom=odom)
+    h.run(max_s=300)
+    assert h.status == Status.SUCCESS, h.logs
+    assert 'Dodge' in h.task_order()
+    assert not w.orange_hit, h.logs
+    assert w.closest > 0.8, f'離橘色 flare 最近 {w.closest:.2f} m'
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+
+
+def test_flare_close_to_gate_recenters():
+    """flare 離門 3.5 m：繞完時門已經很近，照樣重跑平移對準、接近門，對齊完才盲衝
+    （以前門很近時會直接接近、盲走，沒對準）。"""
+    h, w = run((6.5, 0.2), gate_xy=(10.0, 0.0))
+    assert h.status == Status.SUCCESS, h.logs
+    order = h.task_order()
+    assert order[:8] == ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'ApproachGate', 'Dodge',
+                         'CenterGate', 'ApproachGate'], order
+    assert not w.orange_hit and w.closest > 1.0
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+
+
+@pytest.mark.parametrize('gate_xy, orange_xy, min_clear', [
+    ((8.0, 3.0), (5.5, 3.9), 0.9),      # 門偏右、flare 離門 2.5 m：繞完剛好還看得到門，下一刻就太近
+    ((10.0, 3.0), (4.5, 3.0), 0.9),     # 船在 flare 左邊很遠：看不到 flare 時也要能往繞行的那條線靠
+    ((8.0, 3.0), (2.5, 2.1), 0.4),      # 平移到門中線時 flare 才從畫面邊緣進來、已經在前面 2.5 m（估不出距離）
+    ((10.0, 1.5), (7.0, 1.1), 0.9),
+], ids=['near-gate-right', 'far-left-of-flare', 'appears-late', 'right'])
+def test_layouts_from_sweep(gate_xy, orange_xy, min_clear):
+    """2026-12-29 平面模型掃 315 組（門 3 種距離 × 7 種橫向、flare 在門前 2.5／4／5.5 m、離門中線 5 種橫向）
+    之後留下的代表：每組都要過門、不撞，繞完看不到門時不能平移找門找到超時。"""
+    h, w = run(orange_xy, gate_xy=gate_xy)
+    assert h.status == Status.SUCCESS, h.logs
+    assert not w.orange_hit and w.closest > min_clear, (w.closest, h.logs)
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+    assert not any('CenterGate FAILED' in line for line in h.logs), h.logs
+
+
+@pytest.mark.parametrize('gate_xy, orange_xy', [
+    ((8.0, 0.0), (6.0, 0.0)),           # flare 在門中線上、離門 2 m
+    ((12.0, -5.0), (10.0, -5.0)),       # 門在左前方 5 m（視野外）、flare 在門前 2 m
+    ((10.0, 1.5), (8.0, 1.1)),          # flare 離門 2 m、偏門中線 0.4 m
+], ids=['on-centerline', 'gate-out-of-view', 'off-centerline'])
+def test_flare_too_close_to_gate_fails_safely(gate_xy, orange_xy):
+    """flare 離門太近（2 m）：繞完已經近到看不到門。CenterGate 不後退（船後面沒有相機，
+    Gazebo 裡斜著退回去擦到剛繞過的 flare），往門那邊平移找不到就失敗：不撞、不盲衝。"""
+    h, w = run(orange_xy, gate_xy=gate_xy)
+    assert h.status == Status.FAILURE, h.logs
+    assert not w.orange_hit and w.closest > 0.9, (w.closest, h.logs)
+    assert any('CenterGate FAILED' in line for line in h.logs), h.logs
+
+
+@pytest.mark.parametrize('gate_xy, orange_xy', [
+    ((10.8, 9.0), (3.8, 1.35)),         # 門在右前方很遠
+    ((10.8, -9.0), (3.8, -1.35)),       # 門在左前方很遠
+], ids=['right', 'left'])
+def test_flare_beside_sway_path_is_not_dodged(gate_xy, orange_xy):
+    """平移去門前的路上看到 flare，但它離門中線很遠：平移時船不往前，不用繞，先平移到門前再直直過去
+    （以前平移到一半就繞，把門繞出畫面；2026-12-29 Gazebo K、L）。"""
+    h, w = run(orange_xy, gate_xy=gate_xy)
+    assert h.status == Status.SUCCESS, h.logs
+    assert 'Dodge' not in h.task_order(), h.logs
+    assert w.closest > 2.0
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+
+
+@pytest.mark.parametrize('gate_y, expected', [
+    (9.0, 10.0),            # 整段都看不到門：Dodge 不知道門在哪，不能蓋掉 FindGate 找到的方位
+    (0.0, -45.0),           # 看得到門（往右繞完，門中線在左邊）：換成從繞完的位置看過去的那邊
+], ids=['gate-out-of-view', 'gate-in-view'])
+def test_dodge_only_overwrites_bearing_when_gate_seen(gate_y, expected):
+    spec = read({'root': {'type': 'Sequence', 'children': [
+        {'type': 'Zero'}, {'type': 'Arm', 'depth': 1.0}, {'type': 'Dive', 'depth': 1.0},
+        {'type': 'AvoidObstacle', 'child': {'type': 'Cruise', 'surge': 0.2, 'seconds': 3.0}}]}})
+    w = GateOrangeWorld((12.0, gate_y), (4.0, -0.2))
+    h = Harness(w, spec)
+    h.ctx.memory['gate_bearing'] = 10.0
+    h.run(max_s=100)
+    assert 'Dodge' in h.task_order() and not w.orange_hit, h.logs
+    assert h.ctx.memory['gate_bearing'] == pytest.approx(expected), h.logs

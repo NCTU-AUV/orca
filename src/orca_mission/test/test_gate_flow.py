@@ -11,11 +11,13 @@ import math
 import os
 
 import pytest
+import yaml
 from py_trees.common import Status
 
 from harness import CX, GATE_W, W, Done, Harness, World
 from orca_mission.bt.loader import read
 from orca_mission.task_runner import Mode
+from orca_mission.tasks.gate import CenterGate
 from orca_mission.vehicle import wrap
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
@@ -127,10 +129,34 @@ def test_small_offset_uses_min_sway():
     h = run(World(gate_xy=(6.0, 0.25)))
     assert_passed(h)
     moving = [c.sway for c in h.cmds('CenterGate') if c.sway != 0]
-    assert moving and min(moving) >= 0.08 - 1e-9                # 增益算出來只有約 0.04
+    assert moving and min(moving) >= CenterGate.Params().sway_min - 1e-9                # 增益算出來只有約 0.04
     center = h.segments()[1][1]
     assert center[-1][0] - center[0][0] < 10.0
     assert not any('秒內沒對準' in line for line in h.logs), h.logs
+
+
+def test_center_min_sway_is_above_thruster_deadband():
+    """sway_min 不大於推進器死區的話，快對準時船幾乎不動，慢慢蹭。"""
+    config = yaml.safe_load(open(os.path.join(TREES, '..', 'config', 'orca.yaml'), encoding='utf-8'))
+    assert CenterGate.Params().sway_min > config['odometry']['deadband'] * 1.2
+
+
+def test_flickering_gate_does_not_restart_centering():
+    """已經對準、門的偵測一閃一閃（每看到 1 秒斷 0.2 秒）：計時不重來，不會停在原地一直等。"""
+    steady = Harness(World((6.0, 0.0)), read(GATE_PASS))
+    steady.run()
+    world = World((6.0, 0.0))
+    see, n = world.see, [0]
+
+    def flicker():
+        n[0] += 1
+        return None if world.x < 0.5 and n[0] % 12 < 2 else see()
+    world.see = flicker
+    h = Harness(world, read(GATE_PASS))
+    h.run()
+    assert h.status == Status.SUCCESS, h.logs
+    assert duration(h.segments()[1]) < duration(steady.segments()[1]) + 1.0
+    assert all(c.sway == 0 for c in h.cmds('CenterGate'))
 
 
 def test_heading_off_keeps_heading():

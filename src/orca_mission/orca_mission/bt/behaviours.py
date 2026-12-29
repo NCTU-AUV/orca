@@ -5,6 +5,7 @@
   被中斷（逾時、上層改走別條路）時 py_trees 會呼叫 terminate(INVALID)，這裡就取消執行器。
 - 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall，撞柱的 WaitOrder、PickFlare、MarkHit。
   歸零、解鎖、切模式、放球只有這些能做。
+另外有裝飾節點 Timeout（用 Snapshot 的時間）、AvoidObstacle（看到橘色 flare 就規劃路徑繞過，tasks/avoid.py）。
 
 節點透過 Context 拿資料、下指令；Context 由 node.py 提供（測試時用假的）。
 
@@ -20,7 +21,9 @@ import time
 import py_trees
 from py_trees.common import Status as BtStatus
 
+from ..tasks.avoid import Dodge, gate_lateral, needs_dodge, obstacles, to_ab
 from ..tasks.base import Status as TaskStatus
+from ..tasks.base import _labels
 from ..vehicle import Command
 
 
@@ -482,6 +485,118 @@ class Timeout(py_trees.decorators.Decorator):
             return BtStatus.FAILURE
         self.feedback_message = f'剩 {max(left, 0):.0f} s'
         return self.decorated.status
+
+
+class AvoidObstacle(py_trees.decorators.Decorator):
+    """包住過門的動作：前視一看到障礙物（橘色 flare），就估它和門中線在哪；照現在的位置直直往門中線走會離它
+    < clearance 的話，停掉裡面的動作，跑 tasks/avoid.py 的 Dodge（規劃路徑繞過、回到門中線，航向不動），
+    繞完從頭重跑裡面的動作。不會擋路的（例如在門中線旁邊夠遠）不閃。
+
+    只在裡面的動作 RUNNING、已經在送 DEPTH_HOLD、而且船正在往前（surge > 0）時檢查：判斷用的是「直直往門中線走」
+    的路，平移對準（CenterGate）時船不往前，先平移到門前、開始往前時才看要不要繞（平移到一半就繞，會繞過
+    根本不擋路的障礙物，還可能把門繞出畫面）。繞了 max_dodges 次還擋路，或 Dodge 失敗：這個節點失敗。繞完（過了障礙物）一律從頭重跑裡面的動作，回到門中線靠視覺（CenterGate）；
+    memory['gate_bearing'] 換成 Dodge 估的「從繞完的位置看門中線在哪邊」，CenterGate 看不到門時往那邊找。
+    """
+    PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
+              'min_score': 0.5, 'max_age': 0.5, 'see_dist': 8.0, 'clearance': 1.2, 'pass_len': 0.8,
+              'merge': 1.0, 'prefer': 'right', 'surge': 0.2, 'sway': 0.3, 'gate_width': 1.5, 'max_dodges': 2,
+              'near_guess': 2.0}
+
+    def __init__(self, name, child, ctx, **params):
+        super().__init__(name=name, child=child)
+        self.ctx = ctx
+        self.p = {**self.PARAMS, **params}
+        self.handle = None
+        self.task = None
+        self.count = 0
+
+    def initialise(self):
+        self.handle = None
+        self.count = 0
+
+    def blocking(self):
+        """擋路的障礙物 → (Sighting, 估的距離, zero 框的位置, 門中線 gb 或 NaN)；沒有就 None。"""
+        runner = self.ctx.runner
+        if runner.mode.value != 'ACTIVE' or runner.target.surge <= 0:
+            return None
+        c, p, snap = runner.loc.cfg, self.p, self.ctx.snapshot()
+        yaw = runner.target.target_yaw
+        found = obstacles(snap, p['labels'], p['camera'], p['min_score'], p['max_age'], p['see_dist'],
+                          c.floor, c.cam_offset, c.pole_max, float(p['near_guess']))
+        if not found:
+            return None
+        g = gate_lateral(snap, yaw, p['gate_labels'], p['camera'], p['min_score'], p['max_age'], p['gate_width'])
+        here = to_ab(snap.pose, yaw)
+        gb = here[1] if g is None else g
+        for s, d, xy in found:
+            if needs_dodge(here, to_ab(xy, yaw), gb, p['clearance']):
+                return s, d, xy, (math.nan if g is None else g)
+        return None
+
+    def start_dodge(self, hit):
+        s, d, xy, gb = hit
+        p = self.p
+        self.decorated.stop(BtStatus.INVALID)       # 取消裡面正在跑的執行器
+        task = Dodge(obstacle_x=xy[0], obstacle_y=xy[1], gate_b=gb, prefer=1.0 if p['prefer'] == 'right' else -1.0,
+                     clearance=float(p['clearance']), pass_len=float(p['pass_len']), merge=float(p['merge']),
+                     surge=float(p['surge']), sway=float(p['sway']), labels=list(_labels(p['labels'])),
+                     gate_labels=list(_labels(p['gate_labels'])), camera=p['camera'],
+                     min_score=float(p['min_score']), max_age=float(p['max_age']), see_dist=float(p['see_dist']),
+                     gate_width=float(p['gate_width']), vel_a=self.ctx.runner.loc.u, vel_b=self.ctx.runner.loc.v)
+        self.handle = self.ctx.runner.start(task, self.ctx.snapshot())
+        self.task = task
+        self.count += 1
+        gate = '看不到門' if math.isnan(gb) else '看得到門'
+        self.ctx.log(f'--- {self.name}：前方約 {d:.1f} m 有 {s.label}（方位 {s.bearing:+.1f}°、{gate}），'
+                     f'往{"右" if task.side > 0 else "左"}繞（第 {self.count} 次）')
+
+    def tick(self):
+        if self.status != BtStatus.RUNNING:
+            self.initialise()
+        new = None
+        if self.handle is None and self.decorated.status == BtStatus.RUNNING:
+            hit = self.blocking()
+            if hit is not None:
+                if self.count >= self.p['max_dodges']:
+                    self.decorated.stop(BtStatus.INVALID)
+                    new = self.fail(f'繞了 {self.count} 次，{hit[0].label} 還擋在前面（約 {hit[1]:.1f} m）')
+                else:
+                    self.start_dodge(hit)
+        if new is None and self.handle is None:
+            yield from self.decorated.tick()
+            new = self.decorated.status
+            self.feedback_message = self.decorated.feedback_message
+        elif new is None:
+            new = self.poll()
+        if new != BtStatus.RUNNING:
+            self.stop(new)
+        self.status = new
+        yield self
+
+    def poll(self):
+        status, text = self.ctx.runner.status(self.handle)
+        self.feedback_message = f'閃避：{text}'
+        if status == TaskStatus.RUNNING:
+            return BtStatus.RUNNING
+        self.handle = None
+        if status == TaskStatus.SUCCEEDED:
+            if self.task is not None:
+                self.ctx.memory.update(self.task.outputs)     # gate_bearing：繞完的位置看門在哪邊
+            return BtStatus.RUNNING     # 下一次 tick 從頭重跑裡面的動作
+        return self.fail(f'閃避沒成功：{text or status.value}')
+
+    def fail(self, message):
+        self.feedback_message = message
+        self.ctx.log(f'--- {self.name} 失敗：{message}')
+        return BtStatus.FAILURE
+
+    def update(self):
+        return self.status
+
+    def terminate(self, new_status):
+        if new_status == BtStatus.INVALID and self.handle is not None:
+            self.ctx.runner.cancel(self.handle)
+        self.handle = None
 
 
 BEHAVIOURS = {cls.__name__: cls for cls in (WaitReady, Confirm, Zero, Arm, Finish, Seen, DropBall,

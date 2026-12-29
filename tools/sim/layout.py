@@ -7,7 +7,7 @@
     python3 tools/sim/layout.py sauvc_final.sdf --print         # 只印範本現在的（固定）佈局
 
 平常不用直接跑：deploy/ 的指令看到 --seed 就會呼叫它（deploy/sim/env.sh 的 random_layout），例如
-    deploy/mission.sh sim gate_pass_yaw --seed 7 -p depth=1.0
+    deploy/mission.sh sim gate_pass_yaw --seed 7
 
 輸出（都在 sim/worlds/generated/，不進 git）：
     <範本>_seed<N>.sdf          世界檔。以 sim/worlds/<範本> 為底，只改下面「隨機」的那幾項，其他（註解、格式）原封不動
