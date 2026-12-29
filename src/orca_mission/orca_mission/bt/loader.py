@@ -162,11 +162,11 @@ def _check(node, path):
         numeric = numeric_params(kind)
         known = {}
         for k, v in extra.items():
+            if isinstance(v, str) and v.startswith('@'):        # 執行時才有值（數字參數也可以）
+                continue
             if k in numeric:
                 if not is_number(v):
                     raise TreeError(f'{where}：{k} 要是數字，拿到 {v!r}')
-            elif isinstance(v, str) and v.startswith('@'):      # 執行時才有值
-                continue
             elif isinstance(params[k], bool):
                 if not isinstance(v, bool):
                     raise TreeError(f'{where}：{k} 要是 true 或 false，拿到 {v!r}')

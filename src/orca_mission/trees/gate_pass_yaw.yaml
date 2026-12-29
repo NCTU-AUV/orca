@@ -1,17 +1,20 @@
-# 過門（行為樹），先轉向對準門再鎖航向。流程圖：gate_pass_yaw.md（render_tree 產生）
-# 跟 gate_pass.yaml 的差別：下潛之後先原地轉 yaw，讓門中心落在船頭正前方，對準後把當下的航向鎖住；
-# 之後的流程（sway 平移對準 → 接近 → 盲走 → 停 → U-turn → 回程過門 → 上浮）跟 gate_pass.yaml 一樣，
-# 另外在平移對準、接近門的時候，看到橘色 flare 擋路就規劃路徑繞過（gate_pass.yaml 沒有）。
+# 過門（行為樹），原地轉頭找門，再轉回歸零時的航向、平移到門前面。流程圖：gate_pass_yaw.md（render_tree 產生）
+# 跟 gate_pass.yaml 的差別：下潛之後先原地轉 yaw 找門（一開始就看得到就不轉），記下門的方位；
+# 轉回歸零時的航向鎖住，之後全程不再轉（U-turn 除外）。平移對準時門不在畫面裡，就往門那邊 sway 找；
+# 平移對準、接近門的時候，看到橘色 flare 擋路就規劃路徑繞過（gate_pass.yaml 沒有）。
+# 之後的流程（盲走 → 停 → U-turn → 回程過門 → 上浮）跟 gate_pass.yaml 一樣。
+# 歸零時的航向就是穿門的方向：下水時船頭要垂直門面。
 #
 #   ros2 run orca_mission mission gate_pass_yaw                   # 實機（會列檢查清單、等 Enter）
 #   ros2 run orca_mission mission gate_pass_yaw --no-checklist    # 模擬
-#   ros2 run orca_mission mission gate_pass_yaw -p align_tol=5    # 覆寫 vars
+#   ros2 run orca_mission mission gate_pass_yaw -p find_angle=60  # 覆寫 vars
 #
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: gate_pass_yaw
 description: >
-  歸零（浮在水面）→ 解鎖 → 下潛 → 原地轉 yaw 對準門（門中心方位 ≤ ±align_tol 度）→
-  鎖住當下的航向 →（看到橘色 flare 擋路就規劃路徑繞過）→ 原地用 sway 平移，讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→
+  歸零（浮在水面，船頭垂直門面）→ 解鎖 → 下潛 → 原地轉 yaw 找門（0、±find_step… 到 ±find_angle 度），記下門的方位 →
+  轉回歸零時的航向、鎖住 →（看到橘色 flare 擋路就規劃路徑繞過）→ 用 sway 往門那邊平移，
+  讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→
   前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 →
   原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
 
@@ -22,7 +25,8 @@ vars:
   return_s: 12.0        # U-turn 之後往回走幾秒再上浮（要比過門後走的距離長，才會整個穿回門）
   labels: [gate, qualification_gate]
   min_score: 0.5
-  align_tol: 3.0        # 轉向對準的門檻：門中心的方位角 ≤ ±align_tol 度
+  find_step: 30.0       # 找門時每次多轉幾度
+  find_angle: 90.0      # 找門時左右最多轉到幾度（相對歸零時的航向）
   center_tol: 0.1       # 平移對準的門檻：船偏離門中線 ≤ 門寬 × center_tol（1.5 m 門 → ±15 cm）
   ready_timeout: 60     # 等飛控、adapter、相機、偵測就緒最多幾秒（模型第一次載入比較久）
   avoid_see_dist: 8.0   # 橘色 flare 在這個距離內（看得到、估得出距離）就開始判斷要不要繞 [m]
@@ -32,7 +36,7 @@ vars:
 
 root:
   type: Sequence
-  name: 過門（轉向對準）
+  name: 過門（轉頭找門）
   children:
     - type: WaitReady
       name: 等就緒
@@ -43,8 +47,8 @@ root:
     - type: Confirm
       name: 檢查清單
       checklist:
-        - 船浮在水面、靜止，船頭大致朝向門（下潛後只會轉向對準看得到的門，不會轉頭找）
-        - 門在相機前方、看得到（/detections/image 有框到門）
+        - 船浮在水面、靜止，船頭垂直門面（這時的航向就是穿門的方向；找門轉頭之後會轉回來鎖住）
+        - 門在左右 find_angle 度以內（下潛後原地轉頭找）
         - 繩子綁好，kill switch 在手邊
         - QGC 的 joystick 關閉
         - mavproxy 的 log 已出現 MAG0 initial yaw alignment complete
@@ -63,16 +67,23 @@ root:
           stable_s: 2.0
           timeout: 40
 
-        # 對準後把當下的航向設成目標航向；之後的執行器都沿用這個航向，不再轉
-        - type: AlignTo
-          name: 轉向對準門
+        # 原地轉頭找門，門的方位（相對歸零時的航向）記在 @gate_bearing
+        - type: FindGate
+          name: 轉頭找門
           labels: $labels
           min_score: $min_score
-          tol: $align_tol
+          step: $find_step
+          max_angle: $find_angle
+
+        # 轉回歸零時的航向；之後的執行器都沿用這個航向，不再轉（U-turn 除外）
+        - type: TurnTo
+          name: 轉回歸零航向
+          yaw: 0
+          timeout: 20
 
         # 起點到門之間有橘色 flare（碰到就 abort）：一看到就估它和門中線在哪，直直往門中線走會太近就
         # 規劃一條繞過它、回到門中線的路徑（航向不動，surge、sway 一起出），再從「平移對準門」重來（tasks/avoid.py）
-        # 轉向對準門（AlignTo）時不閃：原地轉，不會往前撞到
+        # 轉頭找門時不閃：原地轉，不會往前撞到
         - type: AvoidObstacle
           name: 閃橘色 flare
           labels: [orange_flare]
@@ -91,6 +102,7 @@ root:
                 labels: $labels
                 min_score: $min_score
                 tol: $center_tol
+                hint: '@gate_bearing'   # 門不在畫面裡就往這邊平移找
 
               - type: ApproachGate
                 name: 接近門
