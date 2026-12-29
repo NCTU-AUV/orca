@@ -11,7 +11,7 @@
 # 深度固定（depth），整段不換深度。每一支：PickFlare（決定顏色）→ Search（原地掃一圈，沒看到就照 legs
 #   走一段再掃；之前看過的先往推算的位置走；走的時候前面近處有 flare 就停下來掃，不會順手撞掉別支，
 #   快出 arena_bounds 就不走了）→ AlignTo
-#   → ApproachFlare（yaw 鎖住、只用平移對齊著往前；下半截出畫面後直直往前到看不見；偶爾掉幀照樣往前，
+#   → ApproachFlare（yaw 鎖住、只用平移對齊著往前；離柱子 straight_dist 以內直直往前到看不見；偶爾掉幀照樣往前，
 #   還遠就跟丟的停下來等，重新看到才繼續）→ Cruise（盲衝）→ MarkHit。
 #   撞的這一段跟只撞一支的測試 flare_single.yaml 一樣（數值也要一起改）；衝完不後退，直接找下一支。
 # 對準、接近時跟丟（常常是在偵測距離邊上看到的）：再找一次（地圖上推算在遠處就先往那裡走）再撞。找不到（search_timeout）：跳過這支（ForceSuccess），之後改成最近的先撞
@@ -61,6 +61,7 @@ vars:
   search_timeout: 200   # 找一支最多幾秒（原地掃一圈約 40 秒），超過就跳過這支
   align_tol: 3.0        # 轉向對準的門檻 [deg]（3 m 外約 16 cm；船寬約 48 cm；飛控的航向常停在差 2～3° 處）
   surge: 0.2            # 接近時的前進推力
+  straight_dist: 1.5    # 離柱子這麼近 [m] 就不再平移，直直往前。約 2 m 內下半截出畫面、估不出距離，之後用推算走了多遠
   lost_s: 1.0           # 連續這麼久沒看到才算看不見（這段時間照樣往前；偵測偶爾掉幾幀不算）
   lost_near_dist: 2.5   # 看不見之前估的距離 ≤ 這個 [m]（或下半截已經出畫面）才當作太近、盲衝；
                         # 更遠就看不見的是跟丟，再找一次。要跟 ram_s 配：從這麼遠開始衝也要到得了桿子
@@ -126,7 +127,8 @@ root:
                          tol: $align_tol, find_timeout: 15.0}
                       - {type: ApproachFlare, name: 接近到看不見, labels: '@flare_target', min_score: $min_score,
                          track_min_score: $track_min_score, track_gate: $track_gate, track_skip: $track_skip,
-                         surge: $surge, until_lost: true, lost_grace_s: $lost_s, lost_near_dist: $lost_near_dist, timeout: 90}
+                         surge: $surge, until_lost: true, straight_dist: $straight_dist,
+                         lost_grace_s: $lost_s, lost_near_dist: $lost_near_dist, timeout: 90}
                       - {type: Cruise, name: 盲衝, surge: $ram_surge, seconds: $ram_s}
                       - {type: MarkHit, name: 記成撞過}
                   - type: Sequence

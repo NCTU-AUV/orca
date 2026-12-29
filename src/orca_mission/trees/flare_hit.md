@@ -21,6 +21,7 @@
 | `search_timeout` | `200` |
 | `align_tol` | `3` |
 | `surge` | `0.2` |
+| `straight_dist` | `1.5` |
 | `lost_s` | `1` |
 | `lost_near_dist` | `2.5` |
 | `ram_surge` | `0.3` |

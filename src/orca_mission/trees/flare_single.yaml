@@ -8,7 +8,7 @@
 # 跟 flare_hit 不同的地方：
 # - 接近到看不見為止才盲衝（ApproachFlare 的 until_lost），不是估的距離到 2.5 m 就衝。
 #   還遠（估的距離 > lost_near_dist）就看不見的不衝：停下來等，5 秒沒重新看到就失敗、上浮。
-# - 對準之後 yaw 就鎖住，往前時只用平移對齊；柱子下半截出畫面（約 2 m 內）之後不再平移，直直往前到看不見。
+# - 對準之後 yaw 就鎖住，往前時只用平移對齊；離柱子 straight_dist（1.5 m）以內不再平移，直直往前到看不見。
 # - 任何一步失敗就直接結束、上浮，不重找也不重撞，哪一步出問題看 log 就知道。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: flare_single
@@ -26,6 +26,7 @@ vars:
   track_skip: [yellow_flare]
   align_tol: 3.0
   surge: 0.2            # 接近時的前進推力
+  straight_dist: 1.5    # 離柱子這麼近 [m] 就不再平移，直直往前。約 2 m 內下半截出畫面、估不出距離，之後用推算走了多遠
   lost_s: 1.0           # 連續這麼久沒看到才算看不見（這段時間照樣往前；偵測偶爾掉幾幀不算）
   lost_near_dist: 2.5   # 看不見之前估的距離 ≤ 這個 [m]（或下半截已經出畫面）才當作太近、盲衝。
                         # 要跟 ram_s 配：從這麼遠開始衝也要到得了桿子
@@ -87,6 +88,7 @@ root:
           track_skip: $track_skip
           surge: $surge
           until_lost: true
+          straight_dist: $straight_dist
           lost_grace_s: $lost_s
           lost_near_dist: $lost_near_dist
           timeout: 90

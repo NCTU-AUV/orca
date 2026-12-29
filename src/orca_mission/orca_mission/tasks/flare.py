@@ -438,8 +438,10 @@ class ApproachFlare(Task):
     until_lost（flare_hit、flare_single 都用這個）：不看 near_dist，看得到就一直往前，直到連續
     lost_grace_s 秒看不見才成功（接著盲衝）。只有上一次估的 ≤ lost_near_dist、或最後一幀的下半截已經出畫面，
     才算「太近所以看不見」；還遠就看不見的是偵測不穩，照上面的跟丟處理（停下來等，等不到就失敗，不衝）。
-    until_lost 時，下半截出畫面（約 2 m 內）連續 near_s 秒之後就不再平移，照鎖住的航向直直往前：
-    越近方位差跳得越大，2026-12-30 模擬最後 1 秒從 1° 跳到 9°，sway 衝到上限，差點從旁邊滑過去。
+    until_lost 時，離柱子 straight_dist 以內連續 near_s 秒之後就不再平移，照鎖住的航向直直往前。約 2 m 內下半截
+    出畫面、相機估不出距離，改用最後一次估的距離減掉之後推算往前走了多少（Snapshot.pose）；一直估不出距離的話，
+    下半截出畫面就算。為什麼不一直平移：越近方位差跳得越大，2026-12-30 模擬最後 1 秒從 1° 跳到 9°，sway 衝到上限，
+    差點從旁邊滑過去。
     track_min_score ≥ 0：鎖住的航向 ± track_gate 度內，分數 track_min_score 以上的框也收（base.tracked），
     track_skip 裡的 label 除外。
     一開始 find_timeout 秒都沒看到：失敗。
@@ -464,6 +466,7 @@ class ApproachFlare(Task):
         near_dist: float = 2.0          # 估的距離 ≤ 這個 [m] 算夠近
         near_s: float = 0.3
         until_lost: bool = False        # 不看 near_dist，接近到看不見為止
+        straight_dist: float = 1.5      # until_lost：離柱子這麼近 [m] 就不再平移，直直往前
         lost_near_dist: float = 3.0     # 下半截出畫面（估不出距離）時，上一次估的在這以內就算夠近
         lost_timeout: float = 5.0       # 跟丟後最多等幾秒重新看到（2026-12-10 模擬：紅 flare 在 2～3 m 時偵測
                                         # 時有時無，中間斷 2～3.5 s 是常有的）
@@ -484,6 +487,7 @@ class ApproachFlare(Task):
         self.yaw = self.hold.target_yaw
         self.seen_t = None
         self.last_dist = math.inf
+        self.dist_pose = None           # 估 last_dist 那時的推算位置
         self.last_clipped = False       # 最後看到的那一幀，下半截出畫面了
         self.straight = False           # until_lost 的最後一段：不再平移
         self.go_t = None                # 這次開始往前（一開始、或跟丟後重新看到）的時間，surge 從這裡重新 ramp
@@ -522,7 +526,7 @@ class ApproachFlare(Task):
         self.go_t = snap.now if self.go_t is None else self.go_t
         dist = flare_distance(s, snap.depth + p.cam_offset, p.floor, p.target_size)
         if math.isfinite(dist):
-            self.last_dist = dist
+            self.last_dist, self.dist_pose = dist, snap.pose
         self.last_clipped = s.clip_bottom
         rel = wrap(s.abs_bearing - self.yaw) if math.isfinite(s.abs_bearing) else s.bearing
         self.feedback = f'{s.label} 方位差 {rel:+.1f}°、估約 {dist:.1f} m（{s.score:.2f}）'
@@ -538,7 +542,9 @@ class ApproachFlare(Task):
             return self.succeed(f'夠近了：估約 {dist:.1f} m、方位差 {rel:+.1f}°', stop)
         ramp = (snap.now - self.go_t) / p.surge_ramp_s if p.surge_ramp_s > 0 else 1.0
         surge = p.surge * min(1.0, ramp)
-        if p.until_lost and self.held(s.clip_bottom, snap.now, p.near_s):
+        left = self.dist_left(snap)
+        close = left <= p.straight_dist if math.isfinite(left) else s.clip_bottom
+        if p.until_lost and self.held(close, snap.now, p.near_s):
             self.straight = True
         if self.straight:
             self.feedback += '，直直往前'
@@ -551,6 +557,14 @@ class ApproachFlare(Task):
             surge = 0.0
         self.last_surge = surge
         return Command(surge, sway, depth, self.yaw)
+
+    def dist_left(self, snap):
+        """離柱子還有多遠 [m]：最後一次估的距離，減掉之後沿航向推算走了多少。沒估過是 inf。"""
+        if self.dist_pose is None:
+            return math.inf
+        yaw = math.radians(self.yaw)
+        dx, dy = snap.pose[0] - self.dist_pose[0], snap.pose[1] - self.dist_pose[1]
+        return self.last_dist - (dx * math.cos(yaw) + dy * math.sin(yaw))
 
     def blocking(self, snap, target):
         """前進方向上比目標近的障礙物（橘色 flare，或太高、其實是橘色的目標 label），沒有就 None。"""

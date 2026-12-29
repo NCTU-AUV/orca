@@ -18,7 +18,8 @@ DEPTH = 1.0                  # 撞柱的深度讀數；相機實際 1.2 m（cam_
 
 
 class FakeSnap:
-    def __init__(self, now, found, heading=0.0, depth=DEPTH):
+    def __init__(self, now, found, heading=0.0, depth=DEPTH, pose=(0.0, 0.0)):
+        self.pose = pose
         self.now, self.heading, self.depth, self.found = now, heading, depth, found
 
     def sightings(self, labels, camera=None, max_age=0.5, min_score=0.0):
@@ -46,8 +47,9 @@ def approach(**kw):
     return ApproachFlare(floor=2.0, cam_offset=0.2, pole_max=1.15, **kw)
 
 
-def run(task, frames, seconds):
-    """frames(i, t) → 這一幀看到的 sighting 或 None。回傳 (結束時間或 None, 每個 tick 的指令)。"""
+def run(task, frames, seconds, speed=0.0):
+    """frames(i, t) → 這一幀看到的 sighting 或 None。speed：推算的位置往前走多快。
+    回傳 (結束時間或 None, 每個 tick 的指令)。"""
     task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
     cmds = []
     shown = []
@@ -56,7 +58,7 @@ def run(task, frames, seconds):
         s = frames(i, t)
         if s is not None:
             shown = [s]
-        cmds.append(task.tick(FakeSnap(t, shown)))
+        cmds.append(task.tick(FakeSnap(t, shown, pose=(speed * t, 0.0))))
         if task.status != Status.RUNNING:
             return t, cmds
     return None, cmds
@@ -187,20 +189,27 @@ def near_sighting(t, i, bearing):
     return s
 
 
-def test_until_lost_goes_straight_once_bottom_is_clipped():
-    """先只用平移對齊；下半截出畫面（連續 near_s 秒）之後不管方位差多少都直直往前，yaw 一直鎖住。
+def test_until_lost_goes_straight_within_straight_dist():
+    """2.0 m 之後下半截出畫面、估不出距離：照樣平移對齊，推算再走 0.5 m（離柱子 1.5 m）才不管方位差、直直往前。
     2026-12-30 模擬：很近時方位差從 1° 跳到 +9°、-21°，sway 衝到上限、surge 停掉。"""
-    task = approach(labels=['red_flare'], until_lost=True)
+    task = approach(labels=['red_flare'], until_lost=True, straight_dist=1.5)
 
     def frames(i, t):
-        if i < 25:
-            return sighting(t, i, bearing=4.0, dist=2.5)
-        return near_sighting(t, i, 9.0 if i < 35 else -21.0) if i < 40 else None
-    _, cmds = run(task, frames, 20)
+        if i <= 25:                                    # 2.5 s 時離 2.0 m，之後估不出來
+            return sighting(t, i, bearing=4.0, dist=2.5 - 0.02 * i)
+        return near_sighting(t, i, 4.0 if i < 60 else -21.0) if i < 70 else None
+    _, cmds = run(task, frames, 20, speed=0.2)         # 5.0 s 時推算離 1.5 m，再過 near_s 0.3 s
     assert task.status == Status.SUCCEEDED, task.message
-    assert all(c.sway > 0 for c in cmds[:25])
-    assert all(c.sway == 0.0 and c.surge == task.p.surge for c in cmds[29:-1])
+    assert all(c.sway > 0 for c in cmds[:50])
+    assert all(c.sway == 0.0 and c.surge == task.p.surge for c in cmds[55:-1])
     assert {c.target_yaw for c in cmds} == {0.0}
+
+
+def test_until_lost_goes_straight_when_distance_was_never_known():
+    """一直估不出距離：下半截出畫面就直直往前。"""
+    task = approach(labels=['red_flare'], until_lost=True)
+    _, cmds = run(task, lambda i, t: near_sighting(t, i, 4.0), 2)
+    assert cmds[0].sway > 0 and all(c.sway == 0.0 for c in cmds[4:])
 
 
 def test_until_lost_one_clipped_frame_is_not_enough():
