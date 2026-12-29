@@ -492,8 +492,9 @@ class AvoidObstacle(py_trees.decorators.Decorator):
     < clearance 的話，停掉裡面的動作，跑 tasks/avoid.py 的 Dodge（規劃路徑繞過、回到門中線，航向不動），
     繞完從頭重跑裡面的動作。不會擋路的（例如在門中線旁邊夠遠）不閃。
 
-    只在裡面的動作 RUNNING、而且已經在送 DEPTH_HOLD 時檢查。繞了 max_dodges 次還擋路，或 Dodge 失敗：
-    這個節點失敗。繞完（過了障礙物）一律從頭重跑裡面的動作，回到門中線靠視覺（CenterGate）；
+    只在裡面的動作 RUNNING、已經在送 DEPTH_HOLD、而且船正在往前（surge > 0）時檢查：判斷用的是「直直往門中線走」
+    的路，平移對準（CenterGate）時船不往前，先平移到門前、開始往前時才看要不要繞（平移到一半就繞，會繞過
+    根本不擋路的障礙物，還可能把門繞出畫面）。繞了 max_dodges 次還擋路，或 Dodge 失敗：這個節點失敗。繞完（過了障礙物）一律從頭重跑裡面的動作，回到門中線靠視覺（CenterGate）；
     memory['gate_bearing'] 換成 Dodge 估的「從繞完的位置看門中線在哪邊」，CenterGate 看不到門時往那邊找。
     """
     PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
@@ -516,7 +517,7 @@ class AvoidObstacle(py_trees.decorators.Decorator):
     def blocking(self):
         """擋路的障礙物 → (Sighting, 估的距離, zero 框的位置, 門中線 gb 或 NaN)；沒有就 None。"""
         runner = self.ctx.runner
-        if runner.mode.value != 'ACTIVE':
+        if runner.mode.value != 'ACTIVE' or runner.target.surge <= 0:
             return None
         c, p, snap = runner.loc.cfg, self.p, self.ctx.snapshot()
         yaw = runner.target.target_yaw

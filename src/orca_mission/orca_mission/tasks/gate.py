@@ -187,6 +187,8 @@ class CenterGate(Task):
     這個比例等於「船偏離門中線的距離 / 門寬」，跟距離、相機內參都無關
     （例：門寬 1.5 m、tol 0.1 → 船偏離門中線 ±15 cm 以內）。
     |lateral| ≤ tol 持續 stable_s 秒算對準，成功（下一步 ApproachGate 開始往前）。
+    沒看到門不超過 lost_s 秒：照上一個指令、計時繼續（遠處的門分數在門檻上下跳，每斷一幀就重算的話，
+    已經對準了還會停在原地等：2026-12-29 Gazebo 門在 11 m，等了 9 秒）。
     hint（門中心的方位，相對歸零時的航向 [deg]，例如 FindGate 的 @gate_bearing）：看不到門時往門那邊
     以 sway_max 平移找門（門在船頭轉回來之後的視野外）；看到過門之後，看不到時往最後看到的那邊平移。
     hint 不給（NaN）時看不到門就停住。
@@ -210,11 +212,13 @@ class CenterGate(Task):
         find_timeout: float = 20.0
         give_up_s: float = 40.0
         hint: float = math.nan          # 門中心的方位（相對歸零時的航向）[deg]；看不到門時往這邊平移找
+        lost_s: float = 0.5             # 沒看到門不超過這麼久：照上一個指令，對準的計時不重來（遠處的門會一閃一閃）
         hint_deadband: float = 3.0      # hint 跟鎖住的航向差在這以內：當作門在正前方，看不到就停住
 
     def on_start(self, snap):
         self.yaw = self.hold.target_yaw
         self.seen_t = snap.now
+        self.last = None                # 看得到門時最後送的指令
         self.side = 0.0                 # 看不到門時往哪邊平移：+1 右舷、−1 左舷、0 停住
         if math.isfinite(self.p.hint):
             rel = wrap(self.p.hint - self.yaw)
@@ -228,6 +232,8 @@ class CenterGate(Task):
         s = snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score)
         timed_out = self.elapsed(snap) > p.give_up_s
         if s is None:
+            if self.last is not None and snap.now - self.seen_t <= p.lost_s:
+                return self.last
             self.held(False, snap.now, 0)
             where = '' if not self.side else f'，往{"右" if self.side > 0 else "左"}平移找'
             self.feedback = f'找 {"/".join(_labels(p.labels))}（{snap.now - self.seen_t:.1f} s 沒看到{where}）'
@@ -248,7 +254,8 @@ class CenterGate(Task):
         sway = 0.0
         if abs(lateral) > p.tol:
             sway = math.copysign(max(p.sway_min, abs(clamp(p.sway_gain * s.offset_x, p.sway_max))), s.offset_x)
-        return Command(0.0, sway, depth, self.yaw)
+        self.last = Command(0.0, sway, depth, self.yaw)
+        return self.last
 
 
 class ApproachGate(Task):

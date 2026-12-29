@@ -133,6 +133,24 @@ def test_small_offset_uses_min_sway():
     assert not any('秒內沒對準' in line for line in h.logs), h.logs
 
 
+def test_flickering_gate_does_not_restart_centering():
+    """已經對準、門的偵測一閃一閃（每看到 1 秒斷 0.2 秒）：計時不重來，不會停在原地一直等。"""
+    steady = Harness(World((6.0, 0.0)), read(GATE_PASS))
+    steady.run()
+    world = World((6.0, 0.0))
+    see, n = world.see, [0]
+
+    def flicker():
+        n[0] += 1
+        return None if world.x < 0.5 and n[0] % 12 < 2 else see()
+    world.see = flicker
+    h = Harness(world, read(GATE_PASS))
+    h.run()
+    assert h.status == Status.SUCCESS, h.logs
+    assert duration(h.segments()[1]) < duration(steady.segments()[1]) + 1.0
+    assert all(c.sway == 0 for c in h.cmds('CenterGate'))
+
+
 def test_heading_off_keeps_heading():
     """歸零時船頭偏右 10°：不轉回來，照鎖住的航向平移、斜著過門。"""
     h = run(World(gate_xy=(6.0, 1.0), yaw=10.0))

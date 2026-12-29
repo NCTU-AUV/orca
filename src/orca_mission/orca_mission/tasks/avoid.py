@@ -1,7 +1,7 @@
-"""閃避障礙物（碰到就 abort 的橘色 flare）：一看到就規劃一條繞過它、回到門中線的路徑，航向不動。
+"""閃避障礙物（碰到就 abort 的橘色 flare）：船在往前時看到就規劃一條繞過它、回到門中線的路徑，航向不動。
 
 行為樹用 AvoidObstacle 裝飾節點（bt/behaviours.py）包住過門的動作（CenterGate、ApproachGate）。
-它每次 tick 看前視有沒有障礙物（obstacles），估出障礙物在哪（推算位置的 zero 框）、門中線在哪，
+船在往前時（surge > 0；平移對準時不看），它每次 tick 看前視有沒有障礙物（obstacles），估出障礙物在哪（推算位置的 zero 框）、門中線在哪，
 照「現在的位置直直往門中線走」會不會離障礙物太近（needs_dodge），會就停掉裡面的動作、跑 Dodge，
 跑完再從頭重跑裡面的動作（對準門、接近門）。
 
@@ -154,7 +154,7 @@ def cmd_of(speed, scale, deadband):
 
 
 class Dodge(Task):
-    """一看到障礙物就規劃路徑繞過去、回到門中線，航向不動。見檔頭。
+    """規劃路徑繞過障礙物、回到門中線，航向不動。見檔頭。
 
     obstacle_x、obstacle_y：開始時估的障礙物位置（zero 框）；gate_b：門中線的橫向座標（NaN = 看不到門，
     回到開始時的橫向）。side：0 自己挑（pick_side），+1／−1 指定。"""
