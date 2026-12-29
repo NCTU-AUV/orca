@@ -5,7 +5,7 @@
   航向：歸零時為 0，順時針為正 [deg]，範圍 [-180, 180)
 
 狀態來源是 mavros 的 topic（/mavros/state、/mavros/global_position/rel_alt、/mavros/imu/data），
-跟 auv_adapter 讀的一樣。adapter 不對外發布零點，所以在呼叫 /auv_adapter/zero 的同一刻
+跟 auv_adapter 讀的一樣；深度來源是 DVL 時（ORCA_DEPTH_SOURCE=dvl）深度改讀 /dvl/depth（on_depth）。adapter 不對外發布零點，所以在呼叫 /auv_adapter/zero 的同一刻
 自己記一份（zero_here()），之後算出來的深度、航向跟 target_depth、target_yaw 是同一個座標。
 
 遙測經 mavproxy 約 4 Hz：heading_at() 用航向歷史內插出「某個時間點」的航向，
@@ -108,7 +108,11 @@ class VehicleState:
         self.connected, self.armed, self.mode, self.state_t = connected, armed, mode, t
 
     def on_rel_alt(self, t, rel_alt):
-        self.fc_depth = -rel_alt        # rel_alt 向上為正
+        self.on_depth(t, -rel_alt)      # rel_alt 向上為正
+
+    def on_depth(self, t, depth):
+        """往下為正的深度，零點不拘（歸零時記下來扣掉）：飛控的 -rel_alt，或 DVL 的 /dvl/depth。"""
+        self.fc_depth = depth
         self.depth_t = t
 
     def on_orientation(self, t, x, y, z, w):

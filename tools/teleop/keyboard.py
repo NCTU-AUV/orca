@@ -61,8 +61,12 @@ RECORDER_CHECK = 1.0    # 每幾秒查一次 recorder 在不在
 FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'
 
 M = AuvControl
-MODE_FC = {M.MODE_MANUAL: 'MANUAL', M.MODE_STABILIZE: 'STABILIZE', M.MODE_DEPTH_HOLD: 'ALT_HOLD'}
-FC_MODE = {v: k for k, v in MODE_FC.items()}
+# 深度來源（環境變數 ORCA_DEPTH_SOURCE，跟 auv_adapter 讀同一個）：dvl 時深度讀 /dvl/depth，
+# DEPTH_HOLD 時飛控留在 STABILIZE（定深由 adapter 做），所以從飛控的模式分不出 2 和 3，畫面照按的鍵顯示
+DEPTH_SOURCE = os.environ.get('ORCA_DEPTH_SOURCE') or 'fc'
+HOLD_MODE = 'STABILIZE' if DEPTH_SOURCE == 'dvl' else 'ALT_HOLD'
+MODE_FC = {M.MODE_MANUAL: 'MANUAL', M.MODE_STABILIZE: 'STABILIZE', M.MODE_DEPTH_HOLD: HOLD_MODE}
+FC_MODE = {'MANUAL': M.MODE_MANUAL, 'STABILIZE': M.MODE_STABILIZE, 'ALT_HOLD': M.MODE_DEPTH_HOLD}
 MODE_KEYS = {pygame.K_1: M.MODE_MANUAL, pygame.K_2: M.MODE_STABILIZE, pygame.K_3: M.MODE_DEPTH_HOLD}
 # 軸：（名稱, 正方向鍵, 負方向鍵）。正負號照 AuvControl.msg
 AXES = [('SURGE', pygame.K_w, pygame.K_s), ('SWAY', pygame.K_d, pygame.K_a),
@@ -102,8 +106,11 @@ class Teleop(Node):
         self.zero_client = self.create_client(Trigger, '/auv_adapter/zero')
         self.create_subscription(State, '/mavros/state',
                                  lambda m: setattr(self, 'state', m), qos_profile_sensor_data)
-        self.create_subscription(Float64, '/mavros/global_position/rel_alt',
-                                 lambda m: setattr(self, 'fc_depth', -m.data), qos_profile_sensor_data)
+        if DEPTH_SOURCE == 'dvl':
+            self.create_subscription(Float64, '/dvl/depth', lambda m: setattr(self, 'fc_depth', m.data), 10)
+        else:
+            self.create_subscription(Float64, '/mavros/global_position/rel_alt',
+                                     lambda m: setattr(self, 'fc_depth', -m.data), qos_profile_sensor_data)
         self.create_subscription(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: setattr(self, 'adapter_t', time.monotonic()), 10)
@@ -230,7 +237,7 @@ class Screen:
         d, h = t.depth(), t.heading()
         self.text('DEPTH     ' + ('---' if d is None else f'{d:6.3f} m'), 16, y)
         if ui.hold:
-            active = fc_mode == 'ALT_HOLD' and t.armed()
+            active = fc_mode == HOLD_MODE and t.armed()
             self.text(f'TARGET {ui.target:5.3f} m   DEPTH HOLD: ON' + ('' if active else ' (idle)'),
                       250, y, FG if active else DIM)
         else:

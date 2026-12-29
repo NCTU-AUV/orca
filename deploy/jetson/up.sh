@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Jetson：開場次（或沿用）、起服務、開始全程錄影，等飛控、相機、偵測、錄影就緒。在 Jetson 上跑。
-# 起的服務：camera、bottom_camera、object_detector、fc_adapter、kill_switch、ball_dropper（放球的電磁鐵）、recorder（全程 rosbag）、
+# 起的服務：camera、bottom_camera、object_detector、fc_adapter、kill_switch、ball_dropper（放球的電磁鐵）、dvl、recorder（全程 rosbag）、
 # marker_log（標記）、foxglove。
 # 映像不存在或過期才 build；沒重 build 的話，已經在跑的容器不動（不重開，mavros 的連線不會斷）。
 #
@@ -29,7 +29,7 @@ source ../../docker/build-hash.sh
 source ../common.sh
 
 CAMERA_SERVICES=(camera bottom_camera object_detector)
-SERVICES=(fc_adapter ball_dropper recorder marker_log foxglove)
+SERVICES=(fc_adapter ball_dropper dvl recorder marker_log foxglove)
 WEIGHTS=../../ml/rfdetr/weights
 
 FORCE=0
@@ -114,6 +114,17 @@ wait_for '飛控連線' 60 '飛控的 USB 插好了嗎（ls /dev/serial/by-id/�
 [[ $NO_KILL_SWITCH == 1 ]] || wait_for 'kill switch' 30 '看 docker compose logs kill_switch' has_topic /kill_switch
 # 放球機構沒起來只警告、不擋：過門這類任務用不到它；投球（drop_ball、drop_test）會放不了球
 ( wait_for '放球機構' 20 '投球會放不了球。看 docker compose logs ball_dropper（腳位、pinmux）' has_topic /ball_dropper/holding ) || true
+# DVL 沒有資料只提醒、不擋：遙控（MANUAL、STABILIZE）用不到深度。深度來源是 DVL（deploy/jetson/.env 的
+# ORCA_DEPTH_SOURCE=dvl）時多等一下，還是沒有就講清楚後果：歸零會失敗，任務和定深的水池測試不會解鎖
+dvl_ok() { [[ $(in_adapter timeout 5 ros2 topic echo --once /dvl/ok || true) == *'data: true'* ]]; }
+DVL_HINT='DVL 有電、網路線接著、Jetson 有 192.168.50.x 的位址嗎（docs/jetson.md 的「DVL」）？看 docker compose logs dvl'
+if [[ $(in_adapter printenv ORCA_DEPTH_SOURCE || true) == dvl ]]; then
+  ( wait_for 'DVL 的深度' 20 "深度來源是 DVL（ORCA_DEPTH_SOURCE=dvl）但沒有 /dvl/depth：歸零會失敗、不能定深，只能用 MANUAL、STABILIZE 遙控。$DVL_HINT" dvl_ok ) || true
+elif dvl_ok; then
+  echo 'DVL：有資料（/dvl/depth）'
+else
+  echo "DVL：沒有資料，/dvl/depth 不會更新。$DVL_HINT" >&2
+fi
 if [[ $NO_CAMERA != 1 ]]; then
   wait_for '相機' 60 'D435i 插好了嗎？有沒有別的程式佔著（hw_check 的面板、~/rfdetr_jetson）？沒有相機時用 ./up.sh --no-camera。看 docker compose logs camera' \
     has_topic /camera/camera/color/camera_info

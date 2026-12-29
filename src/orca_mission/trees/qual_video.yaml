@@ -12,7 +12,7 @@
 # 按完之後，先 Ctrl-C 結束任務（或等 wait_s 到），再把 kill switch 恢復，不然推進器會接著定深。
 name: qual_video
 description: >
-  歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 → 直走 out_m 公尺 → 停 →
+  歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛（深度一到就走，不等穩住）→ 直走 out_m 公尺 →
   順時針轉 180°（分兩次 90°，中間不停，確保往右轉）→ 往回直走 back_m 公尺 →
   停在水下定深、定向，等人按 kill switch（最多 wait_s 秒）→ 上鎖（浮上來）。
 
@@ -47,11 +47,13 @@ root:
       name: 航行
       timeout: 150
       children:
+        # 深度一進到目標的 ±5 cm 就接著往前走，不等它穩住（stable_s 0）：影片只看前 45 秒，
+        # 剩下的幾公分在去程的路上會補上
         - type: Dive
           name: 下潛
           depth: $depth
           tol: 0.05
-          stable_s: 1.0
+          stable_s: 0
           timeout: 40
 
         - type: CruiseDistance
@@ -59,8 +61,6 @@ root:
           surge: $surge
           distance: $out_m
           max_s: $out_max_s
-
-        - {type: Hold, name: 停, seconds: 1.0}
 
         # 規則要順時針。直接轉 180° 時 Shaper 會挑「最短的一邊」，剛好 180° 時是往左（逆時針）轉，
         # 所以拆成兩次 +90°：第一次轉過 60° 就接第二次（tol 30、stable_s 0），中間不停

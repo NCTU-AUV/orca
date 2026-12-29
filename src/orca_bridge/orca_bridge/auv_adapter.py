@@ -13,8 +13,20 @@
 - 零點：呼叫 /auv_adapter/zero（std_srvs/srv/Trigger）時記下當下的深度和航向。
   剛下水、浮在水面時呼叫一次；沒歸零過就不送目標深度和目標航向。
 
+深度來源（參數 depth_source，預設讀環境變數 ORCA_DEPTH_SOURCE，沒設就是 fc）：
+- fc：飛控自己的深度計。DEPTH_HOLD = 飛控的 ALT_HOLD，定深、定向都是飛控做，上面寫的就是這個。
+- dvl：飛控認不到深度計、切不進 ALT_HOLD 時用。深度讀 /dvl/depth（orca_dvl），DEPTH_HOLD 時飛控留在 STABILIZE，
+  定深、定向由這裡算（depth_hold.py）：垂直推力 = 定深控制器的輸出，yaw = 航向誤差的比例控制，roll、pitch 送 0。
+  對上層的介面（/auv_control、/auv_adapter/zero）不變。跟 fc 不一樣的地方：
+    - DVL 的深度超過 0.6 秒沒更新：先用懸停推力撐 2 秒，再久就不出垂直推力（船慢慢浮上來），恢復後接著定深；
+    - 還沒歸零時 use_depth_target、use_yaw_target 不生效：維持解鎖當下的深度，yaw 照 effort；
+    - 每一步的 [目標深度（DVL 座標）, 估計深度, 要的下沉速度, 估計的下沉速度, 垂直推力, 積分項, 前進補償, 補償係數, 推力修正前的垂直推力,
+      加速度偏差的估計, 有沒有在用 IMU（1／0）]
+      發在 /auv_adapter/depth_hold（std_msgs/Float64MultiArray，調增益用）。
+  增益在 config/auv_adapter.yaml（模擬另外疊 auv_adapter_sitl.yaml），由 bridge.sh 帶進來。
+
 看門狗：超過 CMD_TIMEOUT_S 沒收到 /auv_control（上層當掉、被強制結束）就送中位，
-不切模式、不上鎖，也不重送目標；在 ALT_HOLD 下就是停在原地維持深度。收到新指令就恢復。
+不切模式、不上鎖，也不重送目標；在 ALT_HOLD 下就是停在原地維持深度（dvl 也一樣，維持當下的設定深度）。收到新指令就恢復。
 停超過 CMD_DISARM_S 而且飛控還解鎖著，就送上鎖（每秒重試到上鎖為止），船浮上來：
 AUV 獨自在水裡時沒有人能按 Ctrl-C，上層被強制結束（沒走收尾）時要靠這裡。
 mavros 或 adapter 自己掛掉的話，由飛控的 FS_PILOT_INPUT（停送 MANUAL_CONTROL 3 秒就上鎖）接手。
@@ -24,7 +36,9 @@ Ctrl-C 結束時送中位並上鎖。Ctrl-Z 也當成 Ctrl-C 處理。
 前提：飛控 JS_GAIN_DEFAULT = 1.0（effort 1.0 才是全力），QGC 的 joystick 關閉。
 用法：由 bridge.sh 與 mavros 一起啟動（deploy/*/compose.yaml 的 bridge 服務）
 """
+import dataclasses
 import math
+import os
 import signal
 import time
 
@@ -32,12 +46,15 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
-from mavros_msgs.msg import AttitudeTarget, GlobalPositionTarget, ManualControl, State
+from mavros_msgs.msg import AttitudeTarget, GlobalPositionTarget, ManualControl, RCOut, State
 from mavros_msgs.srv import CommandBool, SetMode
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Float64
+from std_msgs.msg import Float64, Float64MultiArray
 from std_srvs.srv import Trigger
 from orca_msgs.msg import AuvControl
+
+from orca_bridge.depth_hold import (DepthHold, DepthHoldConfig, ThrustConfig, YawConfig, accel_down, clamp,
+                                    linearize, thruster_offsets, yaw_effort)
 
 RATE_HZ = 20          # MANUAL_CONTROL 的發送頻率；停送超過 FS_PILOT_TIMEOUT（3 秒）飛控會上鎖
 RETRY_S = 1.0         # 模式沒切成功時，隔多久再送一次
@@ -80,6 +97,19 @@ class Adapter(Node):
         self.last_disarm_try = 0.0  # 看門狗上鎖的上一次嘗試
         self.sent = {}              # 'depth'／'yaw' → (上次送的目標, 時間)
 
+        self.depth_source = self.declare_parameter(
+            'depth_source', os.environ.get('ORCA_DEPTH_SOURCE') or 'fc').value
+        if self.depth_source not in ('fc', 'dvl'):
+            raise ValueError(f'depth_source 要是 fc 或 dvl，不是「{self.depth_source}」')
+        self.dvl = self.depth_source == 'dvl'
+        # DEPTH_HOLD 對應的飛控模式：dvl 時飛控留在 STABILIZE，定深在這裡做
+        self.hold_mode = 'STABILIZE' if self.dvl else 'ALT_HOLD'
+        self.hold = DepthHold(self.declare_config('depth_hold', DepthHoldConfig()))
+        self.yaw_cfg = self.declare_config('yaw_hold', YawConfig())
+        self.thrust_cfg = self.declare_config('thrust', ThrustConfig())
+        self.offsets, self.offsets_time = None, -math.inf     # 飛控加在垂直推進器上的偏移（修俯仰、橫滾）
+        self.hold_active = False    # 上一步有沒有在定深（只為了印 log）
+
         self.pub = self.create_publisher(ManualControl, '/mavros/manual_control/send', 10)
         self.depth_pub = self.create_publisher(
             GlobalPositionTarget, '/mavros/setpoint_raw/global', 10)
@@ -89,12 +119,26 @@ class Adapter(Node):
 
         self.create_subscription(AuvControl, '/auv_control', self.on_cmd, 10)
         self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
-        # rel_alt 是 EKF 融合深度計後的估測，向上為正
-        self.create_subscription(Float64, '/mavros/global_position/rel_alt',
-                                 self.on_depth, qos_profile_sensor_data)
+        if self.dvl:
+            self.create_subscription(Float64, '/dvl/depth', self.on_dvl_depth, 10)
+            self.hold_pub = self.create_publisher(Float64MultiArray, '~/depth_hold', 10)
+            if self.thrust_cfg.enable:
+                self.create_subscription(RCOut, '/mavros/rc/out', self.on_rc_out, qos_profile_sensor_data)
+            self.get_logger().info('深度來源：DVL（/dvl/depth）。DEPTH_HOLD 時飛控留在 STABILIZE，定深、定向由 adapter 做')
+        else:
+            # rel_alt 是 EKF 融合深度計後的估測，向上為正
+            self.create_subscription(Float64, '/mavros/global_position/rel_alt',
+                                     self.on_depth, qos_profile_sensor_data)
         self.create_subscription(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
         self.create_service(Trigger, '~/zero', self.on_zero)
         self.create_timer(1.0 / RATE_HZ, self.on_timer)
+
+    def declare_config(self, prefix, cfg):
+        """dataclass 的每個欄位宣告成參數 <prefix>.<欄位>，預設值是 dataclass 的預設值。"""
+        for field in dataclasses.fields(cfg):
+            value = self.declare_parameter(f'{prefix}.{field.name}', getattr(cfg, field.name)).value
+            setattr(cfg, field.name, value)
+        return cfg
 
     # ---------- 訂閱與服務 ----------
 
@@ -119,12 +163,26 @@ class Adapter(Node):
     def on_depth(self, msg):
         self.depth = -msg.data
 
+    def on_dvl_depth(self, msg):
+        self.hold.measure(time.monotonic(), msg.data)
+
+    def on_rc_out(self, msg):
+        if len(msg.channels) >= 4:
+            self.offsets = thruster_offsets(msg.channels[:4], self.thrust_cfg)
+            self.offsets_time = time.monotonic()
+
     def on_imu(self, msg):
         q = msg.orientation
         self.yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        if self.dvl:    # 垂直加速度融合進深度、速度的估計（depth_hold.imu_w > 0 時才有作用）
+            a = msg.linear_acceleration
+            self.hold.accel(time.monotonic(), accel_down(q.w, q.x, q.y, q.z, a.x, a.y, a.z))
 
     def on_zero(self, request, response):
-        missing = [name for name, v in (('深度（/mavros/global_position/rel_alt）', self.depth),
+        if self.dvl:    # 用濾過的估計值當零點；DVL 沒在更新就不能歸零
+            self.depth = self.hold.estimate(time.monotonic())[0]
+        depth_topic = '/dvl/depth，DVL 有在量測嗎？' if self.dvl else '/mavros/global_position/rel_alt'
+        missing = [name for name, v in ((f'深度（{depth_topic}）', self.depth),
                                         ('姿態（/mavros/imu/data）', self.yaw)) if v is None]
         if missing:
             response.success = False
@@ -136,7 +194,8 @@ class Adapter(Node):
             response.success = True
             # 航向印成羅盤慣例：北 = 0°，順時針為正
             heading = wrap_deg(90.0 - math.degrees(self.yaw0)) % 360.0
-            response.message = (f'歸零：飛控座標深度 {self.surface:.3f} m、'
+            frame = 'DVL' if self.dvl else '飛控座標'
+            response.message = (f'歸零：{frame}深度 {self.surface:.3f} m、'
                                 f'航向 {heading:.1f}° 當作 0')
         self.get_logger().info(response.message)
         return response
@@ -179,11 +238,11 @@ class Adapter(Node):
                 self.last_disarm_try = now
                 self.get_logger().warn(f'超過 {CMD_DISARM_S:.0f} 秒沒收到 /auv_control，上鎖')
                 self.call(self.arming, CommandBool.Request(value=False), 'arm')
-        self.pub.publish(self.manual_control(c))
+        self.pub.publish(self.manual_control(c, now))
         if c is None:
             return
 
-        want_mode = MODE_NAMES.get(c.mode)
+        want_mode = self.hold_mode if c.mode == AuvControl.MODE_DEPTH_HOLD else MODE_NAMES.get(c.mode)
         if want_mode is None:
             self.get_logger().warn(f'未知的 mode {c.mode}，不切換', throttle_duration_sec=2.0)
         elif (self.state.connected and self.state.mode != want_mode
@@ -191,8 +250,9 @@ class Adapter(Node):
             self.last_mode_try = now
             self.call(self.set_mode, SetMode.Request(custom_mode=want_mode), 'mode')
 
-        self.update_target('depth', c.use_depth_target, c.target_depth, self.send_depth, now)
-        self.update_target('yaw', c.use_yaw_target, wrap_deg(c.target_yaw), self.send_yaw, now)
+        if not self.dvl:    # dvl：目標不送給飛控，在 manual_control 裡換成推力
+            self.update_target('depth', c.use_depth_target, c.target_depth, self.send_depth, now)
+            self.update_target('yaw', c.use_yaw_target, wrap_deg(c.target_yaw), self.send_yaw, now)
 
     def holding(self):
         """目標深度、目標航向只在 ALT_HOLD 且已解鎖時有效：解鎖前 ALT_HOLD 會一直重設目標。"""
@@ -201,7 +261,72 @@ class Adapter(Node):
     def yaw_active(self, c):
         return c.use_yaw_target and self.holding() and self.yaw0 is not None
 
-    def manual_control(self, c):
+    # ---------- depth_source = dvl：定深、定向在這裡做 ----------
+
+    def dvl_holding(self, c):
+        """指令是 DEPTH_HOLD、飛控在 STABILIZE 而且已解鎖。"""
+        return (c is not None and c.mode == AuvControl.MODE_DEPTH_HOLD
+                and self.state.mode == 'STABILIZE' and self.state.armed)
+
+    def dvl_hold(self, c, now, frozen=False):
+        """→ (heave, yaw 或 None)。yaw 是 None 表示沒有在定向，yaw、roll、pitch 照 effort。
+        frozen：看門狗逾時中，c 是最後一筆指令；維持當下的設定深度，不追目標、不定向。"""
+        zeroed = self.surface is not None and self.yaw0 is not None
+        if (c.use_depth_target or c.use_yaw_target) and not zeroed and not frozen:
+            self.get_logger().warn('還沒歸零（/auv_adapter/zero），目標深度和目標航向不生效：維持當下的深度',
+                                   throttle_duration_sec=2.0)
+        if frozen or (c.use_depth_target and not zeroed):
+            heave = self.hold.update(now)
+        elif c.use_depth_target:
+            heave = self.hold.update(now, target=self.surface + c.target_depth, surge=effort(c.surge))
+        else:
+            heave = self.hold.update(now, rate=effort(c.heave), surge=effort(c.surge))
+        if heave is None:
+            self.get_logger().warn('DVL 的深度沒有更新（/dvl/depth），不定深：垂直推力 0，船會往上浮',
+                                   throttle_duration_sec=2.0)
+            heave = 0.0
+        else:
+            want = heave
+            if self.thrust_cfg.enable and time.monotonic() - self.offsets_time <= self.thrust_cfg.stale_s:
+                heave = clamp(linearize(want, self.offsets, self.thrust_cfg), self.hold.cfg.max_effort)
+            if self.hold.fresh(now):
+                z, v = self.hold.estimate(now)
+                self.hold_pub.publish(Float64MultiArray(data=[
+                    self.hold.setpoint, z, self.hold.v_des, v, heave, self.hold.cfg.ki * self.hold.integral,
+                    self.hold.ff, self.hold.k, want, self.hold.b, float(self.hold.imu_active(now))]))
+        yaw = None
+        if c.use_yaw_target and zeroed and not frozen and self.yaw is not None:
+            heading = wrap_deg(-math.degrees(self.yaw - self.yaw0))
+            yaw = yaw_effort(wrap_deg(wrap_deg(c.target_yaw) - heading), self.yaw_cfg)
+        return heave, yaw
+
+    def manual_control_dvl(self, c, now):
+        """depth_source = dvl 時的 DEPTH_HOLD。回傳 None 表示不歸這裡管（別的模式），照一般的換算。"""
+        frozen = c is None and self.cmd is not None     # 看門狗逾時：用最後一筆指令判斷是不是在定深
+        last = self.cmd if frozen else c
+        active = self.dvl_holding(last)
+        if active != self.hold_active:
+            self.hold_active = active
+            self.get_logger().info('開始定深（DVL）' if active else '結束定深（DVL）')
+        if not active:
+            self.hold.reset()
+            return None
+        heave, yaw = self.dvl_hold(last, now, frozen)
+        msg = ManualControl(x=0.0, y=0.0, z=500.0 + heave * 500.0, r=0.0)
+        msg.enabled_extensions = 0b11
+        if frozen:
+            return msg
+        msg.x = effort(c.surge) * 1000.0
+        msg.y = effort(c.sway) * 1000.0
+        if yaw is None:
+            msg.r = effort(c.yaw) * 1000.0
+            msg.s = effort(c.pitch) * 400.0
+            msg.t = effort(c.roll) * 400.0
+        else:
+            msg.r = yaw * 1000.0
+        return msg
+
+    def manual_control(self, c, now=None):
         """AuvControl → MANUAL_CONTROL。MANUAL 時送中位。
 
         換算（ArduSub 4.7.2 joystick.cpp，JS_GAIN = 1.0）：
@@ -209,10 +334,16 @@ class Adapter(Node):
           z：0～1000，500 是中位
           s（pitch）、t（roll）：直接加在 1500 上，不乘增益，±400 就到 1100～1900
         """
+        if self.dvl:
+            msg = self.manual_control_dvl(c, time.monotonic() if now is None else now)
+            if msg is not None:
+                return msg
         msg = ManualControl(x=0.0, y=0.0, z=500.0, r=0.0)
         if (c is None or c.mode == AuvControl.MODE_MANUAL
                 or self.state.mode not in ('STABILIZE', 'ALT_HOLD')):
             return msg
+        if self.dvl and c.mode == AuvControl.MODE_DEPTH_HOLD:
+            return msg      # DEPTH_HOLD 但還沒解鎖：中位（推進器本來也不出力）
         heave = 0.0 if c.use_depth_target else effort(c.heave)
         msg.x = effort(c.surge) * 1000.0
         msg.y = effort(c.sway) * 1000.0

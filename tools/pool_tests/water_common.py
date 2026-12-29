@@ -11,6 +11,9 @@
   上鎖後船靠浮力浮上來。
 
 單位與方向：深度以歸零時為 0，往下為正（m）；航向以歸零時為 0，順時針為正（度）。
+
+深度來源（環境變數 ORCA_DEPTH_SOURCE，跟 auv_adapter 讀同一個；沒設是 fc）：
+fc 讀飛控的 rel_alt，DEPTH_HOLD 是飛控的 ALT_HOLD；dvl 讀 /dvl/depth，DEPTH_HOLD 時飛控留在 STABILIZE，定深由 adapter 做。
 """
 import csv
 import math
@@ -34,8 +37,12 @@ from orca_session.session import Marker, git_version, log_dir
 MAX_DEPTH = 0.50    # 池子最深 0.25 m（以浮著時為 0），目標深度不能超過
 RATE_HZ = 20
 MANUAL, DEPTH_HOLD = AuvControl.MODE_MANUAL, AuvControl.MODE_DEPTH_HOLD
+DEPTH_SOURCE = os.environ.get('ORCA_DEPTH_SOURCE') or 'fc'
+if DEPTH_SOURCE not in ('fc', 'dvl'):
+    raise SystemExit(f'ORCA_DEPTH_SOURCE 要是 fc 或 dvl，不是「{DEPTH_SOURCE}」')
+# 指令的模式 → 飛控應該在的模式
 MODE_FC = {AuvControl.MODE_MANUAL: 'MANUAL', AuvControl.MODE_STABILIZE: 'STABILIZE',
-           AuvControl.MODE_DEPTH_HOLD: 'ALT_HOLD'}
+           AuvControl.MODE_DEPTH_HOLD: 'STABILIZE' if DEPTH_SOURCE == 'dvl' else 'ALT_HOLD'}
 
 # 從 PWM 反推飛控的垂直出力（µs，正 = 往上）：VECTORED_6DOF 5～8 號的 throttle 係數都是 -1
 # （AP_Motors6DOF.cpp），乘上 MOT_n_DIRECTION（+1 -1 -1 +1）。roll、pitch 的係數跟它正交，不會混進來。
@@ -86,7 +93,7 @@ class Tester(Node):
         # 收到的資料
         self.state = None
         self.pwm = None
-        self.fc_depth = None        # 飛控座標，往下為正
+        self.fc_depth = None        # 飛控座標（或 DVL 的 /dvl/depth），往下為正
         self.yaw_enu = None         # rad，ROS 慣例：逆時針為正
         self.surface = None         # 歸零時的 fc_depth
         self.yaw0 = None            # 歸零時的 yaw_enu
@@ -99,8 +106,11 @@ class Tester(Node):
         self.create_subscription(RCOut, '/mavros/rc/out',
                                  lambda m: setattr(self, 'pwm', list(m.channels[:8])),
                                  qos_profile_sensor_data)
-        self.create_subscription(Float64, '/mavros/global_position/rel_alt',
-                                 lambda m: setattr(self, 'fc_depth', -m.data), qos_profile_sensor_data)
+        if DEPTH_SOURCE == 'dvl':
+            self.create_subscription(Float64, '/dvl/depth', lambda m: setattr(self, 'fc_depth', m.data), 10)
+        else:
+            self.create_subscription(Float64, '/mavros/global_position/rel_alt',
+                                     lambda m: setattr(self, 'fc_depth', -m.data), qos_profile_sensor_data)
         self.create_subscription(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: setattr(self, 'adapter_t', time.monotonic()), 10)
@@ -214,7 +224,7 @@ class Tester(Node):
         self.use_depth = True
         self.sending = True
         if not self.set_mode(DEPTH_HOLD):
-            print(f'沒有切進 ALT_HOLD（目前 {self.state.mode}），深度計正常嗎？')
+            print(f'沒有切進 {MODE_FC[DEPTH_HOLD]}（目前 {self.state.mode}），深度計正常嗎？')
             return False
         if not self.arm(True):
             print('解鎖失敗')

@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 qual_video.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 → 直走 out_m 公尺 → 停 → 順時針轉 180°（分兩次 90°，中間不停，確保往右轉）→ 往回直走 back_m 公尺 → 停在水下定深、定向，等人按 kill switch（最多 wait_s 秒）→ 上鎖（浮上來）。
+歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛（深度一到就走，不等穩住）→ 直走 out_m 公尺 → 順時針轉 180°（分兩次 90°，中間不停，確保往右轉）→ 往回直走 back_m 公尺 → 停在水下定深、定向，等人按 kill switch（最多 wait_s 秒）→ 上鎖（浮上來）。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -33,26 +33,24 @@ flowchart TD
   n6 --> n7
   n8{{"⏱ 40 s"}}:::dec
   n7 -->|1| n8
-  n9(["<b>下潛（Dive）</b><br/>depth = 0.5<br/>tol = 0.05<br/>stable_s = 1"]):::task
+  n9(["<b>下潛（Dive）</b><br/>depth = 0.5<br/>tol = 0.05<br/>stable_s = 0"]):::task
   n8 --> n9
   n10(["<b>去程（CruiseDistance）</b><br/>surge = 0.3<br/>distance = 5<br/>max_s = 40"]):::task
   n7 -->|2| n10
-  n11(["<b>停（Hold）</b><br/>seconds = 1"]):::task
+  n11{{"⏱ 15 s"}}:::dec
   n7 -->|3| n11
-  n12{{"⏱ 15 s"}}:::dec
-  n7 -->|4| n12
-  n13(["<b>右轉 90°（前半）（TurnTo）</b><br/>yaw = 90<br/>relative = True<br/>tol = 30<br/>stable_s = 0"]):::task
-  n12 --> n13
-  n14{{"⏱ 20 s"}}:::dec
-  n7 -->|5| n14
-  n15(["<b>右轉 90°（後半）（TurnTo）</b><br/>yaw = 90<br/>relative = True<br/>tol = 8<br/>stable_s = 0.5"]):::task
-  n14 --> n15
-  n16(["<b>回程（CruiseDistance）</b><br/>surge = 0.3<br/>distance = 2<br/>max_s = 15"]):::task
-  n7 -->|6| n16
-  n17(["<b>等 kill switch（Hold）</b><br/>seconds = 20"]):::task
-  n0 -->|6| n17
-  n18["<b>上鎖（Finish）</b>"]:::mission
-  n0 -->|7| n18
+  n12(["<b>右轉 90°（前半）（TurnTo）</b><br/>yaw = 90<br/>relative = True<br/>tol = 30<br/>stable_s = 0"]):::task
+  n11 --> n12
+  n13{{"⏱ 20 s"}}:::dec
+  n7 -->|4| n13
+  n14(["<b>右轉 90°（後半）（TurnTo）</b><br/>yaw = 90<br/>relative = True<br/>tol = 8<br/>stable_s = 0.5"]):::task
+  n13 --> n14
+  n15(["<b>回程（CruiseDistance）</b><br/>surge = 0.3<br/>distance = 2<br/>max_s = 15"]):::task
+  n7 -->|5| n15
+  n16(["<b>等 kill switch（Hold）</b><br/>seconds = 20"]):::task
+  n0 -->|6| n16
+  n17["<b>上鎖（Finish）</b>"]:::mission
+  n0 -->|7| n17
   classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
   classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
   classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a

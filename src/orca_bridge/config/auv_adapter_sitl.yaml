@@ -1,0 +1,7 @@
+# 模擬（ArduSub SITL + Gazebo）跟實機不一樣的 auv_adapter 參數，疊在 auv_adapter.yaml 上面。
+auv_adapter:
+  ros__parameters:
+    depth_hold:
+      hover: -0.14      # 模擬量到的：不出力時 0.17 m/s 往上浮，heave -0.20 時 0.22 m/s 往下
+      surge_ff: 0.0     # 模擬的船前進時不會被往下帶（qual_video 去程深度 0.48～0.53 m）
+    # yaw_hold 不用改：sitl.parm 的 ACRO_YAW_P 也是 4.5，RC4_DZ 是 ArduSub 預設的 40

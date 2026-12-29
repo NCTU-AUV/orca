@@ -1,6 +1,6 @@
 """資格影片的行為樹（trees/qual_video.yaml）在平面模型裡跑。
 
-流程：下潛 → 直走 out_m（5 m）→ 停 → 順時針轉 180°（兩次 +90°）→ 往回走 back_m → 停在水下等 kill switch → 上鎖。
+流程：下潛 → 直走 out_m（5 m）→ 順時針轉 180°（兩次 +90°，去程走完不停，直接轉）→ 往回走 back_m → 停在水下等 kill switch → 上鎖。
 另外測 CruiseDistance（走到推算距離就停）。
 
     cd src/orca_mission && python3 -m pytest test/
@@ -21,7 +21,7 @@ from orca_mission.vehicle import Command, wrap
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
 QUAL_VIDEO = os.path.join(TREES, 'qual_video.yaml')
-ORDER = ['Dive', 'CruiseDistance', 'Hold', 'TurnTo', 'CruiseDistance', 'Hold']
+ORDER = ['Dive', 'CruiseDistance', 'TurnTo', 'CruiseDistance', 'Hold']
 
 
 class LogWorld(World):
@@ -55,7 +55,7 @@ def test_qual_video_flow():
     def x_at(t):
         return next(x for tt, x, _, _ in w.log if tt >= t)
 
-    out_end, back_start, back_end = segs[1][1][-1][0], segs[4][1][0][0], segs[4][1][-1][0]
+    out_end, back_start, back_end = segs[1][1][-1][0], segs[3][1][0][0], segs[3][1][-1][0]
     assert x_at(out_end) == pytest.approx(5.0, abs=0.3)          # 去程走到推算 5 m 就停
     far = max(x for _, x, _, _ in w.log)
     assert 5.0 <= far <= 6.0                                    # 停下來還會滑一點
@@ -69,7 +69,7 @@ def test_qual_video_flow():
 def test_uturn_is_clockwise():
     """規則要順時針轉 180°：轉向的過程中船的航向只往右（順時針為正）變。"""
     h = run()
-    turn = h.segments()[3]                                      # 兩個 TurnTo 連在一起（同名，併成一段）
+    turn = h.segments()[2]                                      # 兩個 TurnTo 連在一起（同名，併成一段）
     assert turn[0] == 'TurnTo'
     t0, t1 = turn[1][0][0], turn[1][-1][0]
     targets = [c.target_yaw for _, c in turn[1]]

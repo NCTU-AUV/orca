@@ -29,10 +29,10 @@ deploy/jetson/sync.sh                    # 筆電：程式同步到 Jetson（改
 ssh -t orin                              # 進 Jetson，以下在 Jetson 上
 cd ~/workspace/orca/deploy/jetson
 ./up.sh                                  # 開工：開場次、起服務、開始全程錄影，等飛控、相機、偵測就緒
-./mission.sh                             # 過門（gate_pass）：列檢查清單、按 Enter，背景倒數 60 秒後開始；倒數時拔線放船下水
-./mission.sh gate_pass_yaw --delay 90    # 換一棵樹、倒數 90 秒
+./mission.sh                             # 過門（gate_pass）：列檢查清單、按 Enter，背景倒數 5 秒後開始（船要先在水裡放好）
+./mission.sh gate_pass_yaw --delay 90    # 換一棵樹、倒數 90 秒（倒數時才拔線、放船下水）
 ./mission.sh gate_pass -p depth=0.5      # -p 覆寫樹的參數
-./mission.sh qual_video                  # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
+./mission.sh qual_video                  # 拍資格影片：倒數 30 秒後開始，直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
 ./mission.sh drop_ball                   # 投球：從看得到藍 drum 的地方出發（4～5 m 內），對準後放球
 ./mission.sh drop_test                   # 水下放球測試：下潛、停、放球，不用相機
 ./mission.sh flare_hit                   # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
@@ -177,13 +177,14 @@ docker compose logs -f fc_adapter        # mavros、auv_adapter 的輸出
 | `src/orca_mission/` | 行為樹決策層：任務流程寫在 `trees/*.yaml`（旁邊有產生出來的流程圖 `.md`），見 [README](src/orca_mission/README.md) |
 | `src/orca_safety/` | 安全節點。目前只有 kill switch（`kill_switch`）：讀霍爾感測器（GPIO），磁鐵移開就讓飛控上鎖，只在 Jetson 上跑 |
 | `src/orca_actuators/` | 致動器：放球的電磁鐵（`ball_dropper`，Jetson 40-pin GPIO），見 [README](src/orca_actuators/README.md) |
+| `src/orca_dvl/` | DVL（Nortek DVL1000）的驅動（`dvl_node`）：底部追蹤資料 → `/dvl/depth`（壓力換算的深度）等，只在 Jetson 上跑，見 [README](src/orca_dvl/README.md) |
 | `src/orca_session/` | 場次紀錄的共用部分：紀錄放哪裡、標記（`/session/marker`、`markers.csv`）、飛控參數快照、rosbag 切片。實機的 `deploy/laptop/*.sh` 透過 [`deploy/common.sh`](deploy/common.sh) 使用 |
 | `sim/` | Gazebo 世界與模型、自寫的 gz 外掛、SITL 啟動腳本 |
 | `firmware/ardusub/` | 飛控參數：實機快照、SITL |
 | `ml/` | 模型訓練的 notebook、設定、下載權重的腳本。權重放在 GitHub Releases，資料集不放進 repo |
 | `docker/` | 各 image 的 Dockerfile |
 | `deploy/` | 每種跑法一個資料夾：compose 與機器上的服務設定。`deploy/common.sh` 是各跑法的腳本共用的函式（等待就緒、場次） |
-| `tools/` | 水池測試腳本、鍵盤操控（`teleop/keyboard.py`）、系統辨識（`sysid/`）、CAD 轉模擬網格（`cad/`）等不屬於 ROS package 的工具 |
+| `tools/` | 水池測試腳本、鍵盤操控（`teleop/keyboard.py`）、系統辨識（`sysid/`）、CAD 轉模擬網格（`cad/`）、假的 DVL（`dvl/`）等不屬於 ROS package 的工具 |
 | `docs/` | 架構、操作、排錯紀錄；`docs/archive/` 是已完成的計畫書、需求書 |
 
 之後會加的 package（用到時再建）：`orca_safety` 再加漏水、電池、節點看門狗；`orca_localization`、`orca_description`（URDF、TF）、`orca_bringup`（同一台機器上多個節點的 launch）。

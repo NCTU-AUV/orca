@@ -1,0 +1,61 @@
+# auv_adapter 的參數，bridge.sh 帶進來（模擬再疊一份 auv_adapter_sitl.yaml）。
+#
+# 深度來源 depth_source 不寫在這裡：它讀環境變數 ORCA_DEPTH_SOURCE（fc｜dvl，沒設是 fc），
+# 每台載具在 deploy/<跑法>/.env 設，任務和水池測試的程式也讀同一個變數。
+#
+# 下面的 depth_hold、yaw_hold 只在 depth_source = dvl 時有用（定深、定向由 adapter 做），
+# 每個參數的意思見 orca_bridge/depth_hold.py。數值要寫成小數（1.0，不是 1）。
+auv_adapter:
+  ros__parameters:
+    depth_hold:
+      # 外圈的 P：每公尺深度誤差要多少升降速度 [1/s]。2026-12-12 實機 qual_video：0.30 時前進會把船帶深 10 cm 以上、
+      # 整段去程拉不回來，調到 0.50；之後照 ArduSub 的做法融合 IMU（下面的 imu_w），速度早 0.7 秒左右看得到，
+      # 增益才能再往上。用第四次的紀錄做重播模擬（推力強弱、反應快慢、推力曲線估不準共九種模型）：
+      #   kz 0.5 / kv 0.25 / ki 0.15、沒有推力修正也沒有 IMU（第四次實際的設定）：深度誤差 RMS 11.5 cm
+      #   kz 0.8 / kv 0.40 / ki 0.15、推力修正 + IMU：2.4 cm（九種裡最差 4.1 cm）；IMU 斷訊退回 alpha-beta 也不振盪
+      #   kz 1.5 / kv 0.80 以上：IMU 一斷訊就振盪，所以不用
+      # ArduSub 自己的預設（PSC_D_POS_P 3.0、PSC_D_VEL_P 8 × PSC_D_ACC_P 0.05）更高，它的迴路是 400 Hz
+      kz: 0.80
+      kv: 0.40          # 內圈：每 m/s 速度誤差給多少推力
+      ki: 0.15          # 內圈的積分
+      # 維持深度大約要的 heave（負 = 往下推），不準的部分靠積分補。2026-12-12 實機 water_depth 量到：
+      # 定在 0.10～0.20 m 時 heave 穩定在 -0.21（當時設 -0.16，積分補了 0.05，第一次下潛花了 19 秒）。
+      # 開了推力修正（下面的 thrust）之後要用換算過的 -0.19；thrust.enable 關掉的話改回 -0.21
+      hover: -0.19
+      max_effort: 0.6
+      i_limit: 0.3
+      max_rate: 0.15    # 升降速度的上限 [m/s]
+      # IMU（/mavros/imu/data，20 Hz）的垂直加速度融合進深度、速度的估計；值是觀測器的頻寬 [rad/s]，0 = 不用。
+      # 第四次的紀錄：前進停下、船開始下沉時，IMU 比 DVL 算出來的速度早 0.5～1 秒看到；定深穩定時加速度的
+      # 雜訊 0.016 m/s²、偏差 +0.05 m/s²（會自己估）。1.0 時速度估計的抖動 0.76 cm/s，比只用 DVL（0.85）還小
+      imu_w: 1.0
+      # 前進補償：|surge| = 1 時少往下推多少。2026-12-12 實機 qual_video（surge 0.3）：前進時船身俯仰約 10°、
+      # 深度被帶深 10 cm 以上，去程結束時積分補了 0.07～0.09；前進一停船浮上來約 30 cm。0.3 × 0.3 = 0.09
+      # 第三次實測（給 0.09）還是不夠：去程結束時積分又補了 0.09，停下來一樣上浮。所以打開 surge_ff_learn：
+      # 前進中把要進積分的修正改記在補償係數上，停下來時跟著 surge 一起消失。0.30 是起始值，上鎖後回到它
+      # 第四次（飛控 ATC_RAT_PIT_I 0 → 0.09 之後）：係數學到 0.67，但停下來時船反而下沉 18 cm、回程又上浮。
+      # 原因是推力的非線性（見下面的 thrust），那邊修正之後前進本身幾乎不需要補償，所以起始值改回 0，留著讓它學
+      surge_ff: 0.0
+      surge_ff_tau: 0.7
+      surge_ff_learn: true
+      surge_ff_max: 1.0
+    # 垂直推進器的推力修正（depth_hold.linearize）：飛控修俯仰時前後兩對垂直推進器差很多，推力又不是線性的，
+    # 同一個 heave 實際的推力會差到一倍以上。讀飛控的輸出（/mavros/rc/out 的 1～4）反過來解要送的 heave。
+    # 2026-12-12 用第三、四次 qual_video 的紀錄比過：線性的假設幾乎解釋不了升降速度（誤差 4.4 / 4.7 cm/s），
+    # 死區 25 µs、平方、往上 0.8 倍的模型誤差 1.9 cm/s。signs 是這台船懸停時輸出 1～4 的方向。
+    # 開了之後 depth_hold.hover 的意思是「四顆都出一樣多」時的懸停推力：實測 -0.21（前後差 ±0.035）換算成 -0.19
+    thrust:
+      enable: true
+      deadband: 0.0625
+      reverse: 0.8
+      signs: [-1, 1, 1, -1]
+      stale_s: 0.5
+    yaw_hold:
+      kp: 1.5           # 每度誤差給多少 deg/s
+      max_rate: 40.0
+      # 搖桿打到底的轉速 = 45 × ACRO_YAW_P，死區 = RC4_DZ / 400，都要跟船上那顆飛控的參數一致
+      # （ros2 param get /mavros/param ACRO_YAW_P）。2026-12-12 船上接的是 CUAV V5：ACRO_YAW_P 4.5、RC4_DZ 40。
+      # 換成 AET-H743-Basic（firmware/ardusub/real.parm：ACRO_YAW_P 3.375）時 full_rate 要改成 151.9
+      full_rate: 202.5
+      deadzone: 0.10
+      tol: 1.5

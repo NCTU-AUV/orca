@@ -18,6 +18,8 @@
            TaskRunner 20 Hz（執行器、限幅、限制轉速）──> /auv_control（唯一發布者）
 
 - 控制只經 /auv_control；mavros 的 topic 只讀。adapter（orca_bridge）不改。
+- 深度來源（環境變數 ORCA_DEPTH_SOURCE，跟 auv_adapter 讀同一個；沒設是 fc）：fc 讀 rel_alt、DEPTH_HOLD 是飛控的
+  ALT_HOLD；dvl 讀 /dvl/depth（orca_dvl）、DEPTH_HOLD 時飛控留在 STABILIZE，定深由 adapter 做。
 - kill switch（環境變數 ORCA_KILL_SWITCH=1，deploy/jetson 有設）：開始前要收到 /kill_switch 而且磁鐵在
   （WaitReady），kill 中不解鎖（Arm）。流程中 kill 由 orca_safety 的 kill_switch 直接讓飛控上鎖，
   這裡跟一般的「流程中被上鎖」一樣收尾。
@@ -132,8 +134,10 @@ def find_config(path):
 
 class MissionNode(Node):
     def __init__(self, spec, cameras, limits, interactive, log_path, comms=None, odom=None,
-                 start_delay=0.0, kill_switch=False):
+                 start_delay=0.0, kill_switch=False, depth_source='fc'):
         super().__init__('mission')
+        if depth_source not in ('fc', 'dvl'):
+            raise ValueError(f'ORCA_DEPTH_SOURCE 要是 fc 或 dvl，不是「{depth_source}」')
         self.tree_name = spec.get('name', 'mission')
         self.vehicle = VehicleState()
         self.perception = Perception(cameras)
@@ -159,9 +163,13 @@ class MissionNode(Node):
         self.create_subscription(String, order_topic, self.on_flare_order, QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
-        self.create_subscription(Float64, '/mavros/global_position/rel_alt',
-                                 lambda m: self.vehicle.on_rel_alt(self.now(), m.data),
-                                 qos_profile_sensor_data)
+        if depth_source == 'dvl':
+            self.create_subscription(Float64, '/dvl/depth',
+                                     lambda m: self.vehicle.on_depth(self.now(), m.data), 10)
+        else:
+            self.create_subscription(Float64, '/mavros/global_position/rel_alt',
+                                     lambda m: self.vehicle.on_rel_alt(self.now(), m.data),
+                                     qos_profile_sensor_data)
         self.create_subscription(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: self.vehicle.on_adapter(self.now()), 10)
@@ -180,7 +188,7 @@ class MissionNode(Node):
                                                        '放球機構（實機 ball_dropper、模擬 sim_dropper）'),
                       dropper_cmd=lambda hold: self.dropper_cmd_pub.publish(Bool(data=hold)),
                       interactive=interactive, start_delay=start_delay, kill_switch=kill_switch,
-                      log=self.say)
+                      hold_mode='STABILIZE' if depth_source == 'dvl' else 'ALT_HOLD', log=self.say)
         self.tree = py_trees_ros.trees.BehaviourTree(build(spec, ctx))
         self.tree.setup(node=self, timeout=5.0)
 
@@ -425,7 +433,9 @@ def main(argv=None):
     log_path = os.path.join(folder, f'{run_name}.csv')
     interactive = not (args.no_checklist or args.start_delay > 0)
     kill_switch = os.environ.get('ORCA_KILL_SWITCH', '') == '1'
-    node = MissionNode(spec, cameras, limits, interactive, log_path, comms, odom, args.start_delay, kill_switch)
+    depth_source = os.environ.get('ORCA_DEPTH_SOURCE') or 'fc'
+    node = MissionNode(spec, cameras, limits, interactive, log_path, comms, odom, args.start_delay, kill_switch,
+                       depth_source)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     print(f'行為樹 {path}\n{py_trees.display.unicode_tree(node.tree.root)}\n記錄到 {log_path}', flush=True)

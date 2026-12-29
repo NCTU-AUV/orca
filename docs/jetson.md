@@ -97,6 +97,47 @@ cd ~/workspace/orca/deploy/jetson
 - `.BIN` 照舊走 if02，不經 mavproxy。遙測頻率不受 mavproxy、QGC 影響（`--streamrate=-1`，飛控也設了 `MAV1_OPTIONS 4`）。
 - QGC 的 joystick 要關掉，否則跟 mavros 的搖桿指令打架。RPi 和 Jetson 同時在 Wi-Fi 上廣播時，QGC 會收到兩台 system id 都是 1 的飛控，一次只開一台。
 
+## DVL
+
+`dvl` 服務（`orca_dvl`）連 DVL（Nortek DVL1000）的資料埠（192.168.50.2 的 TCP 9002），發布 `/dvl/depth`（壓力換算的深度）等，隨 `./up.sh` 啟動，topic 會錄進 bag。介面、已知的問題見 [src/orca_dvl/README.md](../src/orca_dvl/README.md)。
+
+### 用 DVL 的深度定深（飛控認不到深度計時）
+
+飛控認不到深度計就切不進 ALT_HOLD，而 ArduSub 沒有從外部餵深度的入口。所以改成：飛控留在 STABILIZE（姿態自穩），定深、定向由 `auv_adapter` 用 `/dvl/depth` 算（[depth_hold.py](../src/orca_bridge/orca_bridge/depth_hold.py)），對上層的介面不變，任務的樹和水池測試的腳本都不用改。
+
+- 開：在這台 Jetson 的 `deploy/jetson/.env` 加一行 `ORCA_DEPTH_SOURCE=dvl`，再 `./up.sh`（fc_adapter 會重開）。`auv_adapter`、`mission`、水池測試、鍵盤遙控都讀這個變數；沒設就是原本的飛控定深（`fc`）。
+- 這時定深一定要有 DVL 的資料：沒有 `/dvl/depth` 時 `./up.sh` 會提醒（不擋，MANUAL、STABILIZE 的遙控照樣能用），歸零（`/auv_adapter/zero`）會失敗，任務和定深的水池測試不會解鎖。
+- 水中 DVL 斷訊：0.6 秒沒更新就不再追目標，先用懸停推力撐 2 秒，還沒恢復就不出垂直推力，船浮上來；恢復後接著定深。
+- 增益在 [src/orca_bridge/config/auv_adapter.yaml](../src/orca_bridge/config/auv_adapter.yaml)（改了重開 fc_adapter 就生效）。現在的數字是照模擬挑的，**實機還沒下水調過**。第一次下水照這個順序：
+  1. `./pool_test.sh water_depth 0.15 0.20 0.10`：看到達時間、過衝、穩定後的誤差。船一直往下沉或浮不下去，先改 `hover`（維持深度大約要的 heave，量到的垂直出力換算：`垂直` 欄的 µs ÷ 400）；振盪就把 `kv`、`kz` 調小。
+  2. `./pool_test.sh water_heading`：定向。轉過頭太多把 `yaw_hold.kp` 調小；停在離目標幾度的地方不動，把 `yaw_hold.deadzone` 調大一點。
+  3. 再跑任務（`./mission.sh qual_video`）。
+- 調的時候看 `/auv_adapter/depth_hold`（`[目標深度, 估計深度, 要的下沉速度, 估計的下沉速度, 垂直推力, 積分項]`，會錄進 bag）。
+- 模擬裡也可以跑同一條路：`ORCA_DEPTH_SOURCE=dvl ./run.sh`、`ORCA_DEPTH_SOURCE=dvl ./mission.sh qual_video`（`deploy/sim`，`sim_dvl` 發模擬的 `/dvl/depth`）。
+
+模擬的結果（2026-12-12，`ORCA_DEPTH_SOURCE=dvl`，模擬的 DVL 深度 8 Hz、雜訊 0.7 cm、延遲 0.1 秒）：
+
+| 測試 | 結果 |
+|---|---|
+| `water_depth.py 0.3 0.5 0.2` | 每段 6～8 秒到達（±2 cm），過衝 2～4 cm，穩定後平均誤差約 0.5 cm；用模擬的真實深度量，穩定後的波動 0.4 cm |
+| DVL 斷訊 6 秒（`/sim/dvl/enable`） | 斷訊後不到 3 秒停止垂直推力，船浮上水面；恢復後約 10 秒回到目標深度 |
+| `water_heading.py` | 轉 90° 約 3 秒到達（±5°），過衝 3～5°，轉向時深度偏離 2～3 cm |
+| `./mission.sh qual_video`（`WORLD=orca_pool.sdf`） | 行為樹 SUCCESS。下潛 7.8 秒，從下潛到回程結束約 31 秒（飛控定深時約 26 秒），全程深度 0.48～0.53 m |
+| `./mission.sh gate_pass`（有相機、偵測） | 行為樹 SUCCESS，去程、回程都過門，沒有碰到。同一天用飛控定深（沒設 `ORCA_DEPTH_SOURCE`）跑也一樣 SUCCESS |
+
+### DVL 的接線與網路
+
+- DVL 的網路線和電源接 E 側（S 側是序列埠），跟 Jetson 接在同一台 switch。
+- Jetson 的有線網路要有 192.168.50.x 的位址。orin2 的有線介面是 `enP8p1s0`，原本只有 169.254.72.66（NetworkManager 的 `pc-link`），暫時加一個：
+
+  ```bash
+  sudo ip addr add 192.168.50.11/24 dev enP8p1s0
+  ```
+
+  重開機、或有線網路斷線再連上之後會消失，要再加一次（還沒寫進 NetworkManager 的設定）。
+- 確認：`ping 192.168.50.2`、`docker compose logs dvl`、`docker compose exec fc_adapter /entrypoint.sh ros2 topic echo /dvl/ok`。
+- DVL 的網頁介面在 `http://192.168.50.2`：筆電上 `ssh -N -L 8080:192.168.50.2:80 orin` 之後開 `http://localhost:8080`。選單的 Data Download、Applications、Documentation，以及 Logs 裡除了 Network Log 以外的按鈕會中斷量測（頁面上有警告）。
+
 ## 紀錄
 
 場次的規則、目錄結構跟筆電一樣（`deploy/common.sh` 檔頭、[laptop-rpi-relay.md 的「紀錄」](laptop-rpi-relay.md#紀錄)），在 Jetson 的 `deploy/jetson/logs/session/`，筆電用 `deploy/jetson/pull.sh` 拉回同一個路徑。差別：
@@ -143,7 +184,7 @@ cd ~/workspace/orca/deploy/jetson
 
 ## 還沒做
 
-- DVL（Nortek DVL1000，192.168.50.2）、底部相機。
+- DVL（Nortek DVL1000，192.168.50.2）：深度已經可以拿來定深（上面的「DVL」，實機還沒下水調過）；速度、離底距離還沒用在定位。底部相機。
 - 每顆推進器的轉速、電流、溫度錄不到：電變是 Blue Robotics Basic ESC，只吃 PWM（`MOT_PWM_TYPE 0`），沒有回傳的線，原廠韌體也不支援雙向 DShot（2026-12-05 查的，Blue Robotics 論壇的官方回覆）。錄得到的是送出去的 PWM（bag 的 `/mavros/rc/out` 20 Hz、`.BIN` 的 `RCOU` 10 Hz、`MOTB`）和整台的電池電壓、電流（`BAT`）。
   - 刷第三方韌體（Bluejay、JESC）最多只多轉速，電流、溫度一樣沒有；原廠說大概不能用，換掉韌體也可能失去原廠的支援，不做。
   - 要每顆的電流、轉速：換成有回傳的電變（BLHeli32／AM32 加回傳線，或支援雙向 DShot 的），或每顆推進器的電源線加電流感測。

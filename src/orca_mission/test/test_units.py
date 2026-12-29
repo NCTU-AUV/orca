@@ -208,6 +208,43 @@ def test_confirm_countdown():
     assert root.status == BtStatus.SUCCESS
 
 
+def test_arm_waits_for_hold_mode():
+    """Arm 等飛控進到 DEPTH_HOLD 對應的模式才解鎖：預設 ALT_HOLD；深度來源是 DVL 時（hold_mode='STABILIZE'）
+    飛控留在 STABILIZE，定深由 adapter 做。"""
+    for hold_mode, wrong in (('ALT_HOLD', 'STABILIZE'), ('STABILIZE', 'MANUAL')):
+        mode, now = [wrong], [0.0]
+        snap = lambda: Snapshot(now=now[0], connected=True, adapter_alive=True, mode=mode[0],   # noqa: E731
+                                depth=0.0, heading=0.0)
+        r = TaskRunner(log=lambda s: None)
+        root = build(read(bad({'type': 'Arm'})), Context(runner=r, snapshot=snap, hold_mode=hold_mode,
+                                                        log=lambda s: None))
+        root.tick_once()
+        assert root.status == BtStatus.RUNNING and r.arm_event == ''         # 模式還沒對：不解鎖
+        mode[0] = hold_mode
+        root.tick_once()
+        assert root.status == BtStatus.RUNNING and r.arm_event == 'ARM'
+
+        mode[0], r = wrong, TaskRunner(log=lambda s: None)                    # 一直切不進去：逾時失敗，訊息寫出要的模式
+        said = []
+        root = build(read(bad({'type': 'Arm'})), Context(runner=r, snapshot=snap, hold_mode=hold_mode,
+                                                        log=said.append))
+        root.tick_once()
+        now[0] = 6.0
+        root.tick_once()
+        assert root.status == BtStatus.FAILURE and r.arm_event == ''
+
+
+def test_vehicle_depth_from_dvl():
+    """深度來源是 DVL：on_depth 給往下為正、零點不是水面的深度，歸零後跟 rel_alt 一樣用。"""
+    v = VehicleState()
+    v.on_depth(0.0, 0.72)
+    v.on_orientation(0.0, *quat(0.0))
+    v.zero_here()
+    v.on_depth(1.0, 1.22)
+    assert v.depth(1.0) == pytest.approx(0.5)
+    assert math.isnan(v.depth(2.5))                  # 超過 STALE_S 沒更新（DVL 斷訊）：沒有深度
+
+
 def test_kill_switch_wait_ready_and_arm():
     """有 kill switch 時：WaitReady 等到磁鐵在才成功，Arm 在 kill 中不解鎖；沒有 kill switch 時都不看。"""
     killed = [None]

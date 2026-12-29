@@ -15,6 +15,7 @@
 #   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml；開了 QGC 時經主機的 mavproxy，見 qgc.sh）+ auv_adapter
 #   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
 #   ball_dropper     放球的電磁鐵（GPIO）：/ball_dropper/command、set_hold → 吸住／放開，回報 /ball_dropper/holding
+#   dvl              DVL（Nortek DVL1000，網路線）：底部追蹤資料 → /dvl/depth（壓力換算的深度）、/dvl/pressure 等
 #   recorder         全程把所有 topic 錄成 rosbag（MCAP），錄進目前場次
 #   marker_log       把標記（/session/marker）寫進目前場次的 markers.csv
 #   foxglove         foxglove_bridge（只聽 127.0.0.1:8765），筆電用 ssh 轉埠連進來看（../../tools/foxglove/）
@@ -32,6 +33,9 @@ x-ros: &ros
   environment: &ros-env
     ROS_LOCALHOST_ONLY: "1"
     ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+    # 深度來源：fc = 飛控的深度計（ALT_HOLD）；dvl = 讀 /dvl/depth、定深由 auv_adapter 做（飛控認不到深度計時）。
+    # 在這台 Jetson 的 deploy/jetson/.env 寫 ORCA_DEPTH_SOURCE=dvl。auv_adapter、mission、水池測試都讀它
+    ORCA_DEPTH_SOURCE: ${ORCA_DEPTH_SOURCE:-fc}
 
 x-base: &base
   image: orca-base
@@ -160,6 +164,19 @@ services:
       - ../../src:/opt/orca_ws/src:ro
     command: [ros2, run, orca_actuators, ball_dropper, --ros-args, --params-file,
               /opt/orca_ws/src/orca_actuators/config/ball_dropper.yaml]
+
+  # DVL（Nortek DVL1000，預設 192.168.50.2 的 TCP 9002）：只收不送，底部追蹤資料（DF21）→ /dvl/depth、
+  # /dvl/pressure、/dvl/temperature、/dvl/df21、/dvl/ok，說明見 src/orca_dvl/README.md。
+  # Jetson 的有線網路要有 192.168.50.x 的位址（docs/jetson.md 的「DVL」）。
+  # DVL 沒接、沒開機時只會每 2 秒重連一次，不影響其他服務。
+  # ORCA_DEPTH_SOURCE=dvl（deploy/jetson/.env）時，auv_adapter 用 /dvl/depth 定深；沒設（fc）時只有錄下來
+  dvl:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+    command: [ros2, run, orca_dvl, dvl_node]
 
   # 全程錄影，同 deploy/laptop（說明見那邊）。不錄沒壓縮的影像
   recorder:

@@ -16,7 +16,10 @@ ARGS=(--params-file "$SHARE/config/mavros_$LINK.yaml")
 [[ -n ${FCU_URL:-} ]] && ARGS+=(-p "fcu_url:=$FCU_URL")
 ros2 run mavros mavros_node --ros-args "${ARGS[@]}" &
 MAVROS=$!
-"$ADAPTER_BIN" &
+# auv_adapter 的參數：auv_adapter.yaml，有 auv_adapter_<LINK>.yaml 的話疊上去（後面的蓋過前面的）
+ADAPTER_ARGS=(--ros-args --params-file "$SHARE/config/auv_adapter.yaml")
+[[ -f $SHARE/config/auv_adapter_$LINK.yaml ]] && ADAPTER_ARGS+=(--params-file "$SHARE/config/auv_adapter_$LINK.yaml")
+"$ADAPTER_BIN" "${ADAPTER_ARGS[@]}" &
 ADAPTER=$!
 trap 'kill -INT $ADAPTER; wait $ADAPTER; kill -TERM $MAVROS; wait $MAVROS; exit 0' TERM INT
 wait -n

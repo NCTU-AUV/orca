@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # AUV 獨自跑一棵行為樹（src/orca_mission/trees/<樹>.yaml）。在 Jetson 上跑（筆電：ssh -t orin）。
 #
-#   ./mission.sh                              # gate_pass，倒數 60 秒
+#   ./mission.sh                              # gate_pass，倒數 5 秒
+#   ./mission.sh qual_video -p depth=0.15     # 資格影片，倒數 30 秒（這棵樹的預設）
 #   ./mission.sh gate_pass_yaw --delay 90     # 倒數 90 秒
 #   ./mission.sh gate_pass -p pass_s=6        # -p 覆寫樹的 vars
 #
 # 流程：
 #   1. ./up.sh（開場次或沿用、起服務、等就緒）
 #   2. 在這個終端機列出樹的檢查清單，按 Enter 確認（Ctrl-C 取消，什麼都不會動）
-#   3. 任務在背景啟動（容器 orca-mission），倒數 --delay 秒：這段時間拔掉網路線、把船放下水。
+#   3. 任務在背景啟動（容器 orca-mission），倒數 --delay 秒（預設 5：船已經在水裡、放好了才按 Enter；
+#      qual_video 預設 30：按完 Enter 還要拔線、把船放好、開始錄影）。
+#      要在倒數時才拔網路線、把船放下水的話給長一點，例如 --delay 60。
 #      ssh 斷線不影響任務。倒數完才歸零、解鎖、下潛
 #   4. 這裡接著顯示任務的輸出，斷線或任務結束就停；重新連上後 docker logs -f orca-mission 接著看
 #
@@ -23,8 +26,9 @@ source ../common.sh
 
 NAME=orca-mission
 TREE=gate_pass
-DELAY=60
+DELAY=5
 if [[ $# -gt 0 && $1 != -* ]]; then TREE=$1; shift; fi
+if [[ $(basename "$TREE" .yaml) == qual_video ]]; then DELAY=30; fi    # 這棵樹的預設倒數；--delay 可以再改
 ARGS=()
 while (( $# )); do
   case $1 in

@@ -18,6 +18,8 @@ AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、
 
 閉迴路放在飛控，是因為飛控內部約 400 Hz，而上層經 mavproxy 拿到的遙測只有 20 Hz，還多了 USB 網卡和筆電的延遲，不適合在上層做姿態和深度的閉迴路。水平方向（前後、左右）目前沒有感測器，是開迴路。
 
+例外：飛控認不到深度計時（`ORCA_DEPTH_SOURCE=dvl`），深度和航向的閉迴路改由 `auv_adapter` 在 Jetson 上做，用 DVL 的 `/dvl/depth`（8 Hz）和飛控回報的姿態，飛控留在 STABILIZE 只做姿態自穩。比飛控自己的定深慢（模擬裡 0.3 m 的階梯約 6 秒到達，穩定後波動約 0.4 cm），對上層的介面不變，見 [docs/jetson.md](jetson.md#dvl)。
+
 ## 介面
 
 - `/auv_control`（`orca_msgs/AuvControl`）：上層唯一的控制出口，欄位說明在 [`AuvControl.msg`](../src/orca_msgs/msg/AuvControl.msg) 的註解。上層要以 20 Hz 持續發送：adapter 超過 0.5 秒沒收到就改送中位（不切模式、不上鎖），超過 5 秒而且飛控還解鎖著就上鎖（上層被強制結束、沒走收尾時，船才會浮上來）。同一時間只能有一個程式發（鍵盤、水池測試腳本、之後的 `orca_mission` 擇一）。
@@ -27,6 +29,7 @@ AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、
 - `/bottom_camera/image_raw`、`camera_info`：底部相機（水平視角 120°，之後用 USB 接 Jetson），`frame_id` 是 `bottom_camera_optical_frame`。模擬已經有；Jetson 上由 `bottom_camera` 服務（`usb_cam`，640×480 MJPEG）發，還沒校正，`camera_info` 是空的。RPi 轉接沒有這一路。
 - `/detections`（`vision_msgs/Detection2DArray`）：`class_id` 是類別名稱，例如 `gate`、`red_drum`。前視、底部共用這個 topic，`header.frame_id` 分辨是哪一台相機，`header.stamp` 是拍攝時間；bbox 是原始影像的像素座標。
 - `/ball_dropper/set_hold`（`std_srvs/SetBool`）：放球的電磁鐵，`true` 吸住、`false` 放開；`/ball_dropper/holding`（`std_msgs/Bool`，transient local）是目前的狀態。實機由 `orca_actuators` 的 `ball_dropper` 控制 Jetson 40-pin 的 GPIO，模擬由 `sim_dropper` 提供同一套介面，見 [src/orca_actuators/README.md](../src/orca_actuators/README.md)。
+- `/dvl/depth`（`std_msgs/Float64`，往下為正，零點不是水面）、`/dvl/pressure`、`/dvl/temperature`、`/dvl/df21`、`/dvl/ok`：DVL（Nortek DVL1000）的壓力換算的深度等，DVL 有在量測時約 8 Hz。只有 Jetson 有，由 `orca_dvl` 的 `dvl_node` 發，見 [src/orca_dvl/README.md](../src/orca_dvl/README.md)。`ORCA_DEPTH_SOURCE=dvl` 時 `auv_adapter`、`orca_mission` 拿它當深度（取代 `rel_alt`）；沒設時只有錄下來。
 - `/comms/flare_order`（`std_msgs/String`，transient local）：水下通訊收到的 flare 順序，例如 `R-B-Y`。`orca_mission` 訂閱（topic 名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）；模擬由 `sim_referee` 發，實機由水下通訊的節點發（還沒做）。
 - `/mission/status`（`std_msgs/String`，JSON，2 Hz）：行為樹目前跑到哪個節點、執行器的回饋、深度、航向、指令。
 

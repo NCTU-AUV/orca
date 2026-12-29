@@ -13,12 +13,15 @@
 #   UNDERWATER=1|0          水下的樣子：世界裡的水面與水體霧、相機影像的水下後處理。0 = 全部關掉
 #   UNDERWATER_STRENGTH=1.0 相機影像水下效果的強度（0.5 更清澈、2 更混），細項見 sim/underwater.py
 #   SEED=<數字>|random      決賽主場地的隨機佈局（腳本用 seed.sh 產生 sim/worlds/generated/ 的世界檔，再把 WORLD 換成它）
+#   ORCA_DEPTH_SOURCE=fc|dvl 深度來源（預設 fc：飛控的 ALT_HOLD）。dvl：深度讀 sim_dvl 發的 /dvl/depth，定深由 auv_adapter 做，
+#                           跟飛控認不到深度計的實機同一條路（見 src/orca_bridge/orca_bridge/auv_adapter.py 檔頭）
 #
 # 服務：
 #   simulator        Gazebo + ArduSub SITL + mavproxy
 #   fc_adapter       飛控介面：mavros + auv_adapter（/auv_control → ArduSub）。程式不改
 #   sim_referee      模擬裁判：碰撞、過門、掉球、上浮 → /sim/referee/events、分數（只有模擬有，任務程式不要訂閱）
 #   sim_dropper      放球機構：/ball_dropper/command、set_hold、holding（跟實機 ball_dropper 同一套介面）→ Gazebo 放開球
+#   sim_dvl          模擬的 DVL 深度：SITL 的深度 → /dvl/depth、/dvl/ok（跟實機 orca_dvl 同樣的 topic；8 Hz、有雜訊和延遲）
 #   sim_cameras      Gazebo 的前視、底部相機 → ROS 影像（topic、frame_id 同實機），含水下後處理
 #   object_detector  RF-DETR：影像 → /detections、畫好框的影像（原始、JPEG）
 #   recorder         每次任務錄一個 rosbag（MCAP），影像只錄畫好框的 JPEG
@@ -73,6 +76,7 @@ services:
     environment:
       - ROS_LOCALHOST_ONLY=1
       - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+      - ORCA_DEPTH_SOURCE=${ORCA_DEPTH_SOURCE:-fc}
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ../../src:/opt/orca_ws/src:ro
@@ -122,6 +126,21 @@ services:
       - ../../sim:/sim:ro
     command: [bash, -c, "source /opt/ros/humble/setup.bash && exec python3 -u /sim/gz_dropper_bridge.py"]
 
+  # 模擬的 DVL 深度（sim/dvl.py）：SITL 的深度 → /dvl/depth、/dvl/ok，跟實機 orca_dvl 發的一樣（8 Hz、雜訊 0.7 cm、延遲 0.1 秒）。
+  # 一直都起；只有 ORCA_DEPTH_SOURCE=dvl 時 fc_adapter、mission、水池測試才會讀它。
+  # 模擬斷訊：docker compose exec sim_dvl bash -ic "ros2 topic pub --once /sim/dvl/enable std_msgs/msg/Bool '{data: false}'"
+  sim_dvl:
+    image: orca-sim
+    network_mode: host
+    ipc: host
+    init: true
+    depends_on: [simulator]
+    environment:
+      <<: *ros-env
+    volumes:
+      - ../../sim:/sim:ro
+    command: [bash, -c, "source /opt/ros/humble/setup.bash && exec python3 -u /sim/dvl.py"]
+
   # 臨時工具，不會隨 up 啟動。鍵盤操控（主機先跑 xhost +SI:localuser:root，./run.sh 會跑）：
   #   docker compose run --rm gui_tools python3 /orca/tools/teleop/keyboard.py
   gui_tools:
@@ -138,6 +157,7 @@ services:
     environment:
       - ROS_LOCALHOST_ONLY=1
       - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+      - ORCA_DEPTH_SOURCE=${ORCA_DEPTH_SOURCE:-fc}
       - DISPLAY=${DISPLAY:-:0}
     volumes:
       - /etc/localtime:/etc/localtime:ro
@@ -237,6 +257,7 @@ services:
     init: true
     environment:
       <<: *ros-env
+      ORCA_DEPTH_SOURCE: ${ORCA_DEPTH_SOURCE:-fc}
       ORCA_TREES_DIR: /opt/orca_ws/src/orca_mission/trees
       ORCA_MISSION_CONFIG_DIR: /opt/orca_ws/src/orca_mission/config
     volumes:

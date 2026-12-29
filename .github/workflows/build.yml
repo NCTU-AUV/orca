@@ -17,7 +17,7 @@ jobs:
           source /opt/ros/humble/setup.bash
           colcon build --event-handlers console_direct+
       - name: python syntax
-        run: python3 -m py_compile tools/pool_tests/*.py tools/teleop/*.py tools/hw_tests/*.py deploy/rpi-relay/cam_relay.py sim/*.py sim/tests/*.py tools/sim/*.py tools/sim_detect/*.py
+        run: python3 -m py_compile tools/pool_tests/*.py tools/teleop/*.py tools/hw_tests/*.py tools/dvl/*.py deploy/rpi-relay/cam_relay.py sim/*.py sim/tests/*.py tools/sim/*.py tools/sim_detect/*.py
       # 隨機佈局（tools/sim/layout.py）：照規則抽、同一個 seed 結果一樣、只改該改的地方
       - name: random layout tests
         run: python3 sim/tests/test_layout.py
@@ -29,3 +29,9 @@ jobs:
             ros-humble-py-trees python3-pytest python3-yaml
           source /opt/ros/humble/setup.bash
           cd src/orca_mission && python3 -m pytest -q test
+      # DVL 的封包解析：用實機錄下來的位元組回放（不需要 ROS、不需要 DVL）
+      - name: orca_dvl tests
+        run: cd src/orca_dvl && python3 -m pytest -q test
+      # adapter 用 DVL 深度定深、定向的控制器：用簡化的垂直運動模型閉迴路跑（不需要 ROS）
+      - name: orca_bridge tests
+        run: cd src/orca_bridge && python3 -m pytest -q test

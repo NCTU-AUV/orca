@@ -36,16 +36,19 @@ class Context:
     interactive 是否要人確認檢查清單（模擬時 false）
     start_delay 不要人確認時，檢查清單改成倒數幾秒（Jetson：拔掉網路線、放船下水的時間）；0 是不等
     kill_switch 有 kill switch（Jetson）：WaitReady 要等到磁鐵在，Arm 在 kill 中不解鎖
+    hold_mode   DEPTH_HOLD 時飛控的模式：ALT_HOLD；深度來源是 DVL 時是 STABILIZE（定深由 adapter 做）
     log         (str) → None
     memory      {名稱: 值}：節點之間傳遞執行時才知道的東西，參數寫 '@名稱' 引用（見檔頭）
     """
 
     def __init__(self, runner=None, snapshot=None, zero=None, zero_here=None, dropper=None,
-                 interactive=False, start_delay=0.0, kill_switch=False, log=print, dropper_cmd=None):
+                 interactive=False, start_delay=0.0, kill_switch=False, log=print, dropper_cmd=None,
+                 hold_mode='ALT_HOLD'):
         self.runner, self.snapshot, self.zero, self.zero_here = runner, snapshot, zero, zero_here
         self.dropper, self.dropper_cmd = dropper, dropper_cmd
         self.interactive, self.start_delay, self.log = interactive, start_delay, log
         self.kill_switch = kill_switch
+        self.hold_mode = hold_mode
         self.memory = {}
 
 
@@ -231,12 +234,13 @@ class Arm(Leaf):
         if self.armed_sent is None:
             if self.ctx.kill_switch and snap.killed is not False:
                 return self.fail('kill switch：磁鐵沒放上（或收不到 /kill_switch），不解鎖')
-            if snap.mode == 'ALT_HOLD':
+            mode = self.ctx.hold_mode
+            if snap.mode == mode:
                 self.ctx.runner.arm()
                 self.armed_sent = snap.now
             elif snap.now - self.t0 > p['mode_timeout']:
-                return self.fail(f'沒有切進 ALT_HOLD（目前 {snap.mode}），深度計正常嗎？')
-            self.feedback_message = '切 ALT_HOLD'
+                return self.fail(f'沒有切進 {mode}（目前 {snap.mode}），深度計正常嗎？')
+            self.feedback_message = f'切 {mode}'
             return BtStatus.RUNNING
         if snap.armed:
             self.ctx.log('--- 已解鎖')
