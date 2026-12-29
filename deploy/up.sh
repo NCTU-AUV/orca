@@ -14,7 +14,7 @@
 #   --record       順便開場次、開始錄影。要跑 ./pool_test.sh 之前用（teleop.sh、mission.sh 會自己開始錄，不用加）
 #   --build        一律重 build 映像。平常不用加：過期了會自己 build
 #   --no-camera    （只有 Jetson）沒接相機時：不起相機和偵測，也不等它們
-# 只有模擬：--world、--seed <數字|random>、--start <drop|drum|before_drop>、--no-gui（不開 Gazebo 視窗）
+# 只有模擬：--world、--seed <數字|random>、--start <drop|drum|before_drop|flare>、--no-gui（不開 Gazebo 視窗）
 #
 # 全部關掉：./down.sh
 set -euo pipefail

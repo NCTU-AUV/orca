@@ -63,6 +63,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `--start drop` | 從投完球的位置出發：藍 drum 正上方的水面，球已經拿掉，當作導航已經完成（一開始就發 `/comms/flare_order`）。給 `flare_hit` |
 | `--start drum` | 從投球前的位置出發：藍 drum 前方 4 m 的水面、船頭正對 drum，球還吸在船上，導航一樣當作已經完成。給 `drop_ball` |
 | `--start before_drop` | 同 `drum`，但在更後面：綠墊前方 5.5 m。給 `drop_ball_mat`，也可以拿來跟 `drop_ball` 比較 |
+| `--start flare` | 離一支紅黃藍 flare 3.5 m 的水面，flare 在正左或正右方（固定佈局是黃的，在正左方），球已經拿掉，導航當作已經完成。給 `flare_single`。有些隨機佈局沒有適合的位置，會請你換 seed |
 
 產生的世界檔在 `sim/worlds/generated/`（不進 git），由 [`tools/sim/start_at.py`](../../tools/sim/start_at.py)、[`tools/sim/layout.py`](../../tools/sim/layout.py) 產生。換了出發位置時，樹有 `arena_origin` 變數的話 `mission.sh` 會自動帶上這次的位置。
 
@@ -93,6 +94,7 @@ deploy/mission.sh sim smoke_test --world pool                # 動作測試，�
 deploy/mission.sh sim gate_pass_yaw --seed 7                 # 決賽主場地的隨機佈局
 deploy/mission.sh sim drop_ball --start drum                 # 投球：從藍 drum 前方 4 m 出發
 deploy/mission.sh sim flare_hit --start drop                 # 撞柱：從投完球的位置出發（可以加 --seed）
+deploy/mission.sh sim flare_single --start flare             # 只撞一支：從 flare 旁邊 3.5 m 出發
 ```
 
 不開 Gazebo 視窗加 `--no-gui`，不錄影加 `--no-record`，其他開關見[環境變數](#環境變數)。只印樹的結構、不執行（在 `deploy/sim/` 底下）：
@@ -111,7 +113,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `drop_ball_mat` | 投球：前視先對準綠墊、走到上方，再左右平移用底部相機找 drum。給傳統 CV（`tools/cv/drum_cv.py`）用的，RF-DETR 沒有綠墊（`target_mat`）這一類 | `--start before_drop`。要另開終端機跑 `drum_cv.py`（用法見它的檔頭）。`mission.sh` 會起 RF-DETR，兩個預設都發到 `/detections`、會混在一起，要停掉 `object_detector` |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `--world final`（只有它有球） |
 | `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare | `--start drop` |
-| `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 對準 → 接近到看不見 → 盲衝 → 上浮 | 還沒在 Gazebo 跑過。它不會走過去找，出發點要離 flare 約 4 m 以內；`--start` 現有的出發點都不保證看得到 |
+| `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 對準 → 接近到看不見 → 盲衝 → 上浮 | `--start flare`（它不會走過去找，出發點要離 flare 約 4 m 以內）。2026-12-30 固定佈局跑一次：撞掉黃的。桿子一直看得到，到碰到船才看不見，所以球是接近時（surge 0.2）撞掉的，比盲衝開始早約 0.8 秒 |
 
 樹寫在 `src/orca_mission/trees/<樹>.yaml`，旁邊的 `<樹>.md` 是流程圖。`-p` 能覆寫的參數就是 YAML 裡 `vars` 的那些。樹的寫法、節點見 [`src/orca_mission`](../../src/orca_mission/README.md)。
 
@@ -155,7 +157,7 @@ deploy/down.sh sim                    # 全部關掉
 |---|---|---|---|
 | `WORLD` | `--world` | `sauvc_qual.sdf`；有 `SEED`、`START` 時是 `sauvc_final.sdf` | `sim/worlds/` 底下的世界檔，見[世界](#世界) |
 | `SEED` | `--seed` | 不設 | 決賽主場地的隨機佈局（數字或 `random`） |
-| `START` | `--start` | 不設 | 出發位置：`drop`（投完球）、`drum`（投球前）、`before_drop`（投球前、更遠） |
+| `START` | `--start` | 不設 | 出發位置：`drop`（投完球）、`drum`（投球前）、`before_drop`（投球前、更遠）、`flare`（flare 旁邊） |
 | `GUI` | `--no-gui` | `1` | `0` 不開 Gazebo 視窗 |
 | `RECORD` | `--no-record` | `1` | `0` 不錄 rosbag（只有 `mission.sh`） |
 | `RECORD_TAIL` | | `8` | 樹結束、浮上水面後 rosbag 多錄幾秒（只有 `mission.sh`） |

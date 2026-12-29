@@ -79,6 +79,7 @@ deploy/mission.sh flare_single           # 撞柱測試，只撞一支：離 fla
 deploy/mission.sh sim gate_pass                    # 模擬，資格賽場地；每次船都回到出發位置，會錄 rosbag
 deploy/mission.sh sim drop_ball --start drum       # 模擬，決賽場地，從藍 drum 前方 4 m 出發
 deploy/mission.sh sim flare_hit --start drop       # 模擬，決賽場地，從投完球的位置出發
+deploy/mission.sh sim flare_single --start flare   # 模擬，決賽場地，從一支 flare 旁邊 3.5 m 出發
 deploy/mission.sh sim gate_pass --world final --seed 7   # 決賽場地的隨機佈局，同一個數字佈局一樣
 deploy/mission.sh sim smoke_test --world pool      # 動作測試，空池
 ```

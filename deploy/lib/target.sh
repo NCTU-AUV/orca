@@ -142,8 +142,8 @@ sim_option() {
       SEED=$2 ;;
     --start)
       case $2 in
-        drop|drum|before_drop) START=$2 ;;
-        *) usage_error "沒有這個出發位置：$2（drop、drum、before_drop）" ;;
+        drop|drum|before_drop|flare) START=$2 ;;
+        *) usage_error "沒有這個出發位置：$2（drop、drum、before_drop、flare）" ;;
       esac ;;
   esac
 }

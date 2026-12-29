@@ -20,6 +20,10 @@
     before_drop  綠墊與藍 drum 中間前方 5.5 公尺的水面，船頭朝 arena +y，保留船底的球與電磁鐵接頭，
                  並加上 after_navigation="true"，方便同時比較傳統 CV（drop_ball_mat）與 RF-DETR（drop_ball）。
 
+    flare        離一支紅黃藍 flare FLARE_AWAY 公尺的水面，flare 在船的正左或正右方（船頭一樣朝 arena +y，要轉 yaw 才看得到）。
+                 單獨測撞一支（flare_single）：球拿掉，導航當作已經完成。挑哪一支、哪一邊：船衝過去的路上離其他 flare
+                 最遠，而且前後都不會碰到池壁。
+
 （XML 註解裡不能有兩個連續的減號，產生的註解不要寫指令列的選項。）
 輸出在 sim/worlds/generated/<輸入的檔名去掉 .sdf>_<出發位置>.sdf（不進 git），旁邊的 .start.json 是出發位置
 （deploy/sim/env.sh 讀它，樹有 arena_origin 變數時自動帶 -p arena_origin=[x, y]）；輸入旁邊有 .layout.json
@@ -35,8 +39,12 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from layout import GENERATED, WORLDS, extract, find  # noqa: E402
 
-STARTS = ('drop', 'drum', 'before_drop')
+STARTS = ('drop', 'drum', 'before_drop', 'flare')
 DRUM_AHEAD = 4.0     # START=drum：船在藍 drum 前方幾公尺出發（前視相機 0.5 m 深時看得到）
+FLARE_AWAY = 3.5     # START=flare：離 flare 幾公尺（紅的約 4 m 內才偵測得到）
+FLARE_BEYOND = 5.0   # 撞到之後還會往前衝約 4 m（flare_single 的 ram_s），留這麼長
+FLARE_X = (22.5, 48.5)   # 上面這段路的 x 範圍：主場地裡，離 x = 50 的池壁 1.5 m
+FLARE_CLEAR = 1.0    # 這段路離其他 flare 至少這麼遠
 
 
 def arena_pose(x, y):
@@ -64,17 +72,21 @@ def blue_drum(text):
     return next(d for d in extract(text)['drums'] if d['kind'] == 'drum_blue')
 
 
-def to_drop(text):
-    blue = blue_drum(text)
-    x, y = blue['x'], blue['y']
-    text = move_arena(text, x, y)
+def without_ball(text, at):
+    """球已經投掉了：拿掉球和吸住它的接頭。"""
     m = find(text, 'dropper_ball')
-    text = text[:m.start()] + '<!-- 球已經投掉了（start_at.py 出發位置 drop） -->' + text[m.end():]
+    text = text[:m.start()] + '<!-- 球已經投掉了（start_at.py 出發位置 ' + at + '） -->' + text[m.end():]
     text, n = re.subn(r'\s*<plugin filename="gz-sim-detachable-joint-system".*?</plugin>', '', text, count=1,
                       flags=re.S)
     if n != 1:
         raise SystemExit('世界檔裡找不到吸住球的 DetachableJoint')
-    text = re.sub(r'\s*<enable>dropper_ball</enable>', '', text, count=1)
+    return re.sub(r'\s*<enable>dropper_ball</enable>', '', text, count=1)
+
+
+def to_drop(text):
+    blue = blue_drum(text)
+    x, y = blue['x'], blue['y']
+    text = without_ball(move_arena(text, x, y), 'drop')
     return after_navigation(text), dict(at='drop', x=x, y=y, heading='arena +y', drum=blue['name'],
                                         where=f'{blue["name"]} 正上方')
 
@@ -98,11 +110,38 @@ def to_before_drop(text):
                                         mat_center=[mx, my], where='綠墊正前方 5.5 m')
 
 
+def flare_start(lay):
+    """(離其他 flare 最近多遠, 顏色, 船的 x, 船的 y, 'left'|'right')：船沿 x 方向衝過 flare，挑離其他 flare 最遠的。"""
+    best = None
+    for colour, f in lay['flares'].items():
+        others = [o for c, o in lay['flares'].items() if c != colour] + [lay['orange_flare']]
+        for side, sign in (('right', 1), ('left', -1)):       # 船頭朝 +y，右舷是 +x
+            x0, x1 = f['x'] - sign * FLARE_AWAY, f['x'] + sign * FLARE_BEYOND
+            lo, hi = min(x0, x1), max(x0, x1)
+            if lo < FLARE_X[0] or hi > FLARE_X[1]:
+                continue
+            clear = min(math.dist((o['x'], o['y']), (min(max(o['x'], lo), hi), f['y'])) for o in others)
+            if best is None or clear > best[0]:
+                best = (clear, colour, round(x0, 3), f['y'], side)
+    if best is None or best[0] < FLARE_CLEAR:
+        raise SystemExit('這個佈局沒有適合的出發位置：衝過 flare 會撞牆或撞到別的 flare。換一個 --seed')
+    return best
+
+
+def to_flare(text):
+    clear, colour, x, y, side = flare_start(extract(text))
+    text = without_ball(move_arena(text, x, y), 'flare')
+    return after_navigation(text), dict(at='flare', x=x, y=y, heading='arena +y', flare=colour, side=side,
+                                        where=f'{colour} flare 在正{"右" if side == "right" else "左"}方 '
+                                              f'{FLARE_AWAY:g} m，路上離其他 flare {clear:.1f} m')
+
+
 def generate(world, at):
     src = os.path.join(WORLDS, world)
     with open(src) as f:
         text = f.read()
-    text, start = {'drop': to_drop, 'drum': to_drum, 'before_drop': to_before_drop}[at](text)
+    text, start = {'drop': to_drop, 'drum': to_drum, 'before_drop': to_before_drop,
+                   'flare': to_flare}[at](text)
     stem = os.path.splitext(os.path.basename(world))[0]
     rel = f'{GENERATED}/{stem}_{at}.sdf'
     head = (f'<!--\n  由 tools/sim/start_at.py 從 sim/worlds/{world} 產生（出發位置 {at}），不要手改。\n'

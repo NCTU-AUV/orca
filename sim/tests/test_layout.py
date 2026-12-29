@@ -152,6 +152,28 @@ def test_start_in_front_of_the_drums():
             assert L.extract(out) == lay                                # 道具、flare 順序都沒動
 
 
+def test_start_beside_a_flare():
+    """START=flare：離一支 flare 3.5 m、在船的正左或正右方，衝過去的路上不碰到其他 flare、不撞牆，道具沒動。"""
+    import start_at as S
+    fixed = L.extract(template_text())
+    assert S.flare_start(fixed)[1] == 'yellow'
+    for lay in [fixed] + [L.sample(seed, fixed) for seed in range(100)]:
+        try:
+            clear, colour, x, y, side = S.flare_start(lay)
+        except SystemExit:
+            continue                    # 會撞牆或撞到別支的佈局：明講不行
+        f = lay['flares'][colour]
+        assert y == f['y'] and math.isclose(f['x'] - x, 3.5 if side == 'right' else -3.5, abs_tol=1e-6)
+        assert 22 < x < 50 and 22 < f['x'] + (5 if side == 'right' else -5) < 49
+        assert clear >= 1.0, lay
+    out, start = S.to_flare(template_text())
+    world = ET.fromstring(out.encode()).find('world')
+    pose = [float(v) for v in world.find("frame[@name='arena']/pose").text.split()]
+    assert math.dist(pose[:2], (-start['y'], start['x'])) < 1e-3
+    assert 'model://dropper_ball' not in [e.findtext('uri') for e in world.iter('include')]
+    assert L.extract(out) == fixed
+
+
 def read(*path):
     with open(os.path.join(ROOT, *path)) as f:
         return f.read()
