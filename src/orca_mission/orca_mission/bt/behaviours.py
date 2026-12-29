@@ -5,6 +5,7 @@
   被中斷（逾時、上層改走別條路）時 py_trees 會呼叫 terminate(INVALID)，這裡就取消執行器。
 - 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall，撞柱的 WaitOrder、PickFlare、MarkHit。
   歸零、解鎖、切模式、放球只有這些能做。
+另外有裝飾節點 Timeout（用 Snapshot 的時間）、AvoidObstacle（看到橘色 flare 就平移閃過，tasks/avoid.py）。
 
 節點透過 Context 拿資料、下指令；Context 由 node.py 提供（測試時用假的）。
 
@@ -20,6 +21,7 @@ import time
 import py_trees
 from py_trees.common import Status as BtStatus
 
+from ..tasks.avoid import Dodge, in_path
 from ..tasks.base import Status as TaskStatus
 from ..vehicle import Command
 
@@ -482,6 +484,102 @@ class Timeout(py_trees.decorators.Decorator):
             return BtStatus.FAILURE
         self.feedback_message = f'剩 {max(left, 0):.0f} s'
         return self.decorated.status
+
+
+class AvoidObstacle(py_trees.decorators.Decorator):
+    """包住會往前走的動作：前視看到障礙物（橘色 flare）擋在前進線上，就停掉裡面的動作、左右平移閃過、
+    往前走過它、平移回原來的前進線（tasks/avoid.py 的 Dodge），然後從頭重跑裡面的動作。
+
+    只在裡面的動作 RUNNING、而且已經在送 DEPTH_HOLD 時檢查。往哪邊閃：障礙物在前進線右邊就往左、
+    左邊就往右；差不多正前方（橫向 < 0.1 m）照 prefer。往前走的距離 = 開始閃時估的距離 + past。
+    閃了 max_dodges 次還有障礙物擋路，或 Dodge 失敗：這個節點失敗。
+    """
+    PARAMS = {'labels': ['orange_flare'], 'camera': 'front', 'min_score': 0.5, 'max_age': 0.5,
+              'trigger_dist': 4.0, 'half_width': 0.7, 'near_guess': 2.0,
+              'shift': 1.2, 'past': 1.0, 'prefer': 'right', 'surge': 0.2, 'sway': 0.3, 'settle_s': 1.0,
+              'max_dodges': 2}
+
+    def __init__(self, name, child, ctx, **params):
+        super().__init__(name=name, child=child)
+        self.ctx = ctx
+        self.p = {**self.PARAMS, **params}
+        self.handle = None
+        self.count = 0
+
+    def initialise(self):
+        self.handle = None
+        self.count = 0
+
+    def blocking(self):
+        runner = self.ctx.runner
+        if runner.mode.value != 'ACTIVE':
+            return None
+        c, p = runner.loc.cfg, self.p
+        return in_path(self.ctx.snapshot(), p['labels'], p['camera'], p['min_score'], p['max_age'],
+                       p['trigger_dist'], p['half_width'], c.floor, c.cam_offset, c.pole_max, p['near_guess'])
+
+    def start_dodge(self, hit):
+        s, d, lateral = hit
+        p = self.p
+        if abs(lateral) < 0.1:
+            side = 1.0 if p['prefer'] == 'right' else -1.0
+        else:
+            side = -1.0 if lateral > 0 else 1.0
+        self.decorated.stop(BtStatus.INVALID)       # 取消裡面正在跑的執行器
+        task = Dodge(side=side, shift=float(p['shift']), forward=d + float(p['past']), surge=float(p['surge']),
+                     sway=float(p['sway']), settle_s=float(p['settle_s']), labels=list(p['labels']),
+                     camera=p['camera'], min_score=float(p['min_score']), max_age=float(p['max_age']),
+                     half_width=float(p['half_width']))
+        self.handle = self.ctx.runner.start(task, self.ctx.snapshot())
+        self.count += 1
+        self.ctx.log(f'--- {self.name}：前方約 {d:.1f} m 有 {s.label}（方位 {s.bearing:+.1f}°、'
+                     f'橫向 {lateral:+.2f} m），往{"右" if side > 0 else "左"}閃（第 {self.count} 次）')
+
+    def tick(self):
+        if self.status != BtStatus.RUNNING:
+            self.initialise()
+        new = None
+        if self.handle is None and self.decorated.status == BtStatus.RUNNING:
+            hit = self.blocking()
+            if hit is not None:
+                if self.count >= self.p['max_dodges']:
+                    self.decorated.stop(BtStatus.INVALID)
+                    new = self.fail(f'閃了 {self.count} 次，{hit[0].label} 還擋在前面（約 {hit[1]:.1f} m）')
+                else:
+                    self.start_dodge(hit)
+        if new is None and self.handle is None:
+            yield from self.decorated.tick()
+            new = self.decorated.status
+            self.feedback_message = self.decorated.feedback_message
+        elif new is None:
+            new = self.poll()
+        if new != BtStatus.RUNNING:
+            self.stop(new)
+        self.status = new
+        yield self
+
+    def poll(self):
+        status, text = self.ctx.runner.status(self.handle)
+        self.feedback_message = f'閃避：{text}'
+        if status == TaskStatus.RUNNING:
+            return BtStatus.RUNNING
+        self.handle = None
+        if status == TaskStatus.SUCCEEDED:
+            return BtStatus.RUNNING     # 下一次 tick 從頭重跑裡面的動作
+        return self.fail(f'閃避沒成功：{text or status.value}')
+
+    def fail(self, message):
+        self.feedback_message = message
+        self.ctx.log(f'--- {self.name} 失敗：{message}')
+        return BtStatus.FAILURE
+
+    def update(self):
+        return self.status
+
+    def terminate(self, new_status):
+        if new_status == BtStatus.INVALID and self.handle is not None:
+            self.ctx.runner.cancel(self.handle)
+        self.handle = None
 
 
 BEHAVIOURS = {cls.__name__: cls for cls in (WaitReady, Confirm, Zero, Arm, Finish, Seen, DropBall,

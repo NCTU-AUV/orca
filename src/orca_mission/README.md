@@ -111,8 +111,8 @@ ros2 run orca_mission track_log --bag <rosbag 資料夾> [--out 結果.jsonl]   
 | `orca_mission/tracker.py` | 地標追蹤：跨幀記住池底有哪些桿子、門、桶子，各在哪、叫什麼，同時修正船的推算位置（卡爾曼濾波、匈牙利法配對、互相比顏色）。**目前只記錄，任務程式沒有用** |
 | `orca_mission/track_log.py` | 上面那個的記錄節點 `track_log`：只聽、不發控制，也可以拿 rosbag 重算，見[追蹤紀錄](#追蹤紀錄) |
 | `orca_mission/task_runner.py` | `TaskRunner`：`/auv_control` 唯一的主人 |
-| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder）、`CruiseDistance`（走到推算距離就停），`AlignTo`、`CenterGate`、`ApproachGate`（過門），`ApproachTarget`、`SweepMat`（沿綠墊掃 drum）、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`、`GoToPoint`（走到推算位置）（撞柱） |
-| `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall`，撞柱的 `WaitOrder`、`PickFlare`、`MarkHit` |
+| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder）、`CruiseDistance`（走到推算距離就停），`AlignTo`、`CenterGate`、`ApproachGate`（過門），`ApproachTarget`、`SweepMat`（沿綠墊掃 drum）、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`、`GoToPoint`（走到推算位置）（撞柱），`Dodge`（左右平移閃過橘色 flare，`tasks/avoid.py`） |
+| `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall`，撞柱的 `WaitOrder`、`PickFlare`、`MarkHit`；裝飾節點 `Timeout`（用 Snapshot 的時間）、`AvoidObstacle`（看到橘色 flare 擋路就跑 `Dodge`） |
 | `orca_mission/bt/loader.py` | YAML → py_trees，載入時檢查（節點種類、參數名稱、必填、型別，以及執行器自己的規則 `Task.check`） |
 | `orca_mission/bt/render.py` | YAML → Mermaid 流程圖（`render_tree` 指令） |
 | `config/orca.yaml` | 相機（frame_id、camera_info topic、安裝角度、沒校正時的標稱視角）、指令上限、水下通訊的 topic（`comms.flare_order_topic`）、推算位置的速度比例與池深（`odometry`） |
@@ -132,7 +132,7 @@ ros2 run orca_mission track_log --bag <rosbag 資料夾> [--out 結果.jsonl]   
 
 格式說明在 [`orca_mission/bt/loader.py`](orca_mission/bt/loader.py) 開頭，可用的節點和參數看 `tasks/`、`bt/behaviours.py`。重點：
 
-- 組合節點：`Sequence`、`Selector`（`memory` 預設 true）、`Parallel`（`policy: all | one`）。裝飾節點：`Timeout`、`Retry`、`Inverter`、`ForceSuccess`。
+- 組合節點：`Sequence`、`Selector`（`memory` 預設 true）、`Parallel`（`policy: all | one`）。裝飾節點：`Timeout`、`Retry`、`Inverter`、`ForceSuccess`、`AvoidObstacle`（包住會往前走的動作，見[已知限制](#已知限制)的閃橘色 flare）。
 - 任何節點都可以加 `timeout: 秒`、`retry: 次數`（每次重試各自計時）、`name`。
 - `vars` 裡的值用 `$名稱` 引用，指令列可以用 `-p` 覆寫。
 - 參數名字寫錯、缺了必填參數、型別不對（數字、true/false、列表），或 `legs`、`origin`、`bounds` 的格式不對，載入時就會報錯並指出在樹裡的哪個位置。label 的名稱打錯不會被擋下來。
@@ -164,5 +164,6 @@ cd src/orca_mission && python3 -m pytest test        # 要有 py_trees；或在 
 - **內參是空氣中的**：平面視窗在水下會把角度放大約 1.33 倍。閉迴路會收斂，只是等效增益變小。
 - **模擬比實機容易**：畫面乾淨，偵測比實機穩定，只適合驗證流程和正負號。
 - **投球**：`drop_ball` 沒有搜尋，要從前視看得到 drum 的地方出發；`CenterOver` 沒對準就失敗、不放球。電磁鐵和底部相機不在同一點時，用 `aim_x`、`aim_y` 補（裝好後在岸上量）。俯視的 drum：drum 佔畫面太大時偵測不到（70° 鏡頭、投球深度 1.0 m）；底部相機 120°、0.5 m 時分數中位數 0.94（2026-11-26 模擬）。實機的 120° 鏡頭有畸變，要再確認。`CenterOver` 的推力有下限 0.1，小推力會落在 T200 的死區裡推不動。
+- **閃橘色 flare**（`gate_pass` 的 `AvoidObstacle`，`tasks/avoid.py`）：對準、接近門的時候，前視看到橘色 flare（或估出來太高的「黃色」）在 `avoid_dist`（4 m）內、離前進線橫向 `avoid_half_width`（0.7 m）內，就停掉對準、接近門，改跑 `Dodge`：停 1 秒 → 往 flare 的反方向平移 `avoid_shift`（1.2 m）→ 往前走「估的距離 + `avoid_past`（1 m）」→ 平移回原來的前進線 → 從「平移對準門」重來。航向全程鎖住，前視一直朝前；平移時算進停推後的滑行（速度 × `odometry.tau`），不然平面模型裡會多偏約 0.6 m。往前走時還看到它擋路就再平移一次；閃了 2 次還擋路就失敗。位移都是推算的（推力 × 時間），實機要先校正 `odometry`。不看 `arena_bounds`、也不看另一邊有沒有別的東西，往哪邊閃只看 flare 偏哪邊。距離靠框下緣（池底）估：過門深度 0.3 m 時，平面模型（垂直半視角 27.5°）在約 2.9 m 內下緣就出畫面，估不出來時當作 2 m；實機 RealSense 的垂直視角比較小，會在更遠就出畫面，`avoid_dist` 要比那個距離遠。`avoid_half_width` 要照實際船寬（一半）加餘裕訂。只在平面模型測過（`test/test_avoid_flow.py`），還沒在 Gazebo 和實機跑過。
 - **撞柱**：flare 的偵測距離短（模擬、水下效果開：紅約 4 m、黃藍約 6 m），從 drum 原地掃常常看不到，所以 `Search` 照固定的 `legs`（航向、秒數）走一段再掃。從沒看過的 flare 只能靠 `legs` 盲找，在 `legs` 先走的反方向又在偵測距離外時，常常找到 `search_timeout` 就跳過。橘色 flare 常被認成 `yellow_flare`，用框上下緣的仰角估實際高度（立在 2 m 池底：橘 1.5 m、紅黃藍 0.8 m）排除；池深要跟現場一致，只在 `config/orca.yaml` 的 `odometry.floor` 改一個地方，執行器和 flare 地圖都用它，樹的 `depth` 要跟著池深改。深度全程固定在 `depth`（1.0）：深度是飛控讀數，從船浮在水面時歸零，船中心的實際深度要再加約 0.2 m（模擬 0.21 m），所以船身實際在 1.06～1.34 m，撞球和桿子最上面。2026-12-03 模擬用 1.3 撞在離桿底 0.42 m 處，flare 被推走、球沒掉。因為船身跟 flare 一樣高，`Search` 走的時候前面近處（約 1.5 m、±20°）有別的 flare 或橘色 flare 就停下來掃，不撞它。看過的 flare 記在地圖上（推算位置），之後要找它就先往那裡走；走的範圍限制在 `arena_bounds`（泳池座標，避開池壁、不回到門的另一邊），`arena_origin` 是出發時船在泳池的位置（模擬 `--start drop` 自動帶）。沒有範圍限制時，`legs` 沿 flare 帶往 +x 走撞了 x = 50 的池壁兩次（−5 分，5 次 abort），現在走到 `arena_bounds` 邊上就停。撞完不驗證球有沒有掉。
 - **底部相機**：模擬有；實機在 Jetson 上由 `bottom_camera` 服務（`usb_cam`）發 `/bottom_camera/image_raw`、`camera_info`（frame_id `bottom_camera_optical_frame`），RPi 轉接沒有這一路。還沒校正，`camera_info` 的內參是 0，所以用 `config/orca.yaml` 的標稱視角（120°、640×480）換算，收到有校正的內參就改用那份。前視相機沒有標稱值，沒校正就不會開始。

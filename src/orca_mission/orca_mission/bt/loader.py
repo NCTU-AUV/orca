@@ -13,7 +13,8 @@
 
 每個節點是一個 mapping，type 必填：
 - 組合：Sequence、Selector（memory 預設 true）、Parallel（policy: all | one）→ children
-- 裝飾：Timeout（seconds）、Retry（times）、Inverter、ForceSuccess → child
+- 裝飾：Timeout（seconds）、Retry（times）、Inverter、ForceSuccess、AvoidObstacle（參數都可以不給，
+  見 bt/behaviours.py）→ child
 - 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall、WaitOrder、PickFlare、MarkHit（bt/behaviours.py）
 - 執行器：Hold、Dive、TurnTo、Cruise、CruiseDistance、AlignTo、CenterGate、ApproachGate、ApproachTarget、SweepMat、
   CenterOver、ScanFor、Search、ApproachFlare、GoToPoint（tasks/）
@@ -34,10 +35,11 @@ import yaml
 
 from ..tasks import TASKS, params_of
 from ..tasks.base import is_number
-from .behaviours import BEHAVIOURS, TaskAction, Timeout
+from .behaviours import BEHAVIOURS, AvoidObstacle, TaskAction, Timeout
 
 COMPOSITES = ('Sequence', 'Selector', 'Parallel')
-DECORATORS = {'Timeout': ('seconds',), 'Retry': ('times',), 'Inverter': (), 'ForceSuccess': ()}
+DECORATORS = {'Timeout': ('seconds',), 'Retry': ('times',), 'Inverter': (), 'ForceSuccess': (), 'AvoidObstacle': ()}
+OPTIONAL = {'AvoidObstacle': AvoidObstacle.PARAMS}     # 裝飾節點可以不給的參數 → 預設值
 COMMON = ('type', 'name', 'timeout', 'retry')
 LABEL_PARAMS = ('labels', 'mat_labels', 'track_skip', 'avoid', 'ignore')    # 可以只寫一個 label（字串），不用列表
 
@@ -129,10 +131,25 @@ def _check(node, path):
             raise TreeError(f'{where}：policy 只能是 all 或 one')
         node['children'] = [_check(c, f'{path}.children[{i}]') for i, c in enumerate(children)]
     elif kind in DECORATORS:
-        _no_unknown(extra, {'child', *DECORATORS[kind]}, where)
+        optional = OPTIONAL.get(kind, {})
+        _no_unknown(extra, {'child', *DECORATORS[kind], *optional}, where)
         for k in DECORATORS[kind]:
             if not isinstance(extra.get(k), (int, float)) or extra[k] <= 0:
                 raise TreeError(f'{where}：{k} 要是正數')
+        for k, default in optional.items():
+            if k not in extra:
+                continue
+            v = extra[k]
+            if isinstance(default, (int, float)) and not isinstance(default, bool):
+                if not is_number(v) or v < 0:
+                    raise TreeError(f'{where}：{k} 要是不小於 0 的數字，拿到 {v!r}')
+            elif isinstance(default, list):
+                if not (isinstance(v, list) or isinstance(v, str) and k in LABEL_PARAMS):
+                    raise TreeError(f'{where}：{k} 要是列表，拿到 {v!r}')
+            elif not isinstance(v, str):
+                raise TreeError(f'{where}：{k} 要是字串，拿到 {v!r}')
+        if kind == 'AvoidObstacle' and extra.get('prefer', 'right') not in ('left', 'right'):
+            raise TreeError(f'{where}：prefer 只能是 left 或 right')
         if 'child' not in extra:
             raise TreeError(f'{where}：要有 child')
         node['child'] = _check(extra['child'], f'{path}.child')
@@ -198,6 +215,8 @@ def _build(node, ctx):
         b = Timeout(name, _build(node['child'], ctx), float(node['seconds']), ctx)
     elif kind == 'Retry':
         b = py_trees.decorators.Retry(name, _build(node['child'], ctx), num_failures=int(node['times']))
+    elif kind == 'AvoidObstacle':
+        b = AvoidObstacle(name, _build(node['child'], ctx), ctx, **params)
     elif kind == 'Inverter':
         b = py_trees.decorators.Inverter(name, _build(node['child'], ctx))
     elif kind == 'ForceSuccess':

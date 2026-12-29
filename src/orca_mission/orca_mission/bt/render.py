@@ -34,6 +34,11 @@ def _fmt(v):
     return str(v)
 
 
+def _labels_of(node):
+    v = node.get('labels', ['orange_flare'])
+    return [v] if isinstance(v, str) else list(v)
+
+
 def _esc(text):
     return text.replace('"', '#quot;')
 
@@ -90,7 +95,8 @@ def mermaid(spec):
         elif kind in DECORATORS:
             args = ' '.join(f'{_fmt(node[k])}' for k in DECORATORS[kind])
             text = {'Timeout': f'⏱ {args} s', 'Retry': f'↻ 最多失敗 {args} 次',
-                    'Inverter': '¬ 反轉', 'ForceSuccess': '✓ 失敗也算成功'}[kind]
+                    'Inverter': '¬ 反轉', 'ForceSuccess': '✓ 失敗也算成功',
+                    'AvoidObstacle': f'⇆ 看到 {"/".join(_labels_of(node))} 就平移閃過'}[kind]
             nid = emit(f'{{{{"{_esc(text)}"}}}}', 'dec')
             add(node['child'], nid)
         elif all_kinds[kind] == 'task':

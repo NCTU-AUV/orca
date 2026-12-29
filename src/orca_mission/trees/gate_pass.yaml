@@ -8,7 +8,7 @@
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: gate_pass
 description: >
-  歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 → 原地用 sway 平移，
+  歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 →（橘色 flare 擋路就平移閃過）→ 原地用 sway 平移，
   讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 →
   門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 →
   原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
@@ -22,6 +22,10 @@ vars:
   min_score: 0.5
   center_tol: 0.1       # 平移對準的門檻：船偏離門中線 ≤ 門寬 × center_tol（1.5 m 門 → ±15 cm）
   ready_timeout: 60     # 等飛控、adapter、相機、偵測就緒最多幾秒（模型第一次載入比較久）
+  avoid_shift: 1.2      # 看到橘色 flare 擋路：左右平移多遠 [m]
+  avoid_past: 1.0       # 平移之後往前走到 flare 後面再多走多遠 [m]（往前 = 估的距離 + 這個）
+  avoid_dist: 4.0       # 橘色 flare 估在這個距離內才閃 [m]
+  avoid_half_width: 0.7 # 橘色 flare 離前進線（橫向）在這以內才算擋路 [m]：船寬一半 + 餘裕
 
 root:
   type: Sequence
@@ -56,17 +60,29 @@ root:
           stable_s: 2.0
           timeout: 40
 
-        - type: CenterGate
-          name: 平移對準門
-          labels: $labels
-          min_score: $min_score
-          tol: $center_tol
+        # 起點到門之間有橘色 flare（碰到就 abort）：擋在前進線上就左右平移 avoid_shift 公尺閃過、
+        # 往前走過它、平移回來，再從「平移對準門」重來（tasks/avoid.py）
+        - type: AvoidObstacle
+          name: 閃橘色 flare
+          shift: $avoid_shift
+          past: $avoid_past
+          trigger_dist: $avoid_dist
+          half_width: $avoid_half_width
+          child:
+            type: Sequence
+            name: 對準、接近門
+            children:
+              - type: CenterGate
+                name: 平移對準門
+                labels: $labels
+                min_score: $min_score
+                tol: $center_tol
 
-        - type: ApproachGate
-          name: 接近門
-          labels: $labels
-          min_score: $min_score
-          surge: $surge
+              - type: ApproachGate
+                name: 接近門
+                labels: $labels
+                min_score: $min_score
+                surge: $surge
 
         - type: Cruise
           name: 盲走過門
