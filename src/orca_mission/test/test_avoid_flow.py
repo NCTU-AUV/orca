@@ -180,12 +180,12 @@ def test_layouts_from_sweep(gate_xy, orange_xy, min_clear):
 
 
 @pytest.mark.parametrize('gate_xy, orange_xy', [
-    ((8.0, 0.0), (5.5, 0.0)),           # flare 在門中線上、離門 2.5 m
-    ((12.0, -5.0), (9.5, -5.0)),        # 門在左前方 5 m（視野外）、flare 在門前 2.5 m
-    ((10.0, 1.5), (7.5, 1.1)),          # flare 離門 2.5 m、偏門中線 0.4 m
+    ((8.0, 0.0), (6.0, 0.0)),           # flare 在門中線上、離門 2 m
+    ((12.0, -5.0), (10.0, -5.0)),       # 門在左前方 5 m（視野外）、flare 在門前 2 m
+    ((10.0, 1.5), (8.0, 1.1)),          # flare 離門 2 m、偏門中線 0.4 m
 ], ids=['on-centerline', 'gate-out-of-view', 'off-centerline'])
 def test_flare_too_close_to_gate_fails_safely(gate_xy, orange_xy):
-    """flare 離門太近（2.5 m）：繞完已經近到看不到門。CenterGate 不後退（船後面沒有相機，
+    """flare 離門太近（2 m）：繞完已經近到看不到門。CenterGate 不後退（船後面沒有相機，
     Gazebo 裡斜著退回去擦到剛繞過的 flare），往門那邊平移找不到就失敗：不撞、不盲衝。"""
     h, w = run(orange_xy, gate_xy=gate_xy)
     assert h.status == Status.FAILURE, h.logs

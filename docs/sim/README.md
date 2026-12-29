@@ -90,7 +90,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 deploy/mission.sh sim                                        # 過門（gate_pass），資格賽場地
 deploy/mission.sh sim gate_pass -p depth=0.5 -p pass_s=6     # -p 覆寫樹的參數
 deploy/mission.sh sim smoke_test --world pool                # 動作測試，空池，不需要相機
-deploy/mission.sh sim gate_pass_yaw --seed 7 -p depth=1.0    # 決賽主場地的隨機佈局
+deploy/mission.sh sim gate_pass_yaw --seed 7                 # 決賽主場地的隨機佈局
 deploy/mission.sh sim drop_ball --start drum                 # 投球：從藍 drum 前方 4 m 出發
 deploy/mission.sh sim flare_hit --start drop                 # 撞柱：從投完球的位置出發（可以加 --seed）
 ```
@@ -104,7 +104,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | 樹 | 內容 | 在模擬裡怎麼跑 |
 |---|---|---|
 | `gate_pass`（預設） | 過門：航向從解鎖起就鎖住（歸零時的船頭方向），對準只用 sway 平移 | 資格賽（預設）。決賽的導航門要 `-p depth=1.0`（預設 0.3 會從橫桿上方過去，見 [world-2027.md](world-2027.md#驗收紀錄)） |
-| `gate_pass_yaw` | 過門：下潛後原地轉 yaw 找門，找到後轉回歸零時的航向鎖住，往門那邊 sway 平移到門正前方、接近、盲走過門就上浮（沒有 U-turn）；找不到門就往前走一段再找；看到橘色 flare 擋路就繞過 | 同上 |
+| `gate_pass_yaw` | 過門：下潛後原地轉 yaw 找門，找到後轉回歸零時的航向鎖住，往門那邊 sway 平移到門正前方、接近、盲走過門就上浮（沒有 U-turn）；找不到門就往前走一段再找；看到橘色 flare 擋路就繞過 | 決賽（預設深度 1.0 m，照池深 2 m 訂的）。資格賽門要 `-p depth=0.3`，較淺的池子約設「池深 − 1.0」 |
 | `smoke_test` | 動作測試：下潛 → 右轉 90° → 往前 → 轉回 0° → 浮上 → 上鎖 | `--world pool`，不需要相機 |
 | `qual_video` | 資格影片：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等 kill switch。距離用推算位置 | 資格賽（預設），不需要相機 |
 | `drop_ball` | 投球：前視對準藍 drum → 接近到底部相機看到 → 停在正上方 → 放球 | `--start drum` |

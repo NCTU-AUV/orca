@@ -43,7 +43,7 @@ deploy/setup.sh
 deploy/up.sh sim                                               # 只開模擬
 deploy/teleop.sh sim                                           # 鍵盤操控
 deploy/mission.sh sim smoke_test --world pool                  # 動作測試，約 1 分鐘
-deploy/mission.sh sim gate_pass_yaw --seed 7 -p depth=1.0      # 決賽場地過門
+deploy/mission.sh sim gate_pass_yaw --seed 7                   # 決賽場地過門
 deploy/mission.sh sim drop_ball --start drum                   # 投球
 deploy/down.sh sim                                             # 全部關掉（含 macOS 上的 Gazebo、推論服務）
 SEED=7 sim/tests/referee_check.sh sauvc_final.sdf              # 裁判驗收

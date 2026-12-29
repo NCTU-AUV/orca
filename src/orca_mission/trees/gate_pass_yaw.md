@@ -6,7 +6,7 @@
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
-| `depth` | `0.3` |
+| `depth` | `1` |
 | `surge` | `0.2` |
 | `pass_s` | `7` |
 | `labels` | `gate/qualification_gate` |
@@ -33,7 +33,7 @@ flowchart TD
   n0 -->|2| n3
   n4["<b>歸零（Zero）</b>"]:::mission
   n0 -->|3| n4
-  n5["<b>解鎖（Arm）</b><br/>depth = 0.3"]:::mission
+  n5["<b>解鎖（Arm）</b><br/>depth = 1"]:::mission
   n0 -->|4| n5
   n6{{"⏱ 300 s"}}:::dec
   n0 -->|5| n6
@@ -41,7 +41,7 @@ flowchart TD
   n6 --> n7
   n8{{"⏱ 40 s"}}:::dec
   n7 -->|1| n8
-  n9(["<b>下潛（Dive）</b><br/>depth = 0.3"]):::task
+  n9(["<b>下潛（Dive）</b><br/>depth = 1"]):::task
   n8 --> n9
   n10{{"↻ 最多失敗 3 次"}}:::dec
   n7 -->|2| n10

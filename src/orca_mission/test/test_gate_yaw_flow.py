@@ -81,7 +81,7 @@ def assert_passed(h, order=ORDER):
     assert max(abs(wrap(y - h.yaw0)) for y in after) < 1.0
     assert all(c.surge == 0 for c in h.cmds('CenterGate'))      # 對準完才往前
     assert all(c.sway == 0 for c in h.cmds('Cruise'))
-    assert all(abs(c.target_depth - 0.30) < 1e-9 for _, cmds in segs for _, c in cmds)
+    assert all(abs(c.target_depth - 1.0) < 1e-9 for _, cmds in segs for _, c in cmds)
     assert w.cross_back_y is None                               # 沒有往回穿門
     assert h.runner.mode == Mode.FINISH and not h.armed
 
