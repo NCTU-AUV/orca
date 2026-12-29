@@ -193,7 +193,8 @@ class CenterGate(Task):
     以 sway_max 平移找門（門在船頭轉回來之後的視野外）；看到過門之後，看不到時往最後看到的那邊平移。
     hint 不給（NaN）時看不到門就停住。
     還沒對準時 sway 至少 sway_min：偏離只比門檻大一點時，sway_gain × offset_x 太小（例如 0.03），
-    推進器推不動船，會一直卡到 give_up_s（模擬實測：偏離 +0.13 門寬、sway 0.03，卡滿 40 秒）。
+    推進器推不動船，會一直卡到 give_up_s（模擬實測：偏離 +0.13 門寬、sway 0.03，卡滿 40 秒）；
+    0.08 也低於死區，最後半個門寬只剩約 4 cm/s，要蹭 7～17 秒（2026-12-29 Gazebo）。
     find_timeout 秒都沒看到：失敗。
     give_up_s 秒還沒對準：看得到就照樣算成功（往前時 ApproachGate 會繼續用 sway 修），看不到就失敗。
     """
@@ -206,7 +207,7 @@ class CenterGate(Task):
         max_age: float = 0.5
         sway_gain: float = 0.8          # sway = sway_gain × offset_x（跟 ApproachGate 相同）
         sway_max: float = 0.3
-        sway_min: float = 0.08          # 還沒對準時 sway 至少這麼大（推得動船的最小推力）
+        sway_min: float = 0.12          # 還沒對準時 sway 至少這麼大：要比推進器死區（約 0.09）大，再大會衝過頭
         tol: float = 0.1                # 對準門檻：|偏離| ≤ 門寬 × tol
         stable_s: float = 1.5
         find_timeout: float = 20.0
