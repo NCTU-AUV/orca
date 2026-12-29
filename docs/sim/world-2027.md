@@ -63,8 +63,8 @@
 規則上門、橘色 flare、drum 的顏色與 pinger、flare 的順序在每次 attempt 之間都可能不同。模擬每跑一次 `deploy/mission.sh sim` 就重開一次 Gazebo（等於一次 attempt），所以加 `--seed` 就在開模擬時照規則抽一個佈局：
 
 ```bash
-deploy/mission.sh sim gate_pass_yaw --seed 7 -p depth=1.0        # 固定用 seed 7 的佈局（同一個 seed 每次都一樣）
-deploy/mission.sh sim gate_pass_yaw --seed random -p depth=1.0   # 隨機挑一個 seed（會印出來，之後用它重現）
+deploy/mission.sh sim gate_pass_yaw --seed 7                     # 固定用 seed 7 的佈局（同一個 seed 每次都一樣）
+deploy/mission.sh sim gate_pass_yaw --seed random                # 隨機挑一個 seed（會印出來，之後用它重現）
 deploy/up.sh sim --seed 7                            # 只起模擬看看這個佈局
 SEED=7 sim/tests/referee_check.sh sauvc_final.sdf    # 在這個佈局上跑事件的驗收
 SEED=7 tools/sim_detect/detect_sweep.sh              # 在這個佈局上做偵測驗證

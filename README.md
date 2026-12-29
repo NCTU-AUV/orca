@@ -68,7 +68,7 @@ deploy/teleop.sh --gain 0.4              # 一開始的力道（預設 0.3）
 
 ```bash
 deploy/mission.sh gate_pass              # 過門：列檢查清單、按 Enter，倒數 60 秒後開始；倒數時拔線、放船下水
-deploy/mission.sh gate_pass_yaw --delay 90   # 過門，下潛後先轉向對準門；倒數 90 秒
+deploy/mission.sh gate_pass_yaw --delay 90   # 過門，下潛後先轉頭找門、平移到門前面；倒數 90 秒
 deploy/mission.sh gate_pass -p depth=0.5     # -p 覆寫任務的參數，可以寫很多次
 deploy/mission.sh qual_video             # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
 deploy/mission.sh drop_ball              # 投球：從看得到藍 drum 的地方出發（4～5 m 內），對準後放球

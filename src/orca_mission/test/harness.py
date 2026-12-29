@@ -217,7 +217,7 @@ class Harness:
         self.frames = []                # 還在路上的偵測：(送達時間, 拍攝時間, frame_id, 偵測)
         self.trace = []                 # (t, 正在跑的執行器名稱, 送出的 Command)
         self.snap = self.snapshot()
-        ctx = Context(runner=self.runner, snapshot=lambda: self.snap,
+        ctx = self.ctx = Context(runner=self.runner, snapshot=lambda: self.snap,
                       zero=lambda: Done((True, '歸零')), zero_here=self.vehicle.zero_here,
                       dropper=self.set_hold, dropper_cmd=self.dropper_cmds.append,
                       interactive=False, log=self.logs.append)
