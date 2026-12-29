@@ -8,10 +8,13 @@
 座標：航向鎖住（ψ = 開始時的目標航向），用「前進 a、右舷 b」兩個軸（a = p·(cos ψ, sin ψ)、
 b = p·(−sin ψ, cos ψ)，p 是 zero 框的推算位置）。障礙物在 (fa, fb)，門中線是 b = gb。
 
-路徑（Dodge，三個點，航向全程不動，surge、sway 一起出，斜著走）：
+路徑（Dodge，兩個點，航向全程不動，surge、sway 一起出，斜著走）：
   W1 = (fa − pass_len, fb + s·clearance)   在障礙物前 pass_len 公尺就要偏到旁邊
   W2 = (fa + pass_len, fb + s·clearance)   保持這個橫向，直到過了障礙物 pass_len 公尺
-  G  = (fa + pass_len + merge, gb)         斜著回到門中線（看不到門：回到開始閃時的橫向）
+過了 W2 就結束。回到門中線交給視覺（AvoidObstacle 從頭重跑 CenterGate、ApproachGate）：
+推算的門中線、障礙物距離在 Gazebo 裡會差 1 m，用它斜著衝回去會在離門很近、還沒對準的地方停下來。
+outputs['gate_bearing']：從繞完的位置看門中線在哪邊（CenterGate 看不到門時往那邊找）。
+選邊時多算一段 G = (fa + pass_len + merge, gb)（回到門中線的代價），不實際走。
 s（往右 +1、往左 −1）挑時間比較短的那邊：每一段的時間 = max(|Δa| / 前進速度, |Δb| / 橫移速度)；
 時間一樣（常見：都是前進決定的）就挑橫移總距離比較短的那邊。
 障礙物在畫面左邊、右邊、中間都一樣算：看的是它跟門中線的相對位置，不是等它到畫面正中間。
@@ -173,11 +176,6 @@ class Dodge(Task):
                                         # 實際（Gazebo）會推著船慢慢漂（2026-12-29：sway 0.092 五秒漂了 1.1 m）
         lost_s: float = 0.5             # 障礙物這麼久沒看到算看不到
         blind_extra: float = 1.0        # 看不到障礙物時，旁邊那段再多走這麼長才斜回去 [m]
-        near_width: float = 0.6         # 繞完時看不到門、最後看到的門框寬 ≥ 這個（畫面寬的比例）：門已經很近、
-                                        # 出了畫面，outputs 的 gate_close 為 True（AvoidObstacle 接著盲衝過門）。
-                                        # 還看得到門就不算，照樣重跑對準、接近門
-        lost_gate_s: float = 0.3        # 繞完時門這麼久沒看到算看不到（繞完常常離門很近，剛出畫面也要算看不到，
-                                        # 不然重跑 CenterGate 會看不到門、一直平移找）
         vel_a: float = 0.0              # 開始時的速度（推算，前進、右舷）[m/s]：前一個動作可能還在橫移
         vel_b: float = 0.0
         timeout: float = 60.0
@@ -220,10 +218,6 @@ class Dodge(Task):
         self.prev = (snap.now, here)
         self.vel = (p.vel_a, p.vel_b)  # 接手時船可能還在動（例如 CenterGate 正在橫移），慣性要算進去
         self.seen_t = snap.now
-        self.gate_w = 0.0               # 最後看到的門框寬
-        self.gate_t = -math.inf
-        self.gb_known = math.isfinite(p.gate_b)     # 門中線是看門估的（不是開始時的橫向）
-        self.final = False              # 繞完、看不到門：用推算位置把橫向修回門中線，再盲衝
         self.closest = math.inf
         self.where = '右' if self.side > 0 else '左'
 
@@ -240,13 +234,9 @@ class Dodge(Task):
             self.seen_t = snap.now
             self.obs = (self.obs[0] + (ab[0] - self.obs[0]) * k, self.obs[1] + (ab[1] - self.obs[1]) * k)
             break
-        s = snap.best(_labels(p.gate_labels), p.camera, p.max_age, p.min_score)
-        if s is not None:
-            self.gate_w, self.gate_t = s.width, snap.now
         g = gate_lateral(snap, self.yaw, p.gate_labels, p.camera, p.min_score, p.max_age, p.gate_width)
         if g is not None:
             self.gb += (g - self.gb) * 0.2
-            self.gb_known = True
 
     def step(self, snap):
         p = self.p
@@ -264,10 +254,9 @@ class Dodge(Task):
         self.observe(snap)
         self.closest = min(self.closest, math.hypot(here[0] - self.obs[0], here[1] - self.obs[1]))
         blind = snap.now - self.seen_t > p.lost_s
-        points = plan(here, self.obs, self.gb, self.side, p.clearance, p.pass_len, p.merge)
-        if blind:                       # 看不到障礙物：旁邊那段多走 blind_extra 才斜回去
-            extra = p.blind_extra
-            points = [points[0], (points[1][0] + extra, points[1][1]), (points[2][0] + extra, points[2][1])]
+        points = plan(here, self.obs, self.gb, self.side, p.clearance, p.pass_len, p.merge)[:2]
+        if blind:                       # 看不到障礙物：旁邊那段多走 blind_extra 才算過了它
+            points[1] = (points[1][0] + p.blind_extra, points[1][1])
         while self.i < len(points):
             wa, wb = points[self.i]
             if ahead[0] >= wa - p.tol and abs(ahead[1] - wb) <= p.lat_tol:
@@ -276,10 +265,13 @@ class Dodge(Task):
                 self.i += 1             # 已經在旁邊、往前超過了（例如重新估的位置往後移）
             else:
                 break
-        if self.i >= len(points) or self.final:
-            return self.finish(snap, here, stop)
+        if self.i >= len(points):
+            diff = self.gb - here[1]
+            self.outputs = {'gate_bearing': self.yaw + (0.0 if abs(diff) <= p.lat_tol else math.copysign(45.0, diff))}
+            return self.succeed(f'閃過了：往{self.where}繞，離障礙物最近 {self.closest:.1f} m（推算），'
+                                f'門中線約在{"右" if diff > 0 else "左"}邊 {abs(diff):.1f} m', stop)
         if self.elapsed(snap) > p.timeout:
-            return self.fail(f'{p.timeout:g} 秒還沒繞過（第 {self.i + 1}/3 點）', stop)
+            return self.fail(f'{p.timeout:g} 秒還沒繞過（第 {self.i + 1}/2 點）', stop)
         wa, wb = points[self.i]
         da, db = wa - ahead[0], wb - ahead[1]
         da = max(da, 0.0)               # 前進已經超過這個點、橫向還沒到：只橫移，不倒退
@@ -297,36 +289,7 @@ class Dodge(Task):
         if blind and self.i < 2 and sway * self.side < 0 and inside:
             sway = 0.0                  # 看不到障礙物、還沒過它、已經在它旁邊：不往它那邊靠
                                         # （還在 clearance 外面就可以靠過去：到旁邊那條線就停，不會更近）
-        names = ('偏到旁邊', '從旁邊經過', '回到門中線')
+        names = ('偏到旁邊', '從旁邊經過')
         self.feedback = (f'往{self.where}繞，{names[self.i]}{"（看不到）" if blind else ""}：還差前進 {da:+.2f}、橫移 {db:+.2f} m'
                          f'（障礙物 a {self.obs[0]:.1f} b {self.obs[1]:+.2f}，門中線 b {self.gb:+.2f}）')
         return Command(max(-p.surge, min(p.surge, surge)), max(-p.sway, min(p.sway, sway)), depth, self.yaw)
-
-    def finish(self, snap, here, stop):
-        """繞完：
-        - 還看得到門：gate_close 為 False，AvoidObstacle 從頭重跑對準、接近門（對齊完才盲衝）。
-        - 看不到門，但門中線是看門估的（或最後看到的門框寬 ≥ near_width）：門已經很近、出了畫面
-          （CenterGate 看不到門，只會一直平移找）。先用推算位置把橫向修回門中線（差 ≤ lat_tol），
-          gate_close 為 True，AvoidObstacle 接著盲衝過門。
-        - 看不到門、也沒估過門中線：gate_close 為 False，重跑對準、接近門。
-          看門估過門中線的話，outputs['gate_bearing'] 改成「從這裡看門中線在哪邊」，CenterGate 看不到門時
-          往那邊找（不是起點看到門的那邊：繞完的位置已經不是起點）。"""
-        p = self.p
-        visible = snap.now - self.gate_t < p.lost_gate_s
-        done = f'閃過了：往{self.where}繞，離障礙物最近 {self.closest:.1f} m（推算）'
-        if not visible and (self.gb_known or self.gate_w >= p.near_width):
-            self.final = True
-            db = self.gb - here[1]
-            if abs(db) > p.lat_tol and self.elapsed(snap) <= p.timeout:
-                self.feedback = f'繞完、看不到門：平移回門中線，還差 {db:+.2f} m'
-                return Command(0.0, math.copysign(max(p.sway_min, min(p.sway, abs(db))), db),
-                               self.hold.target_depth, self.yaw)
-            self.outputs = {'gate_close': True}
-            return self.succeed(f'{done}，門很近、出了畫面（最後框寬 {self.gate_w:.2f}，離門中線 {db:+.2f} m），'
-                                '接著盲衝', stop)
-        self.outputs = {'gate_close': False}
-        if self.gb_known:
-            diff = self.gb - here[1]
-            self.outputs['gate_bearing'] = self.yaw + (0.0 if abs(diff) <= p.lat_tol else math.copysign(45.0, diff))
-        return self.succeed(f'{done}，回到門中線（b {self.gb:+.2f}，這裡 {here[1]:+.2f}）'
-                            + ('' if visible else '，現在看不到門'), stop)

@@ -1,7 +1,7 @@
 """過門時閃橘色 flare（trees/gate_pass_yaw.yaml 的 AvoidObstacle、tasks/avoid.py 的 Dodge）在平面模型裡跑。
 
 下潛 → 轉頭找門（FindGate）→ 轉回歸零航向 → 平移對準、接近門的時候，起點和門之間立著橘色 flare：一看到它（不管在畫面哪裡），直直往門中線走會離它太近，就規劃路徑繞過去
-（航向不動、surge 和 sway 一起出）、回到門中線 → 從「平移對準門」重來 → 過門。不擋路的不繞。
+（航向不動、surge 和 sway 一起出），過了它就從「平移對準門」重來（回到門中線靠視覺）→ 過門。不擋路的不繞。
 
     cd src/orca_mission && python3 -m pytest test/test_avoid_flow.py
 """
@@ -54,10 +54,12 @@ def assert_dodged(h, w, side):
     assert not w.orange_hit, h.logs
     assert w.closest > 1.0, f'離橘色 flare 最近 {w.closest:.2f} m'
     assert any('往' + ('左' if side < 0 else '右') + '繞' in line for line in h.logs), h.logs
-    # 航向鎖在歸零時的航向，繞的時候不轉；斜著走（surge、sway 同時出）
+    # 航向鎖在歸零時的航向，繞的時候不轉；有往前走過它（回到門中線交給 CenterGate）
     cmds = h.cmds('Dodge')
     assert cmds and {round(c.target_yaw, 6) for c in cmds} == {0.0}
-    assert any(c.surge > 0 and c.sway != 0 for c in cmds)
+    assert any(c.surge > 0 for c in cmds)
+    i = h.task_order().index('Dodge')
+    assert h.task_order()[i + 1] == 'CenterGate'
     assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y   # 相對門中心
 
 
@@ -150,26 +152,23 @@ def test_gazebo_like_layout_with_odometry_mismatch():
     assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
 
 
-def test_flare_close_to_gate_recenters_if_gate_visible():
-    """flare 離門 3.5 m：繞完時門已經很近（框寬 ≥ 0.6），但還看得到門：照樣重跑平移對準、接近門再盲衝
-    （2026-12-29 Gazebo，flare 在門中線右邊 0.8 m：以前會直接接近、盲走，沒對準）。"""
+def test_flare_close_to_gate_recenters():
+    """flare 離門 3.5 m：繞完時門已經很近，照樣重跑平移對準、接近門，對齊完才盲衝
+    （以前門很近時會直接接近、盲走，沒對準）。"""
     h, w = run((6.5, 0.2), gate_xy=(10.0, 0.0))
     assert h.status == Status.SUCCESS, h.logs
     order = h.task_order()
     assert order[:7] == ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'Dodge', 'CenterGate', 'ApproachGate'], order
-    assert not any('接著盲衝過門' in line for line in h.logs)
     assert not w.orange_hit and w.closest > 1.0
     assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
 
 
 @pytest.mark.parametrize('gate_xy, orange_xy, min_clear', [
-    ((8.0, 0.0), (5.5, 0.0), 0.9),      # flare 離門 2.5 m：繞完離門很近、看不到門 → 修回門中線、盲衝
-    ((8.0, 3.0), (5.5, 3.9), 0.9),      # 門偏右、flare 離門 2.5 m：繞完剛好還看得到一幀門，下一刻就太近
+    ((8.0, 3.0), (5.5, 3.9), 0.9),      # 門偏右、flare 離門 2.5 m：繞完剛好還看得到門，下一刻就太近
     ((10.0, 3.0), (4.5, 3.0), 0.9),     # 船在 flare 左邊很遠：看不到 flare 時也要能往繞行的那條線靠
     ((8.0, 3.0), (2.5, 2.1), 0.4),      # 平移到門中線時 flare 才從畫面邊緣進來、已經在前面 2.5 m（估不出距離）
-    ((12.0, -5.0), (9.5, -5.0), 0.9),   # 門在左前方 5 m（視野外）、flare 在門前 2.5 m
-    ((10.0, 1.5), (7.5, 1.1), 0.9),
-], ids=['near-gate', 'near-gate-right', 'far-left-of-flare', 'appears-late', 'gate-out-of-view', 'right'])
+    ((10.0, 1.5), (7.0, 1.1), 0.9),
+], ids=['near-gate-right', 'far-left-of-flare', 'appears-late', 'right'])
 def test_layouts_from_sweep(gate_xy, orange_xy, min_clear):
     """2026-12-29 平面模型掃 315 組（門 3 種距離 × 7 種橫向、flare 在門前 2.5／4／5.5 m、離門中線 5 種橫向）
     之後留下的代表：每組都要過門、不撞，繞完看不到門時不能平移找門找到超時。"""
@@ -178,3 +177,17 @@ def test_layouts_from_sweep(gate_xy, orange_xy, min_clear):
     assert not w.orange_hit and w.closest > min_clear, (w.closest, h.logs)
     assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
     assert not any('CenterGate FAILED' in line for line in h.logs), h.logs
+
+
+@pytest.mark.parametrize('gate_xy, orange_xy', [
+    ((8.0, 0.0), (5.5, 0.0)),           # flare 在門中線上、離門 2.5 m
+    ((12.0, -5.0), (9.5, -5.0)),        # 門在左前方 5 m（視野外）、flare 在門前 2.5 m
+    ((10.0, 1.5), (7.5, 1.1)),          # flare 離門 2.5 m、偏門中線 0.4 m
+], ids=['on-centerline', 'gate-out-of-view', 'off-centerline'])
+def test_flare_too_close_to_gate_fails_safely(gate_xy, orange_xy):
+    """flare 離門太近（2.5 m）：繞完已經近到看不到門。CenterGate 不後退（船後面沒有相機，
+    Gazebo 裡斜著退回去擦到剛繞過的 flare），往門那邊平移找不到就失敗：不撞、不盲衝。"""
+    h, w = run(orange_xy, gate_xy=gate_xy)
+    assert h.status == Status.FAILURE, h.logs
+    assert not w.orange_hit and w.closest > 0.9, (w.closest, h.logs)
+    assert any('CenterGate FAILED' in line for line in h.logs), h.logs
