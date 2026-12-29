@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 gate_pass.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 →（看到橘色 flare 擋路就規劃路徑繞過）→ 原地用 sway 平移， 讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
+歸零（浮在水面）→ 解鎖（航向鎖在歸零時的船頭方向）→ 下潛 → 原地用 sway 平移， 讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -14,10 +14,6 @@
 | `min_score` | `0.5` |
 | `center_tol` | `0.1` |
 | `ready_timeout` | `60` |
-| `avoid_see_dist` | `8` |
-| `avoid_clearance` | `1.2` |
-| `avoid_pass_len` | `0.8` |
-| `avoid_merge` | `1` |
 
 ```mermaid
 flowchart TD
@@ -40,26 +36,22 @@ flowchart TD
   n7 -->|1| n8
   n9(["<b>下潛（Dive）</b><br/>depth = 0.3"]):::task
   n8 --> n9
-  n10{{"⇆ 看到 orange_flare 就平移閃過"}}:::dec
+  n10(["<b>平移對準門（CenterGate）</b>"]):::task
   n7 -->|2| n10
-  n11["→ 對準、接近門"]:::seq
-  n10 --> n11
-  n12(["<b>平移對準門（CenterGate）</b>"]):::task
-  n11 -->|1| n12
-  n13(["<b>接近門（ApproachGate）</b>"]):::task
-  n11 -->|2| n13
-  n14(["<b>盲走過門（Cruise）</b><br/>seconds = 7"]):::task
-  n7 -->|3| n14
-  n15(["<b>停（Hold）</b>"]):::task
-  n7 -->|4| n15
-  n16{{"⏱ 20 s"}}:::dec
-  n7 -->|5| n16
-  n17(["<b>U-turn（TurnTo）</b><br/>yaw = 180<br/>relative = True"]):::task
-  n16 --> n17
-  n18(["<b>回程過門（Cruise）</b><br/>seconds = 12"]):::task
-  n7 -->|6| n18
-  n19["<b>上浮（上鎖）（Finish）</b>"]:::mission
-  n7 -->|7| n19
+  n11(["<b>接近門（ApproachGate）</b>"]):::task
+  n7 -->|3| n11
+  n12(["<b>盲走過門（Cruise）</b><br/>seconds = 7"]):::task
+  n7 -->|4| n12
+  n13(["<b>停（Hold）</b>"]):::task
+  n7 -->|5| n13
+  n14{{"⏱ 20 s"}}:::dec
+  n7 -->|6| n14
+  n15(["<b>U-turn（TurnTo）</b><br/>yaw = 180<br/>relative = True"]):::task
+  n14 --> n15
+  n16(["<b>回程過門（Cruise）</b><br/>seconds = 12"]):::task
+  n7 -->|7| n16
+  n17["<b>上浮（上鎖）（Finish）</b>"]:::mission
+  n7 -->|8| n17
   classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
   classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
   classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a

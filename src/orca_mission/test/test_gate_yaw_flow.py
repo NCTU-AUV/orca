@@ -111,7 +111,7 @@ def test_align_tol_from_vars():
 
     def walk(node):
         found[node['type']] = node
-        for c in node.get('children', []):
+        for c in node.get('children', []) + ([node['child']] if 'child' in node else []):
             walk(c)
     walk(spec['root'])
     assert found['AlignTo']['tol'] == 6.0 and found['CenterGate']['tol'] == 0.2
