@@ -172,7 +172,8 @@ deploy/qgc.sh disable     # 改回 mavros 直接開 if00
 - 什麼時候拉：開新場次時記下 SD 卡上已有的 `.BIN`（`info/fc_logs_start.txt`）；`teleop.sh` 關掉遙控、`down.sh` 收尾時拉「開始時沒有的，或變大了」的檔，再從 bag 算時間對照（`info/fc_time.csv`）。飛控要上鎖，上鎖後會先等檔案 2 秒內不再變大（最多 30 秒）。
 - 拉完、算完對時後接著自動做：`.BIN` 轉成帶 ROS 時間的 CSV（`fc_logs/<編號>/<類型>.csv`），以及估每顆推進器的推力、電流、轉速（`fc_logs/<編號>/thrusters.csv`，做法和限制見 [laptop-rpi-relay.md 的「每顆推進器」](laptop-rpi-relay.md#飛控的-dataflashbin)）。在 `orca-base` 映像裡跑。
 - 手動：`deploy/fc_logs.sh list`、`fetch [場次] [編號...]`、`csv [場次]`、`est [場次]`。list、fetch 要 `fc_adapter` 在跑；在筆電上跑的話，fetch 的檔案留在船上，csv、est 用 `deploy/logs.sh` 拉回來的紀錄。
-- 用 SITL 驗證過（2026-12-05）：UDP 和序列埠（pty 接 SITL）兩種連法都能列出、下載，檔案跟 SITL 寫的逐位元組相同；`session_fc_logs_fetch` 的「只拉新增、變大的檔」也驗證過；解鎖中會拒絕下載。**實機的 if02 還沒試過**，速度也還沒量（經 RPi 時約 420 KiB/s，解鎖 1 小時約 7 分鐘）。
+- 用 SITL 驗證過（2026-12-05）：UDP 和序列埠（pty 接 SITL）兩種連法都能列出、下載，檔案跟 SITL 寫的逐位元組相同；`session_fc_logs_fetch` 的「只拉新增、變大的檔」也驗證過；解鎖中會拒絕下載。
+- 實機（2026-12-29，舊機體的 CUAV V5）：if02 下載約 400 KiB/s，跟經 RPi 時差不多。SD 卡上的檔越多，列檔越慢：262 個檔要 21 秒，超過 pymavlink 預設的 5 秒，會印「列不出 /APM/LOGS（RemoteReplyTimeout）」、整天的場次都沒拉到，所以 `fc_logs.py` 把列檔的時限加長到 90 秒。開場次、收尾時都要列檔，嫌慢就備份後清掉 SD 卡上的舊檔。
 - if02 同一時間只能有一個程式開：推進器測試（`tools/hw_tests/motor_test.sh`）也走它，不要同時跑。
 
 ## 實測數字（2026-11-26，Orin NX 16 GB、MAXN＋`jetson_clocks`）
