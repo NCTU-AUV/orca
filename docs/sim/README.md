@@ -104,7 +104,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | 樹 | 內容 | 在模擬裡怎麼跑 |
 |---|---|---|
 | `gate_pass`（預設） | 過門：航向從解鎖起就鎖住（歸零時的船頭方向），對準只用 sway 平移 | 資格賽（預設）。決賽的導航門要 `-p depth=1.0`（預設 0.3 會從橫桿上方過去，見 [world-2027.md](world-2027.md#驗收紀錄)） |
-| `gate_pass_yaw` | 過門：下潛後原地轉 yaw 找門，找到後轉回歸零時的航向鎖住，往門那邊 sway 平移到門正前方，之後跟 `gate_pass` 一樣；平移對準、接近門時看到橘色 flare 擋路就繞過 | 同上 |
+| `gate_pass_yaw` | 過門：下潛後原地轉 yaw 找門，找到後轉回歸零時的航向鎖住，往門那邊 sway 平移到門正前方、接近、盲走過門就上浮（沒有 U-turn）；找不到門就往前走一段再找；看到橘色 flare 擋路就繞過 | 同上 |
 | `smoke_test` | 動作測試：下潛 → 右轉 90° → 往前 → 轉回 0° → 浮上 → 上鎖 | `--world pool`，不需要相機 |
 | `qual_video` | 資格影片：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等 kill switch。距離用推算位置 | 資格賽（預設），不需要相機 |
 | `drop_ball` | 投球：前視對準藍 drum → 接近到底部相機看到 → 停在正上方 → 放球 | `--start drum` |

@@ -150,12 +150,31 @@ def test_gazebo_like_layout_with_odometry_mismatch():
     assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
 
 
-def test_flare_close_to_gate_skips_recentering():
-    """flare 離門 3.5 m：繞完時門已經很近（框寬 ≥ 0.6），門太近時 CenterGate 看不到門會失敗
-    （2026-12-29 Gazebo，flare 在門中線右邊 0.8 m）。這時不重跑對準門，直接盲走過門。"""
+def test_flare_close_to_gate_recenters_if_gate_visible():
+    """flare 離門 3.5 m：繞完時門已經很近（框寬 ≥ 0.6），但還看得到門：照樣重跑平移對準、接近門再盲衝
+    （2026-12-29 Gazebo，flare 在門中線右邊 0.8 m：以前會直接接近、盲走，沒對準）。"""
     h, w = run((6.5, 0.2), gate_xy=(10.0, 0.0))
     assert h.status == Status.SUCCESS, h.logs
-    assert h.task_order()[:6] == ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'Dodge', 'Cruise'], h.task_order()
-    assert any('當作接近門做完了' in line for line in h.logs)
+    order = h.task_order()
+    assert order[:7] == ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'Dodge', 'CenterGate', 'ApproachGate'], order
+    assert not any('接著盲衝過門' in line for line in h.logs)
     assert not w.orange_hit and w.closest > 1.0
     assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+
+
+@pytest.mark.parametrize('gate_xy, orange_xy, min_clear', [
+    ((8.0, 0.0), (5.5, 0.0), 0.9),      # flare 離門 2.5 m：繞完離門很近、看不到門 → 修回門中線、盲衝
+    ((8.0, 3.0), (5.5, 3.9), 0.9),      # 門偏右、flare 離門 2.5 m：繞完剛好還看得到一幀門，下一刻就太近
+    ((10.0, 3.0), (4.5, 3.0), 0.9),     # 船在 flare 左邊很遠：看不到 flare 時也要能往繞行的那條線靠
+    ((8.0, 3.0), (2.5, 2.1), 0.4),      # 平移到門中線時 flare 才從畫面邊緣進來、已經在前面 2.5 m（估不出距離）
+    ((12.0, -5.0), (9.5, -5.0), 0.9),   # 門在左前方 5 m（視野外）、flare 在門前 2.5 m
+    ((10.0, 1.5), (7.5, 1.1), 0.9),
+], ids=['near-gate', 'near-gate-right', 'far-left-of-flare', 'appears-late', 'gate-out-of-view', 'right'])
+def test_layouts_from_sweep(gate_xy, orange_xy, min_clear):
+    """2026-12-29 平面模型掃 315 組（門 3 種距離 × 7 種橫向、flare 在門前 2.5／4／5.5 m、離門中線 5 種橫向）
+    之後留下的代表：每組都要過門、不撞，繞完看不到門時不能平移找門找到超時。"""
+    h, w = run(orange_xy, gate_xy=gate_xy)
+    assert h.status == Status.SUCCESS, h.logs
+    assert not w.orange_hit and w.closest > min_clear, (w.closest, h.logs)
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+    assert not any('CenterGate FAILED' in line for line in h.logs), h.logs

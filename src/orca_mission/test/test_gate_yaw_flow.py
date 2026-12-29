@@ -1,8 +1,8 @@
 """原地轉頭找門、轉回歸零航向、平移到門前面的過門（trees/gate_pass_yaw.yaml）在平面模型裡跑。
 
-流程：下潛 → 原地轉 yaw 找門（FindGate，記下門的方位）→ 轉回歸零時的航向（TurnTo 0°）→ 鎖住
-→ sway 往門那邊平移到門正前方（CenterGate，門不在畫面裡就照門的方位找）→ 接近 → 盲走 → 停
-→ U-turn（+180°）→ 不看門往回直走（二次過門）→ 上浮。
+流程：下潛 → 原地轉 yaw 找門（FindGate，記下門的方位；找不到就往前走一段再找）→ 轉回歸零時的航向
+（TurnTo 0°）→ 鎖住 → sway 往門那邊平移到門正前方（CenterGate，門不在畫面裡就照門的方位找）→ 接近
+→ 盲走 → 停 → 上浮。
 閃橘色 flare 的情境在 test_avoid_flow.py；接近、盲走的細節跟 gate_pass.yaml 一樣（test_gate_flow.py）。
 
     cd src/orca_mission && python3 -m pytest test/
@@ -19,8 +19,8 @@ from orca_mission.task_runner import Mode
 from orca_mission.vehicle import wrap
 
 TREE = os.path.join(os.path.dirname(__file__), '..', 'trees', 'gate_pass_yaw.yaml')
-ORDER = ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'ApproachGate', 'Cruise', 'Hold', 'TurnTo', 'Cruise']
-LOCKED = slice(3, 7)        # segments() 裡轉回歸零航向之後、U-turn 之前的區段（CenterGate … Hold）
+ORDER = ['Dive', 'FindGate', 'TurnTo', 'CenterGate', 'ApproachGate', 'Cruise', 'Hold']
+LOCKED = slice(3, 7)        # segments() 裡轉回歸零航向之後的區段（CenterGate … Hold）
 
 
 def bearing_from_start(world):
@@ -59,16 +59,17 @@ def find_angles(h, hold=5):
     return out
 
 
-def assert_passed(h):
+def assert_passed(h, order=ORDER):
     w = h.world
-    segs = h.segments()
+    segs = h.segments()[len(order) - len(ORDER):]     # 往前找門的那幾輪之後
     assert h.status == Status.SUCCESS, h.logs
-    assert h.task_order() == ORDER, h.task_order()
+    assert h.task_order() == order, h.task_order()
     assert w.cross_y is not None, '沒有通過門的平面'
     assert abs(w.cross_y) < GATE_W / 2 - 0.3, f'通過時偏離門中心 {w.cross_y:+.2f} m'
     assert not w.surged_blind
     # 下潛、找門、轉回來都在原地：不前進、不平移
     assert all(c.surge == 0 and c.sway == 0 for t in ('Dive', 'FindGate', 'TurnTo', 'Hold') for c in h.cmds(t))
+    assert order[-1] == 'Hold' and 'TurnTo' not in order[len(order) - len(ORDER) + 3:]   # 過門之後就上浮，沒有 U-turn
     assert {round(c.target_yaw, 6) for c in h.cmds('Dive')} == {0.0}
     # 找到門的方位記下來了，跟起點看門的方位差不多（門框被畫面邊緣切到時會偏一點）
     found = [line for line in h.logs if '找到門：門中心在' in line]
@@ -81,12 +82,7 @@ def assert_passed(h):
     assert all(c.surge == 0 for c in h.cmds('CenterGate'))      # 對準完才往前
     assert all(c.sway == 0 for c in h.cmds('Cruise'))
     assert all(abs(c.target_depth - 0.30) < 1e-9 for _, cmds in segs for _, c in cmds)
-    # U-turn：歸零時的航向 + 180°，往回直走、穿回門
-    _, back = segs[8]
-    assert {round(c.target_yaw, 6) for _, c in back} == {180.0} or {round(c.target_yaw, 6) for _, c in back} == {-180.0}
-    assert abs(wrap(w.yaw - (h.yaw0 + 180.0))) < 2.0
-    assert w.cross_back_y is not None, '回程沒有穿回門的平面'
-    assert abs(w.cross_back_y) < GATE_W / 2 - 0.3, f'回程偏離門中心 {w.cross_back_y:+.2f} m'
+    assert w.cross_back_y is None                               # 沒有往回穿門
     assert h.runner.mode == Mode.FINISH and not h.armed
 
 
@@ -169,13 +165,27 @@ def test_telemetry_gap_while_finding():
         assert h.status == Status.SUCCESS, (i, h.logs)
 
 
-def test_no_gate_turns_around_then_fails():
-    """看不到門：左右各轉到 find_angle 都沒看到就失敗；全程不前進、不平移，失敗後也會上鎖。"""
+def test_gate_too_far_moves_forward_then_finds():
+    """起點看不到門（太遠，超過偵測距離）：轉一輪沒找到 → 轉回歸零航向、往前走 find_advance_s 秒 → 再找，
+    看到了就照原本的流程過門。harness 的偵測距離比的是前方分量，轉 30° 時要也看不到，門要放得夠遠。"""
+    w = World(gate_xy=(12.0, 0.5), max_range=10.2)
+    assert w.see() is None
+    h = run(w, read(TREE, {'find_advance_s': 10.0}))
+    pre = ['Dive', 'FindGate', 'TurnTo', 'Cruise']
+    assert_passed(h, pre + ORDER[1:])
+    assert find_angles(h)[:7] == [0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0]
+    fwd = h.segments()[3][1]
+    assert all(c.surge > 0 and c.sway == 0 and c.target_yaw == 0 for _, c in fwd)     # 往前走時航向是歸零時的
+
+
+def test_no_gate_moves_forward_each_round_then_fails():
+    """一直看不到門：每輪左右各轉到 find_angle、轉回來往前走，find_rounds（3）輪之後失敗；
+    只有往前走時前進，不平移；失敗後也會上鎖。"""
     h = run(World(has_gate=False))
     assert h.status == Status.FAILURE
-    assert any('都沒看到' in line for line in h.logs), h.logs
-    assert h.task_order() == ['Dive', 'FindGate']
-    assert find_angles(h) == [0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0]
-    assert all(c.surge == 0 and c.sway == 0 for _, _, c in h.trace)
-    assert abs(h.world.x) < 1e-6 and abs(h.world.y) < 1e-6
+    assert sum('都沒看到' in line for line in h.logs) == 3, h.logs
+    assert h.task_order() == ['Dive'] + ['FindGate', 'TurnTo', 'Cruise'] * 3
+    assert all(c.sway == 0 for _, _, c in h.trace)
+    assert all(c.surge == 0 for name in ('Dive', 'FindGate', 'TurnTo') for c in h.cmds(name))
+    assert h.world.x > 3.0 and abs(h.world.y) < 0.2       # 往前走完轉頭時還在滑，會橫向飄一點
     assert h.runner.mode == Mode.FINISH and not h.armed      # 失敗也一定上鎖

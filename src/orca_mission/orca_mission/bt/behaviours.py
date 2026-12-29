@@ -493,13 +493,14 @@ class AvoidObstacle(py_trees.decorators.Decorator):
     繞完從頭重跑裡面的動作。不會擋路的（例如在門中線旁邊夠遠）不閃。
 
     只在裡面的動作 RUNNING、而且已經在送 DEPTH_HOLD 時檢查。繞了 max_dodges 次還擋路，或 Dodge 失敗：
-    這個節點失敗。繞完時門已經很近（Dodge 的 gate_close，最後看到的門框寬 ≥ near_width）：不重跑裡面的動作，
-    直接成功（門太近時 CenterGate 看不到門會失敗；Dodge 這時已經像 ApproachGate 一樣接近到看不到門，
-    接著盲走過門就好）。
+    這個節點失敗。繞完時看不到門、最後看到的門框寬 ≥ near_width（Dodge 的 gate_close，門已經很近、出了畫面）：
+    不重跑裡面的動作，直接成功，接著盲衝過門（門太近時 CenterGate 看不到門會失敗）。還看得到門：照樣重跑
+    對準、接近門。Dodge 估得出門中線時，把 memory['gate_bearing'] 換成「從繞完的位置看門在哪邊」。
     """
     PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
               'min_score': 0.5, 'max_age': 0.5, 'see_dist': 8.0, 'clearance': 1.2, 'pass_len': 0.8,
-              'merge': 1.0, 'prefer': 'right', 'surge': 0.2, 'sway': 0.3, 'gate_width': 1.5, 'near_width': 0.6, 'max_dodges': 2}
+              'merge': 1.0, 'prefer': 'right', 'surge': 0.2, 'sway': 0.3, 'gate_width': 1.5, 'near_width': 0.6, 'max_dodges': 2,
+              'near_guess': 2.0}
 
     def __init__(self, name, child, ctx, **params):
         super().__init__(name=name, child=child)
@@ -521,7 +522,7 @@ class AvoidObstacle(py_trees.decorators.Decorator):
         c, p, snap = runner.loc.cfg, self.p, self.ctx.snapshot()
         yaw = runner.target.target_yaw
         found = obstacles(snap, p['labels'], p['camera'], p['min_score'], p['max_age'], p['see_dist'],
-                          c.floor, c.cam_offset, c.pole_max)
+                          c.floor, c.cam_offset, c.pole_max, float(p['near_guess']))
         if not found:
             return None
         g = gate_lateral(snap, yaw, p['gate_labels'], p['camera'], p['min_score'], p['max_age'], p['gate_width'])
@@ -579,9 +580,11 @@ class AvoidObstacle(py_trees.decorators.Decorator):
             return BtStatus.RUNNING
         self.handle = None
         if status == TaskStatus.SUCCEEDED:
-            if self.task is not None and self.task.outputs.get('gate_close'):
-                self.ctx.log(f'--- {self.name}：繞完時門已經很近，當作接近門做完了')
+            out = dict(self.task.outputs) if self.task is not None else {}
+            if out.pop('gate_close', False):
+                self.ctx.log(f'--- {self.name}：繞完時門很近、出了畫面，接著盲衝過門')
                 return BtStatus.SUCCESS
+            self.ctx.memory.update(out)     # gate_bearing：繞完的位置看門在哪邊
             return BtStatus.RUNNING     # 下一次 tick 從頭重跑裡面的動作
         return self.fail(f'閃避沒成功：{text or status.value}')
 

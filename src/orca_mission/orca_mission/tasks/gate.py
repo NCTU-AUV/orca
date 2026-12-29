@@ -6,9 +6,10 @@ ApproachGate 不看門框多寬：一直往前走到完全看不到門才結束�
   trees/gate_pass.yaml：不轉向，航向從解鎖起就鎖住，對準只用 sway
     Dive → CenterGate → ApproachGate → Cruise（盲走過門）→ Hold（停）
     → TurnTo 180°（U-turn）→ Cruise（不看門、往回直走，二次過門）→ Finish（上浮）
-  trees/gate_pass_yaw.yaml：原地轉頭找門，找到後轉回歸零時的航向鎖住，往門那邊 sway 平移到門正前方
-    Dive → FindGate → TurnTo 0° → CenterGate（hint = 門的方位）→ ApproachGate（這兩步包在 AvoidObstacle 裡）
-    → Cruise → Hold → TurnTo 180° → Cruise → Finish
+  trees/gate_pass_yaw.yaml：原地轉頭找門（找不到就往前走一段再找），找到後轉回歸零時的航向鎖住，
+  往門那邊 sway 平移到門正前方，過門後就上浮
+    Dive → FindGate（沒找到：TurnTo 0° → Cruise，再找）→ TurnTo 0°
+    → CenterGate（hint = 門的方位）→ ApproachGate（這兩步包在 AvoidObstacle 裡）→ Cruise → Hold → Finish
 """
 import dataclasses
 import math

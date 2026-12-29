@@ -1,8 +1,10 @@
 # 過門（行為樹），原地轉頭找門，再轉回歸零時的航向、平移到門前面。流程圖：gate_pass_yaw.md（render_tree 產生）
-# 跟 gate_pass.yaml 的差別：下潛之後先原地轉 yaw 找門（一開始就看得到就不轉），記下門的方位；
-# 轉回歸零時的航向鎖住，之後全程不再轉（U-turn 除外）。平移對準時門不在畫面裡，就往門那邊 sway 找；
-# 平移對準、接近門的時候，看到橘色 flare 擋路就規劃路徑繞過（gate_pass.yaml 沒有）。
-# 之後的流程（盲走 → 停 → U-turn → 回程過門 → 上浮）跟 gate_pass.yaml 一樣。
+# 跟 gate_pass.yaml 的差別：
+# - 下潛之後先原地轉 yaw 找門（一開始就看得到就不轉），記下門的方位；左右都轉完還找不到，就轉回歸零航向、
+#   往前走 find_advance_s 秒再找，最多找 find_rounds 輪。
+# - 找到後轉回歸零時的航向鎖住，之後全程不再轉。平移對準時門不在畫面裡，就往門那邊 sway 找。
+# - 往前走找門、平移對準、接近門的時候，看到橘色 flare 擋路就規劃路徑繞過（gate_pass.yaml 沒有）。
+# - 過門（盲走）之後就上浮，沒有 U-turn、回程。
 # 歸零時的航向就是穿門的方向：下水時船頭要垂直門面。
 #
 #   ros2 run orca_mission mission gate_pass_yaw                   # 實機（會列檢查清單、等 Enter）
@@ -15,18 +17,19 @@ description: >
   歸零（浮在水面，船頭垂直門面）→ 解鎖 → 下潛 → 原地轉 yaw 找門（0、±find_step… 到 ±find_angle 度），記下門的方位 →
   轉回歸零時的航向、鎖住 →（看到橘色 flare 擋路就規劃路徑繞過）→ 用 sway 往門那邊平移，
   讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→
-  前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 →
-  原地 U-turn（轉 180°）→ 不看門、往回直走 return_s 秒（二次過門）→ 上浮（上鎖）。
+  前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 上浮（上鎖）。
+  找不到門：轉回歸零航向、往前走 find_advance_s 秒再找，最多 find_rounds 輪。
 
 vars:
   depth: 0.30           # 過門深度 [m]
   surge: 0.2            # 前進推力
   pass_s: 7.0           # 完全看不到門之後盲走幾秒（水平沒有定位，只能用時間估）
-  return_s: 12.0        # U-turn 之後往回走幾秒再上浮（要比過門後走的距離長，才會整個穿回門）
   labels: [gate, qualification_gate]
   min_score: 0.5
   find_step: 30.0       # 找門時每次多轉幾度
   find_angle: 90.0      # 找門時左右最多轉到幾度（相對歸零時的航向）
+  find_advance_s: 5.0   # 一輪找不到門：往前走幾秒再找（模擬裡 surge 0.2 約 0.8 m/s）
+  find_rounds: 3        # 最多找幾輪（第一輪在下潛的地方；每輪沒找到都會往前走）
   center_tol: 0.1       # 平移對準的門檻：船偏離門中線 ≤ 門寬 × center_tol（1.5 m 門 → ±15 cm）
   ready_timeout: 60     # 等飛控、adapter、相機、偵測就緒最多幾秒（模型第一次載入比較久）
   avoid_see_dist: 8.0   # 橘色 flare 在這個距離內（看得到、估得出距離）就開始判斷要不要繞 [m]
@@ -48,7 +51,7 @@ root:
       name: 檢查清單
       checklist:
         - 船浮在水面、靜止，船頭垂直門面（這時的航向就是穿門的方向；找門轉頭之後會轉回來鎖住）
-        - 門在左右 find_angle 度以內（下潛後原地轉頭找）
+        - 門在左右 find_angle 度以內（下潛後原地轉頭找；找不到會往前走再找）
         - 繩子綁好，kill switch 在手邊
         - QGC 的 joystick 關閉
         - mavproxy 的 log 已出現 MAG0 initial yaw alignment complete
@@ -58,7 +61,7 @@ root:
 
     - type: Sequence
       name: 下水之後
-      timeout: 240      # 從解鎖後算，整段的上限（含 U-turn 回程）
+      timeout: 300      # 從解鎖後算，整段的上限（含找不到門往前走再找）
       children:
         - type: Dive
           name: 下潛
@@ -67,15 +70,43 @@ root:
           stable_s: 2.0
           timeout: 40
 
-        # 原地轉頭找門，門的方位（相對歸零時的航向）記在 @gate_bearing
-        - type: FindGate
-          name: 轉頭找門
-          labels: $labels
-          min_score: $min_score
-          step: $find_step
-          max_angle: $find_angle
+        # 原地轉頭找門，門的方位（相對歸零時的航向）記在 @gate_bearing。
+        # 找不到：轉回歸零航向、往前走 find_advance_s 秒（看到橘色 flare 擋路就繞），這一輪算失敗，
+        # Retry 再從轉頭找門開始，最多 find_rounds 輪
+        - type: Selector
+          name: 找門（找不到就往前再找）
+          retry: $find_rounds
+          children:
+            - type: FindGate
+              name: 轉頭找門
+              labels: $labels
+              min_score: $min_score
+              step: $find_step
+              max_angle: $find_angle
 
-        # 轉回歸零時的航向；之後的執行器都沿用這個航向，不再轉（U-turn 除外）
+            - type: Inverter
+              name: 往前走一段（這輪算沒找到）
+              child:
+                type: Sequence
+                name: 往前走一段
+                children:
+                  - {type: TurnTo, name: 轉回歸零航向, yaw: 0, timeout: 20}
+                  - type: AvoidObstacle
+                    name: 閃橘色 flare
+                    labels: [orange_flare]
+                    gate_labels: $labels
+                    see_dist: $avoid_see_dist
+                    clearance: $avoid_clearance
+                    pass_len: $avoid_pass_len
+                    merge: $avoid_merge
+                    surge: $surge
+                    child:
+                      type: Cruise
+                      name: 往前走
+                      surge: $surge
+                      seconds: $find_advance_s
+
+        # 轉回歸零時的航向；之後的執行器都沿用這個航向，不再轉
         - type: TurnTo
           name: 轉回歸零航向
           yaw: 0
@@ -116,17 +147,5 @@ root:
           seconds: $pass_s
 
         - {type: Hold, name: 停, seconds: 2.0}
-
-        # 二次過門：不用視覺，原地轉 180°（相對目前鎖住的航向），照新航向往回直走，然後上浮
-        - type: TurnTo
-          name: U-turn
-          yaw: 180
-          relative: true
-          timeout: 20
-
-        - type: Cruise
-          name: 回程過門
-          surge: $surge
-          seconds: $return_s
 
         - {type: Finish, name: 上浮（上鎖）}
