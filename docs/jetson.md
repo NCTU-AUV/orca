@@ -89,6 +89,20 @@ deploy/autostart.sh enable                             # 開機自動起相機�
 - `stop.sh` 送 SIGTERM，mission 收尾（MANUAL、全 0、上鎖），結束的標記寫「SIGTERM」。
 - 水池測試（`pool_test.sh`）在前景跑，不像任務在背景：ssh 連線結束就中止、上鎖。但網路線直接拔掉時，`sshd` 可能很久才發現斷線，這段時間測試照樣繼續；要停就用 kill switch，或重新連上後跑 `deploy/stop.sh`。要拔線跑的話用 `--bg`，見下面。
 
+### 停用 kill switch
+
+只在岸上、拆槳時用，例如感測器還沒裝好、手邊沒有磁鐵：
+
+```bash
+deploy/up.sh --no-kill-switch     # 停用
+deploy/up.sh                      # 恢復，下水前一定要跑
+```
+
+- 停用時 `kill_switch` 服務不讀 GPIO、不上鎖，`/kill_switch` 固定發 `false`，所以任務、水池測試照樣能開始。直接把容器停掉沒有用：下一次起服務會再開，收不到 `/kill_switch` 任務也不肯開始。
+- **拿開磁鐵不會停船**。要停：遙控按空白鍵、`deploy/stop.sh`，或直接斷推進器的電。拔了網路線就只剩斷電，所以停用時不要拔。
+- 之後的 `teleop.sh`、`mission.sh` 維持停用。`up.sh`、`status.sh`、任務的檢查清單都會寫「停用中」；Foxglove 看不出來，照樣顯示正常。
+- 恢復：再跑一次 `up.sh`（要錄影的話 `up.sh --record`，兩個選項可以一起加）。`down.sh` 之後再開、Jetson 重開機之後再開，也都是有作用的。任務在跑時不會切換。
+
 ### 沒有深度計的水池測試
 
 全程 STABILIZE，垂直方向是開迴路（固定往下推多少），用不到深度計，也不歸零。兩支都要收得到 `/kill_switch`、磁鐵有放上才解鎖。先開始錄影（沒接相機再加 `--no-camera`）：

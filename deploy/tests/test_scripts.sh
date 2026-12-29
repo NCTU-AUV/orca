@@ -57,9 +57,11 @@ image_of() {
   esac
 }
 start() {     # 啟動（沒有容器就建立）：偵測在這時載入引擎，錄影在這時開 bag
-  local f=$STATE/container/$1 id image
+  local f=$STATE/container/$1 id image new=0
+  [[ -f $f ]] || new=1
   if [[ -f $f ]]; then read -r _ id image _ < "$f"; else image=$(image_of "$1"); read -r id _ < "$STATE/image/$image"; fi
   echo "up $id $image $(cat "$W/$ENGINE" 2> /dev/null)" > "$f"
+  if [[ $1 == kill_switch && $new == 1 ]]; then echo "${KILL_SWITCH_DISABLED:-false}" > "$STATE/kill_disabled"; fi
   if [[ $1 == recorder ]]; then
     mkdir -p "logs/session/$(cat logs/session/current)/bag_1"
     touch "logs/session/$(cat logs/session/current)/bag_1/0.mcap" "logs/session/$(cat logs/session/current)/bag_1/metadata.yaml"
@@ -78,6 +80,8 @@ case "$*" in
   'ps -q --filter label=com.docker.compose.project='*service=*)
     p=${4##*=} s=${6##*=}
     if [[ -f $STATE/running/$p.$s ]] || { [[ $p == orca ]] && grep -qs '^up ' "$STATE/container/$s"; }; then echo "$p.$s"; fi ;;
+  'ps -q -a '*service=kill_switch*) [[ ! -f $STATE/container/kill_switch ]] || echo orca.kill_switch ;;
+  'inspect -f {{.Config.Cmd}} orca.kill_switch') echo "[kill_switch disabled:=$(cat "$STATE/kill_disabled")]" ;;
   'ps --filter name=^orca-foxglove'*) echo 'Up 3 minutes' ;;
   'ps -q --filter name=^orca-mission$') cat "$STATE/controllers.orca" 2> /dev/null | cut -d' ' -f1 ;;
   'stop -t 15 '[!o]*) rm -f "$STATE"/controllers.* "$STATE/armed" ;;
@@ -158,6 +162,7 @@ case "$*" in
   'compose ps --status running --services') grep -l '^up ' "$STATE"/container/* 2> /dev/null | sed 's|.*/||' ;;
   'compose stop '*)
     for s in "${@:3}"; do [[ ! -f $STATE/container/$s ]] || { sed -i.bak 's/^up /exited /' "$STATE/container/$s"; rm "$STATE/container/$s.bak"; }; done ;;
+  'compose up -d --no-deps kill_switch') rm -f "$STATE/container/kill_switch"; start kill_switch ;;
   'compose up -d --no-recreate '*) for s in "${@:5}"; do grep -qs '^up ' "$STATE/container/$s" || start "$s"; done ;;
   'compose up -d '*)
     for s in "${@:4}"; do
@@ -583,6 +588,61 @@ test_no_camera() {
   ok '遙控：成功' rc 0
   ok '遙控：檢查時不等相機' called 'checks.py wait --no-camera$'
   ok '遙控：--no-camera 不傳給鍵盤程式' called '--draw-hz 20 --gain 0.4$'
+}
+
+# 停用 kill switch：只有 --no-kill-switch 才停用，遙控、任務維持原樣，不加再跑 up.sh、重開機都要恢復
+kill_is() { [[ $(cat "$STATE/kill_disabled") == "$1" ]] && grep -q '^up ' "$STATE/container/kill_switch"; }
+test_no_kill_switch() {
+  local change='^compose up -d --no-deps kill_switch$'
+  setup
+  on jetson up.sh
+  ok '平常：有作用' kill_is false
+  ok '平常：不提停用' not said '停用'
+  on jetson up.sh --no-kill-switch
+  ok '停用：成功' rc 0
+  ok '停用：換掉在跑的' kill_is true
+  ok '停用：只重開 kill_switch' count "$change" 1
+  ok '停用：警告' said '警告：kill switch 停用中'
+  on jetson status.sh real
+  ok '狀態：看得到' said 'kill switch　停用中'
+  on jetson up.sh --no-kill-switch --record
+  ok '已經停用：不重開' not called "$change"
+
+  ORCA_WINDOW=127.0.0.1:50000 on jetson teleop.sh --gain 0.4
+  ok '遙控：成功' rc 0
+  ok '遙控：維持停用' kill_is true
+  ok '遙控：警告' said '警告：kill switch 停用中'
+  ok '遙控：不傳給鍵盤程式' called '--draw-hz 20 --gain 0.4$'
+  ORCA_MACHINE=jetson tty_run '' '按 Enter 啟動' mission.sh gate_pass
+  ok '任務：啟動' rc 0
+  ok '任務：維持停用' kill_is true
+  ok '任務：檢查清單有寫' said '- kill switch 停用中'
+
+  touch "$STATE/mission"
+  on jetson up.sh
+  ok '任務在跑：不恢復' kill_is true
+  ok '任務在跑：有說' said 'kill switch 維持原樣'
+  rm "$STATE/mission"
+  on jetson up.sh
+  ok '恢復：有作用' kill_is false
+  ok '恢復：有說' said 'kill switch 恢復作用'
+  ok '恢復：不再警告' not said '停用中'
+  touch "$STATE/mission"
+  on jetson up.sh --no-kill-switch
+  ok '任務在跑：不停用' kill_is false
+  ok '任務在跑：不說停用了' not said '停用中'
+  rm "$STATE/mission"
+
+  # Jetson 重開機：停用的容器不會自己起來（restart: no），任務不能把它照原樣開起來
+  on jetson up.sh --no-kill-switch
+  sed -i.bak 's/^up /exited /' "$STATE/container/kill_switch"; rm "$STATE/container/kill_switch.bak"
+  ORCA_MACHINE=jetson tty_run '' '按 Enter 啟動' mission.sh gate_pass
+  ok '重開機後跑任務：恢復' kill_is false
+
+  on jetson up.sh --no-kill-switch
+  on jetson down.sh
+  on jetson up.sh
+  ok '收工再開：恢復' kill_is false
 }
 
 # 岸上的 QGC：設定只寫在這台的 .env，其他設定不動；重開 fc_adapter 會上鎖，船在動時不做
@@ -1294,6 +1354,7 @@ test_commands() {
   for f in 'mac teleop.sh old' 'jetson teleop.sh sim' 'jetson mission.sh old' 'mac mission.sh nope' 'mac mission.sh --world final' \
            'mac mission.sh sim --delay 5' 'mac mission.sh sim gate_pass drop_ball' 'mac teleop.sh sim --world nope' \
            'mac teleop.sh sim --no-camera' 'mac up.sh sim --no-camera' 'ubuntu teleop.sh old --no-camera' 'ubuntu up.sh old --no-camera' \
+           'mac up.sh sim --no-kill-switch' 'ubuntu up.sh old --no-kill-switch' \
            'mac up.sh sim --record' 'mac mark.sh sim x' 'mac mark.sh' 'mac slice.sh sim --match x' 'mac slice.sh' 'mac fc_logs.sh sim list' \
            'mac fc_logs.sh nope' 'mac pool_test.sh sim water_depth' 'mac pool_test.sh --bg water_depth' 'mac qgc.sh' 'mac qgc.sh sim enable' \
            'ubuntu qgc.sh old enable' 'ubuntu autostart.sh old enable' 'mac autostart.sh nope' 'mac logs.sh sim latest' 'mac logs.sh ../x' \
@@ -1563,7 +1624,7 @@ test_braces() {
 # 筆電上會用到的：用 macOS 內建的 bash 3.2、BSD 工具也要能跑
 LAPTOP=(test_braces test_latest_session test_fc_logs_usage test_fetch_weights test_view test_sync
         test_commands test_mission_ctrl_c test_stop test_update test_status test_sim)
-ALL=(test_engine test_stale_onnx test_recreate test_up_record test_no_camera test_fc_params test_fc_logs test_git_version
+ALL=(test_engine test_stale_onnx test_recreate test_up_record test_no_camera test_no_kill_switch test_fc_params test_fc_logs test_git_version
      test_pool_test test_pool_bg test_motor test_qgc test_jetson_teleop test_mission_start
      "${LAPTOP[@]}" test_rpi_deploy)
 case ${1:-} in

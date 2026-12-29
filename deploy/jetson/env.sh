@@ -21,6 +21,40 @@ if [[ -z ${ORCA_FROM_LAPTOP:-} ]]; then RECORDS_HINT='紀錄拉回筆電：在�
 # 平常用 --no-camera；mission.sh 沒有這個選項，要的話設環境變數 NO_CAMERA=1
 NO_CAMERA=${NO_CAMERA:-0}
 
+# kill switch 停用：1 停用（up.sh --no-kill-switch）、0 啟用（up.sh）、keep 維持現在的樣子（mission.sh，它不經 env_up）
+NO_KILL_SWITCH=${NO_KILL_SWITCH:-keep}
+
+# kill_switch_mode [-a]：kill_switch 容器現在是 on｜off（停用）｜none（沒有容器）。-a：沒在跑的也算
+kill_switch_mode() {
+  local id
+  id=$(docker ps -q ${1+"$1"} --filter "label=com.docker.compose.project=$PROJECT" \
+         --filter label=com.docker.compose.service=kill_switch --filter label=com.docker.compose.oneoff=False | sed -n 1p)
+  if [[ -z $id ]]; then echo none
+  elif [[ $(docker inspect -f '{{.Config.Cmd}}' "$id") == *disabled:=true* ]]; then echo off
+  else echo on
+  fi
+}
+
+# 決定 kill switch 要不要停用，現有的容器不一樣就換掉。停用的容器沒在跑（Jetson 重開過）的話，keep 也恢復成啟用。
+# 任務在跑時不換：停用會拿掉水裡唯一的急停，恢復時磁鐵不在的話會馬上上鎖
+set_kill_switch() {
+  local now want=on
+  now=$(kill_switch_mode)
+  if [[ $NO_KILL_SWITCH == 1 || ( $NO_KILL_SWITCH == keep && $now == off ) ]]; then want=off; fi
+  if [[ $now != none && $now != "$want" ]] && mission_running; then
+    echo '任務在跑，kill switch 維持原樣。任務結束後再跑一次 ./up.sh' >&2
+    want=$now
+  fi
+  # 一定要 export 成這次要的：後面的 docker compose up 會照它決定容器要不要重開
+  if [[ $want == off ]]; then export KILL_SWITCH_DISABLED=true KILL_SWITCH_RESTART=no
+  else export KILL_SWITCH_DISABLED=false KILL_SWITCH_RESTART=unless-stopped; fi
+  now=$(kill_switch_mode -a)
+  if [[ $now != none && $now != "$want" ]]; then
+    docker compose up -d --no-deps kill_switch
+    if [[ $want == on ]]; then echo 'kill switch 恢復作用，磁鐵要放上才能解鎖'; fi
+  fi
+}
+
 # checks <參數...>：問設備的狀態，見 checks.py
 checks() { docker exec "$(container "$PROJECT" checks)" python3 /jetson/checks.py "$@" < /dev/null; }
 
@@ -55,6 +89,7 @@ build_detector() {
 }
 
 before_services() {
+  set_kill_switch
   if [[ $NO_CAMERA != 1 ]]; then
     SERVICES=("${CAMERAS[@]}" "${SERVICES[@]}")
   elif ! mission_running; then
@@ -69,10 +104,14 @@ wait_devices() {
   local args=(wait)
   if [[ $NO_CAMERA == 1 ]]; then args+=(--no-camera); fi
   checks "${args[@]}"
+  if [[ $(kill_switch_mode) == off ]]; then
+    echo '警告：kill switch 停用中，拿開磁鐵不會停船！只在岸上用，下水前跑 ./up.sh（不加 --no-kill-switch）恢復' >&2
+  fi
 }
 
 status_devices() {
   local bad
+  if [[ $(kill_switch_mode) == off ]]; then echo '  kill switch　停用中！拿開磁鐵不會停船。恢復：./up.sh'; fi
   [[ -n $(container "$PROJECT" checks) ]] || return 0
   if ! bad=$(checks show 2> /dev/null); then echo '  設備　　　檢查程式沒有回應'
   elif [[ -z $bad ]]; then echo '  設備　　　都就緒'
@@ -177,6 +216,7 @@ env_mission() {
     [[ -n $item ]] && echo "  - $item"
   done <<< "$checklist"
   echo "  - 倒數 $delay 秒內來得及拔網路線、把船放到起點"
+  if [[ $(kill_switch_mode) == off ]]; then echo '  - kill switch 停用中，拿開磁鐵不會停船：船在岸上、槳拆掉了、網路線不拔'; fi
 
   # 等 Enter。每秒看一次設備，有變化才重印
   while true; do
