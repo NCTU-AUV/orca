@@ -129,3 +129,22 @@ def test_loader_checks_avoid_params():
         broken = {**node, **bad}
         with pytest.raises(TreeError):
             read({'root': broken})
+
+
+def test_gazebo_like_layout_with_odometry_mismatch():
+    """照 2026-12-29 Gazebo 撞到的情形：門在左前方 4.3 m、flare 就在門中線上（門前 5 m），
+    推算位置以為推力 ≤ 0.09 不會動（死區），實際的船（這個平面模型）沒有死區；surge 0.2、sway 0.3 推算得準。
+    以前：接手時沒算 CenterGate 往左的慣性、小推力（sway 0.092）把船推向 flare，撞到。"""
+    from orca_mission.localizer import OdomConfig
+    from harness import SPEED
+    w = GateOrangeWorld((10.8, -4.3), (5.8, -4.3))
+    # 比例照 surge 0.2、sway 0.3 推算得準（跟 Gazebo 一樣），只有接近死區的小推力推算以為不動
+    k = (1.0 - 0.09)
+    odom = OdomConfig(speed_surge=SPEED * 0.2 * k / 0.11, speed_sway=SPEED * 0.3 * k / 0.21, deadband=0.09, tau=1.5)
+    h = Harness(w, read(GATE_PASS), odom=odom)
+    h.run(max_s=300)
+    assert h.status == Status.SUCCESS, h.logs
+    assert 'Dodge' in h.task_order()
+    assert not w.orange_hit, h.logs
+    assert w.closest > 0.8, f'離橘色 flare 最近 {w.closest:.2f} m'
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y

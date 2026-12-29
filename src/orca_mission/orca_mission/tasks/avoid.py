@@ -18,7 +18,10 @@ s（往右 +1、往左 −1）挑時間比較短的那邊：每一段的時間 =
 走的時候障礙物、門還看得到就更新它們的位置（取平均），三個點跟著重算（s 不變）。
 
 速度：送 surge、sway 的比例讓「推算的速度」朝向目前的點，兩軸都不超過 surge、sway。
-船停推之後還會滑（速度一階延遲 tau），所以用「位置 + 速度 × tau」（預估停下來的位置）來算方向和到了沒。
+船停推之後還會滑（速度一階延遲 tau），所以用「位置 + 速度 × tau」（預估停下來的位置）來算方向和到了沒；
+接手時的速度從推算位置帶進來（前一個動作可能正在橫移）。橫向差 lat_tol 以內不修；要修就至少 sway_min
+（剛好超過死區的小推力，推算以為幾乎不動，Gazebo 裡會推著船漂）。障礙物看不到時（太近、出了畫面），
+還沒過它之前不往它那邊橫移，旁邊那段多走 blind_extra 才斜回去。障礙物的位置以最近的觀測為主。
 距離用框下緣（池底）的俯角估（flare.py 的 flare_distance，橘色高 1.5 m），太近、框下緣出畫面時估不出來，
 那時就不更新障礙物的位置，用之前的。位移都是推算的（config/orca.yaml 的 odometry），實機要先校正。
 """
@@ -63,10 +66,13 @@ def obstacles(snap, labels, camera, min_score, max_age, see_dist, floor, cam_off
 
 def gate_lateral(snap, yaw, labels, camera, min_score, max_age, gate_width, max_frame_width=0.8):
     """看得到門：門中線的橫向座標 gb（同 to_ab 的 b）；看不到、或門框太寬（太近、被切到）：None。
-    門中心離船的橫向距離 = offset_x / (2 × 框寬) × 門寬（CenterGate 的算法，跟距離、內參無關）。"""
+    門中心離船的橫向距離 = offset_x / (2 × 框寬) × 門寬（CenterGate 的算法，跟距離、內參無關）。
+    框碰到畫面左右緣（offset_x ± 框寬 到 ±1）也不算。"""
     s = snap.best(_labels(labels), camera, max_age, min_score)
     if s is None or not 0 < s.width <= max_frame_width:
         return None
+    if s.offset_x - s.width <= -0.98 or s.offset_x + s.width >= 0.98:
+        return None                 # 框碰到畫面左右緣：門被切掉一部分，框變窄，算出來的偏移會爆掉
     return to_ab(snap.pose, yaw)[1] + s.offset_x / (2.0 * s.width) * gate_width
 
 
@@ -157,7 +163,14 @@ class Dodge(Task):
         merge: float = 1.0              # 過了之後斜著回到門中線的前進距離 [m]
         surge: float = 0.2              # 推力上限
         sway: float = 0.3
-        tol: float = 0.15               # 到點的門檻 [m]
+        tol: float = 0.15               # 到點的門檻（前進）[m]
+        lat_tol: float = 0.25           # 橫向差這麼多以內就不再修（不送 sway），也算到點 [m]
+        sway_min: float = 0.15          # 要修橫向時 sway 至少這麼大：剛好超過死區的小推力，推算以為幾乎不動，
+                                        # 實際（Gazebo）會推著船慢慢漂（2026-12-29：sway 0.092 五秒漂了 1.1 m）
+        lost_s: float = 0.5             # 障礙物這麼久沒看到算看不到
+        blind_extra: float = 1.0        # 看不到障礙物時，旁邊那段再多走這麼長才斜回去 [m]
+        vel_a: float = 0.0              # 開始時的速度（推算，前進、右舷）[m/s]：前一個動作可能還在橫移
+        vel_b: float = 0.0
         timeout: float = 60.0
         labels: list = dataclasses.field(default_factory=lambda: ['orange_flare'])
         gate_labels: list = dataclasses.field(default_factory=lambda: list(GATE_LABELS))
@@ -196,7 +209,8 @@ class Dodge(Task):
                                         self.u_max, self.v_max, p.prefer)
         self.i = 0
         self.prev = (snap.now, here)
-        self.vel = (0.0, 0.0)
+        self.vel = (p.vel_a, p.vel_b)  # 接手時船可能還在動（例如 CenterGate 正在橫移），慣性要算進去
+        self.seen_t = snap.now
         self.closest = math.inf
         self.where = '右' if self.side > 0 else '左'
 
@@ -209,7 +223,8 @@ class Dodge(Task):
             if math.hypot(ab[0] - self.obs[0], ab[1] - self.obs[1]) > p.assoc:
                 continue
             self.n_obs = min(self.n_obs + 1, 20)
-            k = 1.0 / self.n_obs
+            k = max(1.0 / self.n_obs, 0.3)  # 近的觀測比較重要：推算位置會漂，舊的觀測換算過來不準
+            self.seen_t = snap.now
             self.obs = (self.obs[0] + (ab[0] - self.obs[0]) * k, self.obs[1] + (ab[1] - self.obs[1]) * k)
             break
         g = gate_lateral(snap, self.yaw, p.gate_labels, p.camera, p.min_score, p.max_age, p.gate_width)
@@ -231,12 +246,16 @@ class Dodge(Task):
         ahead = (here[0] + self.vel[0] * tau, here[1] + self.vel[1] * tau)     # 現在停推會停在哪
         self.observe(snap)
         self.closest = min(self.closest, math.hypot(here[0] - self.obs[0], here[1] - self.obs[1]))
+        blind = snap.now - self.seen_t > p.lost_s
         points = plan(here, self.obs, self.gb, self.side, p.clearance, p.pass_len, p.merge)
+        if blind:                       # 看不到障礙物：旁邊那段多走 blind_extra 才斜回去
+            extra = p.blind_extra
+            points = [points[0], (points[1][0] + extra, points[1][1]), (points[2][0] + extra, points[2][1])]
         while self.i < len(points):
             wa, wb = points[self.i]
-            if ahead[0] >= wa - p.tol and abs(ahead[1] - wb) <= p.tol:
+            if ahead[0] >= wa - p.tol and abs(ahead[1] - wb) <= p.lat_tol:
                 self.i += 1
-            elif self.i < 2 and ahead[0] >= wa + p.tol and abs(ahead[1] - points[1][1]) <= p.tol:
+            elif self.i < 2 and ahead[0] >= wa + p.tol and abs(ahead[1] - points[1][1]) <= p.lat_tol:
                 self.i += 1             # 已經在旁邊、往前超過了（例如重新估的位置往後移）
             else:
                 break
@@ -254,7 +273,13 @@ class Dodge(Task):
             return stop
         surge = cmd_of(da * scale, p.speed_surge, p.deadband)
         sway = cmd_of(db * scale, p.speed_sway, p.deadband)
+        if abs(db) <= p.lat_tol:
+            sway = 0.0                  # 差一點點就不修
+        elif abs(sway) < p.sway_min:
+            sway = math.copysign(p.sway_min, sway)
+        if blind and self.i < 2 and sway * self.side < 0:
+            sway = 0.0                  # 看不到障礙物、還沒過它：不往它那邊靠
         names = ('偏到旁邊', '從旁邊經過', '回到門中線')
-        self.feedback = (f'往{self.where}繞，{names[self.i]}：還差前進 {da:+.2f}、橫移 {db:+.2f} m'
+        self.feedback = (f'往{self.where}繞，{names[self.i]}{"（看不到）" if blind else ""}：還差前進 {da:+.2f}、橫移 {db:+.2f} m'
                          f'（障礙物 a {self.obs[0]:.1f} b {self.obs[1]:+.2f}，門中線 b {self.gb:+.2f}）')
         return Command(max(-p.surge, min(p.surge, surge)), max(-p.sway, min(p.sway, sway)), depth, self.yaw)

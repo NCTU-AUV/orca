@@ -538,7 +538,7 @@ class AvoidObstacle(py_trees.decorators.Decorator):
                      surge=float(p['surge']), sway=float(p['sway']), labels=list(_labels(p['labels'])),
                      gate_labels=list(_labels(p['gate_labels'])), camera=p['camera'],
                      min_score=float(p['min_score']), max_age=float(p['max_age']), see_dist=float(p['see_dist']),
-                     gate_width=float(p['gate_width']))
+                     gate_width=float(p['gate_width']), vel_a=self.ctx.runner.loc.u, vel_b=self.ctx.runner.loc.v)
         self.handle = self.ctx.runner.start(task, self.ctx.snapshot())
         self.count += 1
         gate = '看不到門' if math.isnan(gb) else '看得到門'
