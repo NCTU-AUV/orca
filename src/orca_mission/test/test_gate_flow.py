@@ -24,7 +24,7 @@ TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
 GATE_PASS = os.path.join(TREES, 'gate_pass.yaml')
 ORDER = ['Dive', 'CenterGate', 'ApproachGate', 'Cruise', 'Hold', 'TurnTo', 'Cruise']
 FIRST = 5               # 前 5 段是第一次過門（U-turn 之前）
-RETURN_S = 12.0         # gate_pass.yaml 的 return_s
+RETURN_S = 22.0         # gate_pass.yaml 的 return_s
 
 
 def spec_with(**task_params):
@@ -175,8 +175,8 @@ def test_center_tol_from_vars():
     assert max(c.sway for c in h.cmds('ApproachGate')) > 0
 
 
-def test_approach_until_gate_gone_then_blind_7s():
-    """門框超過畫面寬 × 0.7 也不盲走，繼續接近；模型 1 m 內才看不到門，看不到之後才盲走預設的 7 秒。"""
+def test_approach_until_gate_gone_then_blind_16s():
+    """門框超過畫面寬 × 0.7 也不盲走，繼續接近；模型 1 m 內才看不到門，看不到之後才盲走預設的 16 秒。"""
     h = run(World(gate_xy=(6.0, 0.0)))
     assert_passed(h)
     assert any('近距離完全看不到門' in line for line in h.logs), h.logs
@@ -185,7 +185,7 @@ def test_approach_until_gate_gone_then_blind_7s():
     # 門框寬 0.7 大約在 1.55 m；ApproachGate 不看寬度，要到 1 m 內、看不到門之後才開始盲走
     assert h.ahead_at[round(approach[-1], 3)] < h.world.min_range
     assert any(c.surge > 0 for t, name, c in h.trace if name == 'ApproachGate' and h.ahead_at[round(t, 3)] < 1.5)
-    assert cruise[-1] - cruise[0] == pytest.approx(7.0, abs=0.15)
+    assert cruise[-1] - cruise[0] == pytest.approx(16.0, abs=0.15)
 
 
 class PartialBoxWorld(World):
@@ -207,8 +207,8 @@ def test_last_boxes_narrow_still_counts_as_close():
 
 
 def test_lost_when_close_goes_blind():
-    # 2.2 m 外就看不到門，模型速度 0.3 m/s：盲走 8 秒才走得到門
-    h = Harness(World(gate_xy=(6.0, 0.5), min_range=2.2), read(GATE_PASS, {'pass_s': 8.0}))
+    # 2.2 m 外就看不到門，模型速度 0.2 m/s：預設的盲走 16 秒走得到門
+    h = Harness(World(gate_xy=(6.0, 0.5), min_range=2.2), read(GATE_PASS))
     h.run()
     assert_passed(h)
     assert any('近距離完全看不到門' in line for line in h.logs), h.logs
@@ -291,11 +291,11 @@ def test_override_vars():
 
 
 def test_return_s_from_vars():
-    """return_s 改成 20：U-turn 之後往回走 20 秒才上浮，走得比預設遠。"""
-    h = run(World(gate_xy=(6.0, 0.0)), read(GATE_PASS, {'return_s': 20}))
+    """return_s 改成 35：U-turn 之後往回走 35 秒才上浮，走得比預設遠。"""
+    h = run(World(gate_xy=(6.0, 0.0)), read(GATE_PASS, {'return_s': 35}))
     assert h.status == Status.SUCCESS, h.logs
     assert h.task_order() == ORDER
-    assert duration(h.segments()[-1]) == pytest.approx(20.0, abs=0.15)
+    assert duration(h.segments()[-1]) == pytest.approx(35.0, abs=0.15)
     assert h.world.x < 6.0 - 3.0                                # 穿回門之後又走了好幾公尺
 
 

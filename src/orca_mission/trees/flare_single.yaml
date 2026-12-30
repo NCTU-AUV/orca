@@ -3,7 +3,7 @@
 #
 #   deploy/mission.sh flare_single                       # 不管顏色（橘色也是），先看到哪支就撞哪支
 #   deploy/mission.sh flare_single -p flare=red_flare    # 只撞紅的
-#   deploy/mission.sh flare_single -p ram_s=5            # 柱子離開畫面後往前 5 秒（預設 3 秒）
+#   deploy/mission.sh flare_single -p ram_s=8            # 柱子離開畫面後往前 8 秒（預設 6 秒）
 #
 # 撞法（ChaseFlare，跟 flare_hit 不一樣）：看到柱子就一直往前走，同時轉 yaw 把它放在畫面正中間；
 # 柱子離開畫面後照最後的航向再往前 ram_s 秒。不估距離、不平移、不停下來對準。
@@ -26,8 +26,8 @@ vars:
   min_score: 0.5
   track_min_score: 0.4
   track_gate: 5.0
-  surge: 0.2            # 往前走的推力，從看到柱子到結束都一樣（模擬約 0.27 m/s）
-  ram_s: 3.0            # 柱子離開畫面後再往前幾秒（0.2 推力時約 0.8 m）。還沒碰到就停下來的話加大
+  surge: 0.2            # 往前走的推力，從看到柱子到結束都一樣（約 0.16 m/s，2026-12-12 實機的 DVL）
+  ram_s: 6.0            # 柱子離開畫面後再往前幾秒（0.2 推力時約 0.9 m）。還沒碰到就停下來的話加大
   ready_timeout: 60
 
 root:

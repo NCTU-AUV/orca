@@ -11,7 +11,7 @@
 | `drop_ball_mat` | 投球，給傳統 CV（[`tools/cv/drum_cv.py`](../../tools/cv/drum_cv.py)）用：前視只對準、接近綠墊（`target_mat`），到了用底部相機沿綠墊左右平移掃出 drum → 停在正上方 → 放球 | [drop_ball_mat.md](trees/drop_ball_mat.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
 | `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 撞（對準後鎖住 yaw → 平移對齊著往前，離柱子 1.5 m 內直直往前到看不見 → 盲衝），接著找下一支 | [flare_hit.md](trees/flare_hit.md) |
-| `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 3 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`，任何一步失敗就上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |
+| `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`，任何一步失敗就上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |
 | `qual_video` | 資格影片（Rulebook 第 6 節）：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等潛水員按 kill switch。距離用推算位置，不需要相機 | [qual_video.md](trees/qual_video.md) |
 
 ## 跑
@@ -22,7 +22,7 @@
 mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name 名稱]
 ```
 
-- `-p` 覆寫樹的 `vars`，例如 `-p depth=0.5 -p pass_s=6`。
+- `-p` 覆寫樹的 `vars`，例如 `-p depth=0.5 -p pass_s=20`。
 - `--no-checklist`：不列檢查清單、不等 Enter（只在模擬用）。`--print-tree`：只印出樹的結構，不執行。`--run-name`：CSV 的檔名與標記裡的名稱，預設 `<樹>_<時間>`。
 
 無論樹成功或失敗、流程中飛控自己上鎖、程式出錯、Ctrl-C、Ctrl-Z、Ctrl-\、SIGHUP（用 `nohup` 啟動的不理它、繼續跑）、`docker stop`，都會送 MANUAL、全 0、DISARM，並等飛控上鎖。adapter 的看門狗在 0.5 秒沒收到 `/auv_control` 時只改送中位（ALT_HOLD 下船會停在水裡維持深度），5 秒還沒恢復而且解鎖著才上鎖；5 秒太晚，所以 mission 還是要自己上鎖。

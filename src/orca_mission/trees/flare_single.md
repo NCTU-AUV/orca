@@ -12,7 +12,7 @@
 | `track_min_score` | `0.4` |
 | `track_gate` | `5` |
 | `surge` | `0.2` |
-| `ram_s` | `3` |
+| `ram_s` | `6` |
 | `ready_timeout` | `60` |
 
 ```mermaid
@@ -40,7 +40,7 @@ flowchart TD
   n7 -->|2| n10
   n11{{"⏱ 90 s"}}:::dec
   n7 -->|3| n11
-  n12(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = red_flare/yellow_flare/blue_flare/orange_flare<br/>track_min_score = 0.4"]):::task
+  n12(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = red_flare/yellow_flare/blue_flare/orange_flare<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n11 --> n12
   n13["<b>記成撞過（MarkHit）</b>"]:::mission
   n7 -->|4| n13

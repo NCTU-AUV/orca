@@ -36,6 +36,18 @@ BAUD = 115200     # 序列埠才用得到；USB CDC 不看鮑率
 FC_SYS, FC_COMP = 1, 1
 # mavros 是 255/240，用別的 component，MAVFTP 只收發給自己的回覆
 SRC_SYS, SRC_COMP = 255, 191
+# 列檔的總時限。飛控每頁只回約 10 個檔，而且越後面的頁越慢：2026-12-29 實測 262 個檔要 21 秒，
+# pymavlink 預設的 5 秒不夠。飛控真的沒回應時，MAVFTP 的閒置偵測（idle_detection_time）會先結束，不會等滿
+LIST_TIMEOUT = 90.0
+
+
+class LogFTP(MAVFTP):
+    """cmd_list 沒有參數可以改時限，在這裡換掉。"""
+
+    def process_ftp_reply(self, operation_name, timeout=5):
+        if operation_name == 'ListDirectory':
+            timeout = LIST_TIMEOUT
+        return super().process_ftp_reply(operation_name, timeout)
 
 
 def connect(device):
@@ -95,7 +107,7 @@ def main():
         ('burst_read_size', int, 239), ('write_size', int, 80), ('write_qsize', int, 5),
         ('idle_detection_time', float, 3.7), ('read_retry_time', float, 1.0), ('retry_time', float, 0.5),
     ])
-    ftp = MAVFTP(m, target_system=FC_SYS, target_component=FC_COMP, settings=settings)
+    ftp = LogFTP(m, target_system=FC_SYS, target_component=FC_COMP, settings=settings)
 
     if args.cmd == 'list':
         for num, size in list_logs(ftp, args.log_dir):

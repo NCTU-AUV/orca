@@ -5,7 +5,7 @@
     ros2 run orca_mission mission gate_pass --no-checklist       # 模擬
     ros2 run orca_mission mission gate_pass --start-delay 60     # AUV 獨自跑：不等 Enter，倒數 60 秒才開始
     ros2 run orca_mission mission gate_pass --print-checklist    # 只印出檢查清單（啟動前先在岸上確認）
-    ros2 run orca_mission mission gate_pass -p depth=0.5 -p pass_s=6
+    ros2 run orca_mission mission gate_pass -p depth=0.5 -p pass_s=20
 
 一個節點、一條執行緒（SingleThreadedExecutor），資料流：
 

@@ -8,12 +8,12 @@
 |---|---|
 | `depth` | `1` |
 | `surge` | `0.2` |
-| `pass_s` | `7` |
+| `pass_s` | `16` |
 | `labels` | `gate/qualification_gate` |
 | `min_score` | `0.5` |
 | `find_step` | `30` |
 | `find_angle` | `90` |
-| `find_advance_s` | `5` |
+| `find_advance_s` | `8` |
 | `find_rounds` | `3` |
 | `center_tol` | `0.1` |
 | `ready_timeout` | `60` |
@@ -59,7 +59,7 @@ flowchart TD
   n15 --> n16
   n17{{"⇆ 看到 orange_flare 就平移閃過"}}:::dec
   n14 -->|2| n17
-  n18(["<b>往前走（Cruise）</b><br/>seconds = 5"]):::task
+  n18(["<b>往前走（Cruise）</b><br/>seconds = 8"]):::task
   n17 --> n18
   n19{{"⏱ 20 s"}}:::dec
   n7 -->|3| n19
@@ -73,7 +73,7 @@ flowchart TD
   n22 -->|1| n23
   n24(["<b>接近門（ApproachGate）</b>"]):::task
   n22 -->|2| n24
-  n25(["<b>盲走過門（Cruise）</b><br/>seconds = 7"]):::task
+  n25(["<b>盲走過門（Cruise）</b><br/>seconds = 16"]):::task
   n7 -->|5| n25
   n26(["<b>停（Hold）</b>"]):::task
   n7 -->|6| n26

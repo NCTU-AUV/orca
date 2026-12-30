@@ -16,8 +16,9 @@ description: >
 vars:
   depth: 0.30           # 過門深度 [m]
   surge: 0.2            # 前進推力
-  pass_s: 7.0           # 完全看不到門之後盲走幾秒（水平沒有定位，只能用時間估）
-  return_s: 12.0        # U-turn 之後往回走幾秒再上浮（要比過門後走的距離長，才會整個穿回門）
+  # 船的速度：surge 0.2 約 0.16 m/s（2026-12-12 實機的 DVL 校正過的模擬）。改 surge 的話這兩個秒數要跟著改
+  pass_s: 16.0          # 完全看不到門之後盲走幾秒（水平沒有定位，只能用時間估）。這時離門約 1.1 m，16 秒走約 2.5 m
+  return_s: 22.0        # U-turn 之後往回走幾秒再上浮（要比過門後走的距離長，才會整個穿回門）
   labels: [gate, qualification_gate]
   min_score: 0.5
   center_tol: 0.1       # 平移對準的門檻：船偏離門中線 ≤ 門寬 × center_tol（1.5 m 門 → ±15 cm）

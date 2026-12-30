@@ -27,12 +27,13 @@ vars:
   # 別的池子約設「池深 − 1.0」；資格賽門（水面往下 1 m）用 -p depth=0.3。
   depth: 1.0            # 過門深度 [m]
   surge: 0.2            # 前進推力
-  pass_s: 7.0           # 完全看不到門之後盲走幾秒（水平沒有定位，只能用時間估）
+  # 船的速度：surge 0.2 約 0.16 m/s（2026-12-12 實機的 DVL 校正過的模擬）。改 surge 的話 pass_s 要跟著改
+  pass_s: 16.0          # 完全看不到門之後盲走幾秒（水平沒有定位，只能用時間估）。這時離門約 1.1 m，16 秒走約 2.5 m
   labels: [gate, qualification_gate]
   min_score: 0.5
   find_step: 30.0       # 找門時每次多轉幾度
   find_angle: 90.0      # 找門時左右最多轉到幾度（相對歸零時的航向）
-  find_advance_s: 5.0   # 一輪找不到門：往前走幾秒再找（模擬裡 surge 0.2 約 0.8 m/s）
+  find_advance_s: 8.0   # 一輪找不到門：往前走幾秒再找（surge 0.2 約 0.16 m/s，走約 1.2 m）
   find_rounds: 3        # 最多找幾輪（第一輪在下潛的地方；每輪沒找到都會往前走）
   center_tol: 0.1       # 平移對準的門檻：船偏離門中線 ≤ 門寬 × center_tol（1.5 m 門 → ±15 cm）
   ready_timeout: 60     # 等飛控、adapter、相機、偵測就緒最多幾秒（模型第一次載入比較久）

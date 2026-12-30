@@ -31,7 +31,7 @@ def chase(h):
 @pytest.mark.parametrize('label', ['red_flare', 'yellow_flare', 'blue_flare'])
 @pytest.mark.parametrize('xy', [(3.5, 0.3), (0.5, 3.4), (-3.4, -0.5)])
 def test_finds_and_hits_one(label, xy):
-    """flare 在前面、右邊、後面：轉 yaw 找到、往前走並轉頭對準、看不見（1 m 內偵測不到）後再往前 3 秒撞到，然後上鎖。"""
+    """flare 在前面、右邊、後面：轉 yaw 找到、往前走並轉頭對準、看不見（1 m 內偵測不到）後再往前 6 秒撞到，然後上鎖。"""
     w = FlareWorld({label: xy}, near=1.0)
     h = run(w)
     assert h.status == Status.SUCCESS, h.logs
@@ -94,7 +94,7 @@ def test_nothing_there_surfaces_without_moving_forward():
 
 
 def test_lost_far_away_still_goes_forward_then_surfaces():
-    """離 3.7 m 就再也看不見：不知道距離，一樣往前 3 秒就上浮，沒撞到。"""
+    """離 3.7 m 就再也看不見：不知道距離，一樣往前 6 秒就上浮，沒撞到。"""
     w = FlareWorld({'blue_flare': (5.0, 0.0)}, near=3.7)
     h = run(w)
     assert h.status == Status.SUCCESS and w.drops == []
