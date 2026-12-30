@@ -29,6 +29,16 @@ DROP_TEST = os.path.join(TREES, 'drop_test.yaml')
 
 def run(world, spec=DROP_BALL, **over):
     h = Harness(world, read(spec, over) if isinstance(spec, str) else spec)
+    h.approach = []                 # ApproachTarget 每一步的 (目標航向, feedback)
+    step = h.runner.step
+
+    def spy(snap):
+        task = h.runner.running()
+        out = step(snap)
+        if task is not None and task.name == 'ApproachTarget':
+            h.approach.append((out.cmd.target_yaw, task.feedback))
+        return out
+    h.runner.step = spy
     h.run()
     return h
 
@@ -252,7 +262,7 @@ def test_yaw_kick_on_surge_does_not_cause_sway():
 def test_approach_ramps_surge_and_sways_hard_enough():
     """surge 慢慢加上去；drum 偏右時 sway 至少 0.1（推得動），而且往右。"""
     w = DrumWorld(drum_xy=(6.0, 0.6))
-    spec = read(DROP_BALL, {'surge_far': 0})
+    spec = read(DROP_BALL, {'surge_far': 0, 'track_yaw': False})
     # 拿掉找 drum 和轉向對準（兩個都會轉），讓接近時 drum 一直偏右（只測 ApproachTarget 的左右修正）
     spec['root']['children'][-1]['children'] = [c for c in spec['root']['children'][-1]['children']
                                                 if c['type'] not in ('AvoidObstacle', 'AlignTo')]
@@ -435,23 +445,19 @@ class FieldWorld(MatDrumWorld):
             self.near_orange = min(self.near_orange, math.dist((self.x, self.y), self.poles.orange_xy))
 
 
-def locked_yaws(h):
-    """對準之後到停到正上方，送出的每一個目標航向。"""
-    return [c.target_yaw for _, name, c in h.trace if name in ('ApproachTarget', 'CenterOver')]
-
-
 def assert_dropped(h, w):
     assert h.status == Status.SUCCESS, h.logs
     assert math.dist(h.drop_xy, w.drum_xy) < 0.06, h.logs
-    # 對準之後航向鎖住：開過去、停到正上方都是同一個目標航向
-    after = locked_yaws(h)
+    # 前視看不到 drum 之後航向鎖住：直走、停到正上方都是同一個目標航向
+    blind = [yaw for yaw, fb in h.approach if '看不到' in fb]
+    after = blind[1:] + [c.target_yaw for c in h.cmds('CenterOver')]
     assert max(after) - min(after) < 1e-9, (min(after), max(after))
 
 
 @pytest.mark.parametrize('deg, dist, mat', [(-60, 5.0, True), (-40, 4.0, True), (20, 8.0, True), (45, 4.0, True),
                                             (70, 6.0, True), (-85, 4.0, False), (20, 8.0, False), (100, 4.0, False)])
 def test_sees_drum_turns_and_drives_straight_to_it(deg, dist, mat):
-    """看到藍 drum（一開始可能在畫面外）：原地轉頭對準、鎖住航向，直接開過去，不會先去綠墊、也不先橫移一大段。"""
+    """看到藍 drum（一開始可能在畫面外）：原地轉頭對準再直接開過去，不會先去綠墊、也不先橫移一大段。"""
     a = math.radians(deg)
     xy = (dist * math.cos(a), dist * math.sin(a))
     w = FieldWorld(drum_xy=xy, mat_xy=(xy[0], 0.0), mat=mat, drum_range=9.0)
@@ -459,9 +465,63 @@ def test_sees_drum_turns_and_drives_straight_to_it(deg, dist, mat):
     assert_dropped(h, w)
     assert h.task_order() == ['Dive', 'FindDrum', 'AlignTo', 'ApproachTarget', 'CenterOver', 'Hold'], h.task_order()
     assert all(c.surge == 0 for name in ('FindDrum', 'AlignTo') for c in h.cmds(name)), '還沒對準就往前了'
-    assert all(abs(wrap(y - deg)) < 5 for y in locked_yaws(h)), (deg, locked_yaws(h)[0])
+    assert all(abs(wrap(y - deg)) < 6 for y, _ in h.approach), deg
+    assert all(c.sway == 0 for c in h.cmds('ApproachTarget'))
     off = max(abs(x * math.sin(a) - y * math.cos(a)) for x, y in w.track)      # 離起點到 drum 那條直線多遠
     assert off < 0.5, off
+
+
+class CurrentWorld(FieldWorld):
+    """有側向水流：船一直被推往 +y（右），推力、推算位置都不知道。"""
+
+    def step(self, cmd):
+        super().step(cmd)
+        self.y += 0.05 * 0.05
+
+
+def test_yaw_follows_drum_until_front_camera_loses_it():
+    """開過去時前視看得到就用航向跟著 drum（被水流推歪也會轉回去），看不到才鎖住，之後不再轉。"""
+    kw = dict(drum_xy=(9.0, 1.0), mat_xy=(9.0, 0.0), drum_range=12.0)
+    w = CurrentWorld(**kw)
+    h = run(w)
+    assert_dropped(h, w)
+    seen = [yaw for yaw, fb in h.approach if '方位差' in fb]
+    blind = [yaw for yaw, fb in h.approach if '看不到' in fb]
+    assert seen[0] - seen[-1] > 3, (seen[0], seen[-1])              # 船被推往右，drum 相對往左：船頭往左跟
+    assert len(blind) > 40 and set(blind[1:]) == {blind[-1]}
+    assert blind[-1] == pytest.approx(seen[-1], abs=0.5)
+    # track_yaw=false：對準之後整段都是同一個航向，左右用 sway 修
+    old = run(CurrentWorld(**kw), track_yaw=False)
+    assert old.status == Status.SUCCESS and len({yaw for yaw, _ in old.approach}) == 1
+    assert any(c.sway for c in old.cmds('ApproachTarget'))
+
+
+def track(bearing_at, seconds, bottom_y=300.0):
+    """只跑 ApproachTarget（track_yaw）。bearing_at(t) → drum 的絕對方位，看不到時 None。回傳 [(t, Command)]。
+    bottom_y：框下緣在畫面的俯角 [deg]（決定推算的距離）。"""
+    task = ApproachTarget(surge=0.15, track_yaw=True, floor=2.0, cam_offset=0.2, blind_s=60.0)
+    out = []
+    for i in range(int(seconds / 0.05)):
+        t, b = i * 0.05, bearing_at(i * 0.05)
+        s = () if b is None else (Sighting(
+            label='blue_drum', score=0.9, camera='front', t=t, frame=i, u=0, v=0, offset_x=0, offset_y=0, bearing=b,
+            elevation=0, width=0.1, height=0.1, heading=0, abs_bearing=b, elev_top=-1.5, elev_bottom=-bottom_y),)
+        snap = Snapshot(now=t, depth=0.5, heading=0.0, frames={'front': (i, t, s)})
+        if i == 0:
+            task.start(snap, Command())
+        out.append((t, task.tick(snap)))
+    return out
+
+
+def test_yaw_lock_ignores_far_sighting_after_close_loss():
+    """接近之後看不到超過 1 秒就鎖死：畫面上又冒出一個偏 8° 的藍 drum，船頭也不轉過去。
+    還很遠（或只掉幀 0.5 秒）就不算，看到了繼續跟。"""
+    def lost(gap):
+        return lambda t: 0.0 if t < 3 else None if t < 3 + gap else 8.0
+    near, far = 20.0, 6.0                       # 俯角 20° → 約 3.8 m；6° → 約 12 m
+    assert track(lost(1.6), 8, near)[-1][1].target_yaw == 0.0
+    assert track(lost(0.4), 8, near)[-1][1].target_yaw == pytest.approx(8.0, abs=0.1)
+    assert track(lost(1.6), 8, far)[-1][1].target_yaw == pytest.approx(8.0, abs=0.1)
 
 
 def test_drives_fast_when_far_and_slows_down_near():

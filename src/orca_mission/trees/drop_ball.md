@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 drop_ball.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→ 前視相機原地轉向對準 drum、鎖住航向（之後不再轉）→ 直接開過去、sway 修左右，直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
+歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→ 前視相機原地轉向對準 drum → 開過去，船頭一直跟著 drum，前視看不到了才鎖住航向（之後不再轉）直走， 直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -13,6 +13,7 @@
 | `surge` | `0.15` |
 | `surge_far` | `0.25` |
 | `far_dist` | `4.5` |
+| `track_yaw` | `True` |
 | `blind_s` | `20` |
 | `mat_labels` | `target_mat` |
 | `mat_min_score` | `0.5` |
@@ -60,7 +61,7 @@ flowchart TD
   n7 -->|3| n12
   n13{{"⏱ 90 s"}}:::dec
   n7 -->|4| n13
-  n14(["<b>開到 drum（ApproachTarget）</b><br/>surge_far = 0.25<br/>blind_s = 20"]):::task
+  n14(["<b>開到 drum（ApproachTarget）</b><br/>surge_far = 0.25<br/>track_yaw = True<br/>blind_s = 20"]):::task
   n13 --> n14
   n15(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
   n7 -->|5| n15
