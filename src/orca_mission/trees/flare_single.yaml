@@ -1,7 +1,7 @@
 # 撞柱測試，只撞一支（行為樹）。流程圖：flare_single.md（render_tree 產生）
 # 不看水下通訊的順序、不走 legs、不用推算位置，池子裡放一支 flare 就能跑。三支照順序撞的完整流程是 flare_hit.yaml。
 #
-#   deploy/mission.sh flare_single                       # 紅黃藍都可以，先看到哪支就撞哪支
+#   deploy/mission.sh flare_single                       # 不管顏色（橘色也是），先看到哪支就撞哪支
 #   deploy/mission.sh flare_single -p flare=red_flare    # 只撞紅的
 #   deploy/mission.sh flare_single -p ram_s=5            # 柱子離開畫面後往前 5 秒（預設 3 秒）
 #
@@ -9,22 +9,23 @@
 # 柱子離開畫面後照最後的航向再往前 ram_s 秒。不估距離、不平移、不停下來對準。
 # - ram_s 內又看到柱子（偵測掉幾幀）：繼續對準，下次看不見時重新算 ram_s。
 # - 不知道距離，所以還很遠就跟丟時也是走完 ram_s 秒就上浮、記成撞過，不代表真的撞到。
-# - 橘色 flare 照樣不撞：太高的不當成目標，擋在前面就停下來、上浮。
+# - 不判斷顏色、不量高度：看到柱子就撞，橘色 flare 也一樣，路上有橘色的也不閃。比賽碰到橘色會 abort，
+#   所以這棵樹只給單獨測試用；比賽跑的 flare_hit 照樣避開橘色。
+# - 畫面裡有好幾支時，跟離現在的航向最近的那支。
 # - 任何一步失敗就直接結束、上浮，不重找也不重撞，哪一步出問題看 log 就知道。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: flare_single
 description: >
   歸零 → 解鎖 → 下潛 → 原地轉 yaw 找 flare（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 →
-  柱子離開畫面後再往前 ram_s 秒 → 記成撞過 → 上浮（上鎖）。只撞一支，不估距離，深度全程固定，任何一步失敗就上浮。
+  柱子離開畫面後再往前 ram_s 秒 → 記成撞過 → 上浮（上鎖）。只撞一支，不判斷顏色、不估距離，深度全程固定，任何一步失敗就上浮。
 
 vars:
-  flare: [red_flare, yellow_flare, blue_flare]   # 要撞的 flare；好幾種時先看到哪支就撞哪支
+  flare: [red_flare, yellow_flare, blue_flare, orange_flare]   # 算柱子的 label，先看到哪支就撞哪支
   # 以下沒寫說明的跟 flare_hit.yaml 一樣，理由寫在那裡
-  depth: 1.0            # 深度讀數，照池深 2 m 訂的。池深不同時這個和 config/orca.yaml 的 odometry.floor 都要改
+  depth: 1.0            # 深度讀數，照池深 2 m 訂的。池深不同時改這個（這棵樹不用池深算東西）
   min_score: 0.5
   track_min_score: 0.4
   track_gate: 5.0
-  track_skip: [yellow_flare]
   surge: 0.2            # 往前走的推力，從看到柱子到結束都一樣（模擬約 0.27 m/s）
   ram_s: 3.0            # 柱子離開畫面後再往前幾秒（0.2 推力時約 0.8 m）。還沒碰到就停下來的話加大
   ready_timeout: 60
@@ -61,15 +62,15 @@ root:
           stable_s: 2.0
           timeout: 60
 
-        - {type: ScanFor, name: 轉 yaw 找, labels: $flare, min_score: $min_score, stop_on_seen: true}
+        # floor: 0 = 不用池深量高度，太高的（橘色）也算
+        - {type: ScanFor, name: 轉 yaw 找, labels: $flare, min_score: $min_score, stop_on_seen: true, floor: 0}
 
         - type: ChaseFlare
           name: 對準中間往前撞
-          labels: '@flare_target'     # 找到的那一支
+          labels: $flare              # 不鎖定顏色：同一支的 label 跳來跳去也照樣跟
           min_score: $min_score
           track_min_score: $track_min_score
           track_gate: $track_gate
-          track_skip: $track_skip
           surge: $surge
           after_s: $ram_s
           timeout: 90

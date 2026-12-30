@@ -271,7 +271,7 @@ def test_track_skip_keeps_strict_threshold():
 # ---------- ChaseFlare：轉 yaw 把柱子放在畫面中間、不估距離（flare_single） ----------
 
 def chaser(**kw):
-    return ChaseFlare(labels=['red_flare'], floor=2.0, cam_offset=0.2, pole_max=1.15, **kw)
+    return ChaseFlare(labels=['red_flare', 'yellow_flare', 'orange_flare'], **kw)
 
 
 def test_chase_turns_to_the_pole_bearing_while_moving():
@@ -309,3 +309,20 @@ def test_chase_never_seen_fails_in_place():
     task = chaser(find_timeout=5.0)
     _, cmds = run(task, lambda i, t: None, 20)
     assert task.status == Status.FAILED and all(c.surge == 0.0 for c in cmds)
+
+
+def test_chase_stays_on_the_same_pole():
+    """畫面裡有兩支：跟離目標航向近的，不管顏色和分數；跟的那支不見之後，也不轉去追遠處的另一支。"""
+    task = chaser(after_s=3.0)
+    task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
+    cmds = []
+    for i in range(100):
+        t = round(i * DT, 6)
+        found = [sighting(t, i, 'red_flare', bearing=30.0, score=0.9)]
+        if i <= 30:
+            found.append(sighting(t, i, 'orange_flare', bearing=4.0, score=0.6))
+        cmds.append(task.tick(FakeSnap(t, found)))
+        if task.status != Status.RUNNING:
+            break
+    assert task.status == Status.SUCCEEDED and t == pytest.approx(6.0, abs=0.21)
+    assert all(c.target_yaw == 4.0 for c in cmds)

@@ -71,7 +71,7 @@ def test_forward_time_after_unseen_is_adjustable(ram_s):
 
 
 def test_stops_scanning_at_first_flare_seen():
-    """預設紅黃藍都找：正前方就看到了，不會再轉一圈。"""
+    """預設什麼顏色都找：正前方就看到了，不會再轉一圈。"""
     w = FlareWorld({'yellow_flare': (3.5, 0.0)}, near=1.0)
     h = run(w)
     assert all(abs(c.target_yaw) < 10 for c in h.cmds('ScanFor'))
@@ -109,16 +109,38 @@ def test_works_without_distance(monkeypatch):
     assert h.status == Status.SUCCESS and w.drops == ['red_flare'], h.logs
 
 
-def test_orange_is_not_rammed():
-    """橘色 flare 被認成黃的：高度不對，不當成目標。"""
-    w = FlareWorld({}, orange_xy=(3.5, 0.0), orange_as='yellow_flare', near=1.0)
+@pytest.mark.parametrize('label', ['orange_flare', 'yellow_flare'])
+def test_orange_is_rammed_too(label):
+    """不判斷顏色、不量高度：橘色 flare（不管認成橘色還是黃色）也撞。"""
+    w = FlareWorld({}, orange_xy=(3.0, 0.3), orange_as=label, near=1.0)
     h = run(w)
-    assert h.status == Status.FAILURE and not w.orange_hit
+    assert h.status == Status.SUCCESS and w.orange_hit, h.logs
 
 
-def test_orange_in_the_way_stops():
-    """橘色 flare 擋在目標前面：停下來、上浮，不撞橘色。"""
+def test_orange_in_the_way_does_not_stop():
+    """目標前面有橘色 flare：不會停下來上浮，先碰到哪支就撞哪支。"""
     w = FlareWorld({'blue_flare': (5.0, 0.0)}, orange_xy=(2.5, 0.2), near=1.0)
     h = run(w)
-    assert h.status == Status.FAILURE and not w.orange_hit and w.drops == [], h.logs
-    assert any('擋在前面' in line for line in h.logs), h.logs
+    assert h.status == Status.SUCCESS and (w.orange_hit or w.drops), h.logs
+
+
+def test_label_flickering_between_colours():
+    """同一支柱子每一幀認成不同顏色：照樣跟到底、撞到。"""
+    w = FlareWorld({'yellow_flare': (3.0, 0.5)}, near=1.0)
+    detect, n = w.detect, [0]
+
+    def flicker():
+        n[0] += 1
+        name = ['yellow_flare', 'orange_flare', 'red_flare'][n[0] % 3]
+        return {k: [(name, *d[1:]) for d in v] for k, v in detect().items()}
+    w.detect = flicker
+    h = run(w)
+    assert h.status == Status.SUCCESS and w.drops == ['yellow_flare'], h.logs
+
+
+@pytest.mark.parametrize('xy', [(2.0, 0.2), (2.8, 0.3)])
+def test_shallow_pool_only_needs_depth(xy):
+    """0.84 m 的池子：只要改 depth，不會因為池深設定（2 m）把柱子當成太高。"""
+    w = FlareWorld({'red_flare': xy}, floor=0.84, near=1.0)
+    h = run(w, depth=0.25)
+    assert h.status == Status.SUCCESS and w.drops == ['red_flare'], h.logs
