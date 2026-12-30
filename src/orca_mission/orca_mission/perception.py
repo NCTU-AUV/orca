@@ -17,8 +17,9 @@
 
 另外保留「各 label 最後一次被看到」的那筆（last_seen），不做任何估測。
 
-偵測可以有好幾個來源（source）：主要的是 /detections（RF-DETR，source 是空字串），另外 /detections/mat 是傳統 CV 只找
-綠墊（tools/cv/drum_cv.py --mat-only，source 'mat'）。每台相機、每個來源各留最新一次，不會互相蓋掉。
+偵測可以有好幾個來源（source）：主要的是 /detections（RF-DETR，source 是空字串），另外 /detections/mat 是傳統 CV 的
+綠墊和「底部畫面中央圓圈裡藍色的比例」（tools/cv/drum_cv.py --mat-only，source 'mat'）。每台相機、每個來源各留最新一次，
+不會互相蓋掉。
 """
 import math
 from dataclasses import dataclass, field
@@ -93,8 +94,11 @@ class _Frame:
     sightings: list = field(default_factory=list)
 
 
-MAT_SOURCE = 'mat'          # /detections/mat：只有綠墊
-MAT_LABEL = 'target_mat'    # 這個來源只收這個 label：桶子只認 /detections 的，那邊就算發了桶子也不能拿來對準、放球
+MAT_SOURCE = 'mat'          # /detections/mat：傳統 CV
+# 這個來源只收這些 label：桶子只認 /detections 的，那邊就算發了桶子也不能拿來對準、放球。
+# blue_fill：score 是藍色佔圓圈的比例、框是圓圈（圓心在畫面正中央，有大有小好幾個）；不是東西，不記進 last_seen
+FILL_LABEL = 'blue_fill'
+MAT_LABELS = ('target_mat', FILL_LABEL)
 
 
 class Perception:
@@ -129,7 +133,7 @@ class Perception:
             return None
         k = self.intrinsics.get(cam.name)
         if source == MAT_SOURCE:
-            detections = [d for d in detections if d[0] == MAT_LABEL]
+            detections = [d for d in detections if d[0] in MAT_LABELS]
         frame = self.frames.setdefault(f'{cam.name}:{source}' if source else cam.name, _Frame())
         frame.seq += 1
         frame.t = stamp
@@ -155,6 +159,8 @@ class Perception:
         out.sort(key=lambda s: -s.score)
         frame.sightings = out
         for s in out:
+            if s.label == FILL_LABEL:
+                continue
             prev = self.last_seen.get(s.label)
             if prev is None or s.t >= prev.t:
                 self.last_seen[s.label] = s

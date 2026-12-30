@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 drop_ball.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→ 前視相機原地轉向對準 drum、鎖住航向，之後不再轉 → 往前走、sway 修左右， 直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
+歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→ 轉回出發的航向、鎖住（之後不再轉）→ 平移到 drum 正前方 → 往前走、sway 修左右，直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點，中央圓圈裡的藍色也要夠多）→ 放球 → 停 → 上鎖。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -11,7 +11,7 @@
 | `min_score` | `0.5` |
 | `bottom_min_score` | `0.35` |
 | `surge` | `0.15` |
-| `blind_s` | `15` |
+| `blind_s` | `20` |
 | `mat_labels` | `target_mat` |
 | `mat_min_score` | `0.5` |
 | `find_step` | `30` |
@@ -23,8 +23,9 @@
 | `avoid_clearance` | `1.2` |
 | `aim_x` | `0` |
 | `aim_y` | `0` |
-| `align_tol` | `3` |
+| `line_tol` | `0.2` |
 | `center_tol` | `0.08` |
+| `fill_min` | `0.8` |
 | `confirm_drop` | `False` |
 | `ready_timeout` | `60` |
 
@@ -33,7 +34,7 @@ flowchart TD
   n0["→ 投球"]:::seq
   n1{{"⏱ 60 s"}}:::dec
   n0 -->|1| n1
-  n2["<b>等就緒（WaitReady）</b><br/>cameras = front/bottom<br/>detections = True"]:::mission
+  n2["<b>等就緒（WaitReady）</b><br/>cameras = front/bottom<br/>detections = True<br/>fill_min = 0.8<br/>labels = blue_drum"]:::mission
   n1 --> n2
   n3["<b>檢查清單（Confirm）</b><br/>檢查清單 4 項"]:::mission
   n0 -->|2| n3
@@ -53,13 +54,13 @@ flowchart TD
   n7 -->|2| n10
   n11(["<b>找 drum（FindDrum）</b>"]):::task
   n10 --> n11
-  n12(["<b>轉向對準 drum（AlignTo）</b><br/>labels = blue_drum<br/>stop_camera = bottom"]):::task
+  n12(["<b>平移到 drum 正前方（LineUp）</b><br/>bearing = @drum_bearing<br/>x = @drum_x<br/>y = @drum_y"]):::task
   n7 -->|3| n12
   n13{{"⏱ 90 s"}}:::dec
   n7 -->|4| n13
-  n14(["<b>接近 drum（ApproachTarget）</b><br/>blind_s = 15"]):::task
+  n14(["<b>往前到 drum（ApproachTarget）</b><br/>blind_start = True<br/>blind_s = 20"]):::task
   n13 --> n14
-  n15(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
+  n15(["<b>停到 drum 正上方（CenterOver）</b><br/>fill_min = 0.8"]):::task
   n7 -->|5| n15
   n16["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
   n7 -->|6| n16

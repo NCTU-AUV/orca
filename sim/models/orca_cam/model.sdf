@@ -9,7 +9,7 @@
   實機的安裝位置還沒量，之後量到再改 pose。
   Gazebo 的影像在 gz topic /orca/camera/image，由 sim/gz_camera_bridge.py 轉成 ROS。
 
-  底部相機：640x480、10 Hz、水平視角 120°（實機底部 USB 相機的規格）。
+  底部相機：640x480、10 Hz、水平視角 70°（模擬設定；實機底部 USB 相機是 120°）。
   裝在壓克力艙底下的中線（z = −0.115 m）、船頭方向 0.1 m，朝正下方（實機位置還沒量）。DVL 在它後面 4 cm、
   往下多 16 cm，會擋住畫面下半部的中間；影像上方 = 船頭、右方 = 右舷
   （src/orca_mission/config/orca.yaml 照這個方向）。gz topic /orca/bottom_camera/image。
@@ -91,7 +91,7 @@
         <material><diffuse>0.15 0.15 0.15 1</diffuse></material>
       </visual>
       <!-- pitch +90°：相機的 +x（光軸）朝下，相機的上方 = 船頭。
-           水平視角 120°（2.0944 rad，實機底部相機的規格），640x480 的垂直視角約 105°。
+           水平視角 70°（1.2217 rad），640x480 的垂直視角約 55°。實機的底部相機規格是 120°，兩邊不一樣。
            模擬是針孔模型、沒有畸變；實機 120° 的鏡頭多半有明顯的桶狀畸變，要校正內參（camera_info）。
            改視角時 bottom_depth、sim/gz_camera_bridge.py 的 BOTTOM_CAMERA_HFOV 要一起改 -->
       <sensor name="bottom_camera" type="camera">
@@ -100,7 +100,7 @@
         <update_rate>10</update_rate>
         <topic>/orca/bottom_camera/image</topic>
         <camera>
-          <horizontal_fov>2.0944</horizontal_fov>
+          <horizontal_fov>1.2217</horizontal_fov>
           <image><width>640</width><height>480</height><format>R8G8B8</format></image>
           <clip><near>0.05</near><far>10</far></clip>
           <visibility_mask>267386879</visibility_mask>
@@ -112,7 +112,7 @@
         <update_rate>10</update_rate>
         <topic>/orca/bottom_camera/depth</topic>
         <camera>
-          <horizontal_fov>2.0944</horizontal_fov>
+          <horizontal_fov>1.2217</horizontal_fov>
           <image><width>320</width><height>240</height><format>R_FLOAT32</format></image>
           <clip><near>0.05</near><far>10</far></clip>
         </camera>

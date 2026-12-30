@@ -1,6 +1,6 @@
 """投球的行為樹（trees/drop_ball.yaml、drop_test.yaml）在平面模型裡跑。
 
-drop_ball：下潛 → 找 drum（轉頭、靠綠墊帶路、往前走再找）→ 前視轉向對準 drum → 接近到底部相機看到 → 停在正上方 → 放球 → 停。
+drop_ball：下潛 → 找 drum（轉頭、靠綠墊帶路、往前走再找）→ 平移到 drum 正前方 → 往前到底部相機看到 → 停在正上方 → 放球 → 停。
 其餘情境：沒對準不放球、放球機構沒就緒、放球失敗。
 
     cd src/orca_mission && python3 -m pytest test/
@@ -13,7 +13,7 @@ import os
 import pytest
 from py_trees.common import Status
 
-from harness import BOTTOM, FRONT, FXB, Done, DrumWorld, FlareWorld, Harness, World
+from harness import BOTTOM, FRONT, FXB, Done, DrumWorld, FlareWorld, Harness, World, blue_fills
 from orca_mission.bt.loader import read
 from orca_mission.perception import MAT_SOURCE, Perception, Sighting
 from orca_mission.snapshot import Snapshot
@@ -34,17 +34,17 @@ def run(world, spec=DROP_BALL, **over):
 
 
 def test_drop_ball_over_drum():
-    """drum 在右前方：轉向、接近、平移到正上方才放，放的位置離 drum 中心 6 cm 內。"""
+    """drum 在右前方：平移到正前方、往前、停到正上方才放，放的位置離 drum 中心 6 cm 內。"""
     w = DrumWorld(drum_xy=(6.0, 1.0))
     h = run(w)
     assert h.status == Status.SUCCESS, h.logs
-    assert h.task_order() == ['Dive', 'FindDrum', 'AlignTo', 'ApproachTarget', 'CenterOver', 'Hold'], h.task_order()
+    assert h.task_order() == ['Dive', 'FindDrum', 'LineUp', 'ApproachTarget', 'CenterOver', 'Hold'], h.task_order()
     assert h.drop_xy is not None and not h.dropper_holding
     miss = math.dist(h.drop_xy, w.drum_xy)
     assert miss < 0.06, f'放球位置離 drum 中心 {miss:.2f} m'     # center_tol 0.08 直徑 ≈ 5 cm
     # 對準完才放：放球那段（沒有執行器在跑）推力都是 0，深度維持
     assert all(c.surge == 0 and c.sway == 0 for t, name, c in h.trace if name == '' and h.armed)
-    assert all(abs(c.target_depth - 0.5) < 1e-9 for t in ('AlignTo', 'ApproachTarget', 'CenterOver')
+    assert all(abs(c.target_depth - 0.5) < 1e-9 for t in ('LineUp', 'ApproachTarget', 'CenterOver')
                for c in h.cmds(t))
     assert h.runner.mode == Mode.FINISH and not h.armed
 
@@ -162,7 +162,7 @@ def test_trees_load_with_overrides():
     found = []
 
     def walk(node):
-        if node['type'] in ('FindDrum', 'AlignTo', 'ApproachTarget', 'CenterOver'):
+        if node['type'] in ('FindDrum', 'LineUp', 'ApproachTarget', 'CenterOver'):
             found.append(node['labels'])
         for c in node.get('children', []):
             walk(c)
@@ -253,9 +253,9 @@ def test_approach_ramps_surge_and_sways_hard_enough():
     """surge 慢慢加上去；drum 偏右時 sway 至少 0.1（推得動），而且往右。"""
     w = DrumWorld(drum_xy=(6.0, 0.6))
     spec = read(DROP_BALL)
-    # 拿掉找 drum 和轉向對準（兩個都會轉），讓接近時 drum 一直偏右（只測 ApproachTarget 的左右修正）
+    # 拿掉找 drum 和平移到正前方，讓接近時 drum 一直偏右（只測 ApproachTarget 的左右修正）
     spec['root']['children'][-1]['children'] = [c for c in spec['root']['children'][-1]['children']
-                                                if c['type'] not in ('AvoidObstacle', 'AlignTo')]
+                                                if c['type'] not in ('AvoidObstacle', 'LineUp')]
     h = Harness(w, read(spec))
     h.run()
     cmds = h.cmds('ApproachTarget')
@@ -410,6 +410,7 @@ class FieldWorld(MatDrumWorld):
         self.drum_range, self.mat_range, self.mat = drum_range, mat_range, mat
         self.poles = FlareWorld(flares or {}, orange_xy=orange_xy, floor=self.floor)
         self.near_orange = math.inf
+        self.track = []
 
     def detect(self):
         boxes = super().detect()                        # 綠墊（兩台）、底部的 drum
@@ -423,25 +424,51 @@ class FieldWorld(MatDrumWorld):
             near = abs(self.mat_xy[0] - 1.0 - self.x) <= self.mat_range
             for k, v in boxes.items():
                 out[(k, MAT_SOURCE)] = [d for d in v if d[0] == 'target_mat' and near]
+        fills = DrumWorld.detect(self)[(BOTTOM.frame_id, MAT_SOURCE)] if self.has_drum else blue_fills(math.inf, 1.0)
+        out[(BOTTOM.frame_id, MAT_SOURCE)] = out.get((BOTTOM.frame_id, MAT_SOURCE), []) + fills
         return out
 
     def step(self, cmd):
         super().step(cmd)
+        self.track.append((self.x, self.y))
         if self.poles.orange_xy:
             self.near_orange = min(self.near_orange, math.dist((self.x, self.y), self.poles.orange_xy))
+
+
+def locked_yaws(h):
+    """開始平移（LineUp 轉回出發的航向之後）到停到正上方，送出的每一個目標航向。"""
+    return [c.target_yaw for _, name, c in h.trace
+            if name in ('ApproachTarget', 'CenterOver') or name == 'LineUp' and c.sway]
 
 
 def assert_dropped(h, w):
     assert h.status == Status.SUCCESS, h.logs
     assert math.dist(h.drop_xy, w.drum_xy) < 0.06, h.logs
-    # 對準之後航向鎖住：接近、停到正上方、放球都是同一個目標航向（對準那一步結束時鎖的）
-    after = [c.target_yaw for t, name, c in h.trace if name in ('ApproachTarget', 'CenterOver')]
+    # 找到之後航向鎖住：平移、往前、停到正上方都是同一個目標航向
+    after = locked_yaws(h)
     assert max(after) - min(after) < 1e-9, (min(after), max(after))
 
 
-@pytest.mark.parametrize('deg', [-85, -40, 60, 100])
-def test_find_drum_outside_view(deg):
-    """一開始 drum 在畫面外：左右轉頭找到，對準後鎖住航向再接近、放球。"""
+@pytest.mark.parametrize('mat', [True, False])
+@pytest.mark.parametrize('deg, dist', [(-60, 5.0), (-40, 4.0), (20, 5.0), (45, 4.0), (70, 4.0), (60, 3.0)])
+def test_sees_drum_slides_in_front_then_goes_forward(deg, dist, mat):
+    """看到藍 drum：轉回出發的航向、平移到它正前方才往前，不會先去綠墊；近到前視看不到時靠推算的位置。"""
+    a = math.radians(deg)
+    xy = (dist * math.cos(a), dist * math.sin(a))
+    w = FieldWorld(drum_xy=xy, mat_xy=(xy[0], 0.0), mat=mat, drum_range=9.0)
+    h = run(w)
+    assert_dropped(h, w)
+    assert h.task_order() == ['Dive', 'FindDrum', 'LineUp', 'ApproachTarget', 'CenterOver', 'Hold'], h.task_order()
+    assert set(locked_yaws(h)) == {0.0}
+    assert all(c.surge == 0 for name in ('FindDrum', 'LineUp') for c in h.cmds(name)), '還沒到正前方就往前了'
+    # 往前走超過 0.3 m 之後，橫向一直都在 drum 正前方（底部相機看到之前還沒開始微調）
+    off = [abs(y - xy[1]) for x, y in w.track if x > 0.3]
+    assert off and max(off) < 0.45, max(off)
+
+
+@pytest.mark.parametrize('deg', [-85, 100])
+def test_drum_beside_or_behind_turns_to_face_it(deg):
+    """drum 在側邊、側後方：平移也到不了正前方，轉過去面對它，再鎖住航向往前。"""
     a = math.radians(deg)
     w = FieldWorld(drum_xy=(4.0 * math.cos(a), 4.0 * math.sin(a)), mat=False)
     h = run(w)
@@ -450,10 +477,12 @@ def test_find_drum_outside_view(deg):
 
 
 def test_find_drum_guided_by_mat():
-    """只看得到綠墊：先開去綠墊，路上看到 drum 就改追 drum。"""
+    """只看得到綠墊：先開去綠墊，路上看到 drum 就轉回來、平移到它正前方再往前。"""
     w = FieldWorld(mat_xy=(8.0, 0.0), drum_xy=(8.0, -2.0))
     h = run(w)
     assert_dropped(h, w)
+    assert 'SweepMat' not in h.task_order() and any(c.sway < 0 for c in h.cmds('LineUp'))
+    assert {c.target_yaw for c in h.cmds('CenterOver')} == {0.0}
     assert any('開去綠墊時 front 看到 blue_drum' in line for line in h.logs), h.logs
 
 
@@ -464,7 +493,7 @@ def test_find_drum_sweeps_mat(side):
     h = run(w)
     assert_dropped(h, w)
     assert any('bottom 掃到 blue_drum' in line for line in h.logs), h.logs
-    assert any('不用轉' in line for line in h.logs), h.logs
+    assert any('不用移' in line for line in h.logs), h.logs
 
 
 def test_find_drum_advances_when_nothing_seen():
@@ -518,9 +547,10 @@ def test_mat_source_does_not_overwrite_or_supply_drums():
     p.on_camera_info('front', 640, 480, [462, 0, 320, 0, 462, 240, 0, 0, 1])
     drum, mat = ('blue_drum', 0.9, 320, 240, 50, 25), ('target_mat', 0.8, 300, 400, 300, 80)
     p.on_detections(1.0, FRONT.frame_id, [drum], lambda t: 0.0)
-    p.on_detections(1.01, FRONT.frame_id, [mat, ('red_drum', 0.9, 100, 240, 50, 25)], lambda t: 0.0, MAT_SOURCE)
+    p.on_detections(1.01, FRONT.frame_id, [mat, ('blue_fill', 0.7, 320, 240, 60, 60), ('red_drum', 0.9, 100, 240, 50, 25)], lambda t: 0.0, MAT_SOURCE)
     snap = Snapshot(now=1.1, frames=p.snapshot())
     assert snap.best(['blue_drum'], 'front') and snap.best(['target_mat'], 'front')
+    assert snap.best(['blue_fill']).score == 0.7
     assert snap.best(['red_drum']) is None and snap.best(['target_mat'], 'bottom') is None
     p.on_detections(1.05, FRONT.frame_id, [], lambda t: 0.0)       # drum 不見了，綠墊還在
     snap = Snapshot(now=1.1, frames=p.snapshot())
@@ -534,3 +564,62 @@ def test_sweep_follows_mat_after_oblique_approach(mat_y, drum_y):
     h = run(w)
     assert_dropped(h, w)
     assert {round(c.target_yaw) for c in h.cmds('CenterOver')} == {0}
+
+
+# ---------- 顏色確認（CenterOver 的 fill_min） ----------
+
+class FakeDrumWorld(DrumWorld):
+    """模型說底部有藍 drum，但畫面中央不夠藍（認錯，或框不準）。fill：中央的藍色比例，None = 沒有人發。"""
+
+    def __init__(self, fill, **kw):
+        super().__init__(drum_xy=(6.0, 0.5), **kw)
+        self.fill = fill
+
+    def detect(self):
+        out = super().detect()
+        key = (BOTTOM.frame_id, MAT_SOURCE)
+        out[key] = [('blue_fill', self.fill, *d[2:]) for d in out[key]]
+        if self.fill is None or self.fill < 0:
+            del out[key]
+        return out
+
+
+def test_center_not_blue_does_not_drop():
+    """框對準了但中央圓圈只有 50% 藍：不放球。"""
+    h = run(FakeDrumWorld(0.5))
+    assert h.status == Status.FAILURE and h.drop_xy is None and h.dropper_holding
+    assert any('中央藍色 50%' in line for line in h.logs), h.logs
+
+
+def test_blue_fill_confirms_drop():
+    w = DrumWorld(drum_xy=(6.0, 0.5))
+    h = run(w)
+    assert h.status == Status.SUCCESS
+    assert any('對準 blue_drum' in line and '中央藍色 100%' in line for line in h.logs), h.logs
+
+
+def test_no_blue_fill_does_not_start_unless_disabled():
+    """沒有人發藍色比例：不開始（還沒解鎖）；fill_min=0 就照舊只看框；投紅的不看藍色比例。"""
+    h = run(FakeDrumWorld(-1), ready_timeout=3)
+    assert h.status == Status.FAILURE and h.runner.mode == Mode.IDLE
+    assert any('收不到底部的藍色比例' in line for line in h.logs), h.logs
+    assert run(FakeDrumWorld(-1), fill_min=0).status == Status.SUCCESS
+    assert run(FakeDrumWorld(-1, label='red_drum'), labels=['red_drum']).status == Status.SUCCESS
+
+
+def test_blue_fill_lost_while_centering_does_not_drop():
+    """對準到一半藍色比例斷了：不當成確認過，不放球。"""
+    w = DrumWorld(drum_xy=(6.0, 0.0))
+    h = Harness(w, read(DROP_BALL))
+    detect = w.detect
+
+    def cut():
+        out = detect()
+        task = h.runner.running()
+        if task is not None and task.name == 'CenterOver':
+            del out[(BOTTOM.frame_id, MAT_SOURCE)]
+        return out
+    w.detect = cut
+    h.run()
+    assert h.status == Status.FAILURE and h.drop_xy is None
+    assert any('收不到藍色比例' in line for line in h.logs), h.logs

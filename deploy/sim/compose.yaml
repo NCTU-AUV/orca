@@ -21,7 +21,7 @@
 #   sim_dropper      放球機構：/ball_dropper/command、set_hold、holding（跟實機 ball_dropper 同一套介面）→ Gazebo 放開球
 #   sim_cameras      Gazebo 的前視、底部相機 → ROS 影像（topic、frame_id 同實機），含水下後處理
 #   object_detector  RF-DETR：影像 → /detections、畫好框的影像（原始、JPEG）
-#   mat_detector     傳統 CV 只找綠墊：影像 → /detections/mat（drop_ball 找 drum 時帶路）
+#   mat_detector     傳統 CV：影像 → /detections/mat（綠墊、底部中央的藍色比例，給 drop_ball）
 #   recorder         每次任務錄一個 rosbag（MCAP），影像只錄畫好框的 JPEG
 #   mission          行為樹決策層（orca_mission）：/detections + mavros 狀態 → /auv_control
 #   gui_tools        鍵盤操控等臨時工具
@@ -194,7 +194,7 @@ services:
       - torch-cache:/root/.cache
     command: [ros2, run, orca_perception, detector]
 
-  # 綠墊（target_mat，RF-DETR 沒有這一類）：傳統 CV，發到 /detections/mat，不會跟 object_detector 的 /detections 混在一起
+  # 綠墊（target_mat，RF-DETR 沒有這一類）、底部畫面中央的藍色比例（blue_fill）：傳統 CV，發到 /detections/mat，不會跟 object_detector 的 /detections 混在一起
   mat_detector:
     image: orca-base
     profiles: [vision]

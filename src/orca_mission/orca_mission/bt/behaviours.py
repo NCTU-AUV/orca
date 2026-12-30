@@ -24,6 +24,7 @@ from py_trees.common import Status as BtStatus
 from ..tasks.avoid import Dodge, gate_lateral, needs_dodge, obstacles, to_ab
 from ..tasks.base import Status as TaskStatus
 from ..tasks.base import _labels
+from ..tasks.drum import fill_label
 from ..vehicle import Command
 
 
@@ -122,8 +123,9 @@ OTHER_CONTROL = '還有別的程式在送 /auv_control（遙控、測試程式�
 
 
 class WaitReady(Leaf):
-    """等到開始條件都成立。逾時用 YAML 的 timeout 設（中斷時會印出還缺什麼）。"""
-    PARAMS = {'cameras': [], 'detections': False, 'disarmed': True, 'dropper': False}
+    """等到開始條件都成立。逾時用 YAML 的 timeout 設（中斷時會印出還缺什麼）。
+    fill_min、labels：同 CenterOver；會用顏色確認時（fill_min > 0、要投藍 drum），也要收得到底部的藍色比例。"""
+    PARAMS = {'cameras': [], 'detections': False, 'disarmed': True, 'dropper': False, 'fill_min': 0.0, 'labels': []}
 
     def missing(self, snap):
         p = self.params
@@ -150,6 +152,10 @@ class WaitReady(Leaf):
                 out.append(f'收不到相機 {cam} 的 camera_info')
         if p['detections'] and snap.now - snap.detections_t > 2.0:
             out.append('收不到 /detections（object_detector 在跑嗎？）')
+        fills = [fill_label(x) for x in _labels(p['labels']) if fill_label(x)] if p['fill_min'] > 0 else []
+        if fills and not snap.sightings(fills, 'bottom', 2.0):
+            out.append('收不到底部的藍色比例（/detections/mat；tools/cv/drum_cv.py --headless --mat-only 在跑嗎？'
+                       '不用顏色確認就加 -p fill_min=0）')
         if p['dropper'] and snap.dropper_holding is not True:
             out.append('放球機構沒回報吸住（/ball_dropper/holding；ball_dropper 在跑嗎？球裝好了嗎？）'
                        if snap.dropper_holding is None else '放球機構是放開的（球裝好、吸住了嗎？）')

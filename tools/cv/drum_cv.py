@@ -11,7 +11,8 @@
   docker compose --profile tools run --rm gui_tools python3 /orca/tools/cv/drum_cv.py \\
     --det-topic /cv/detections --img-prefix /cv/detections
 
-用法 4：只找綠墊，發到 /detections/mat，跟 RF-DETR 同時開（drop_ball 找 drum 時用綠墊帶路；模擬的 mat_detector 服務）：
+用法 4：只找綠墊，發到 /detections/mat，跟 RF-DETR 同時開（drop_ball 找 drum 時用綠墊帶路；模擬的 mat_detector 服務）。
+底部畫面另外發 blue_fill：中央圓圈裡藍色佔多少（drop_ball 用它確認在藍 drum 正上方，見 blue_fill）：
   docker compose --profile tools run --rm gui_tools python3 /orca/tools/cv/drum_cv.py --headless --mat-only
 
 用法 5：離線單圖測試：
@@ -491,6 +492,56 @@ def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None
     )
 
 
+FILL_SIZES = (0.06, 0.09, 0.13, 0.19, 0.28, 0.375, 0.5)     # 圓圈的直徑 / 畫面寬
+
+
+def blue_fill(bgr, params: Optional[DrumCVParams] = None) -> List[Tuple[float, Tuple[int, int, int, int]]]:
+    """畫面正中央的圓圈裡藍桶的顏色佔多少（0～1）→ [(比例, 圓圈的外框)]，每個 FILL_SIZES 一筆，小的在前。
+
+    船在藍桶正上方時圓圈整個是藍的，偏掉就會露出綠墊、池底。要用哪個圓圈由任務端照桶子在畫面裡的大小挑
+    （比桶子小一點的，orca_mission 的 CenterOver），所以跟鏡頭視角、深度無關。
+    不看整個畫面的比例：桶子只要還完整在畫面裡，偏了比例也不會變（2026-12-30 模擬、70° 鏡頭：
+    正中央 0.24，偏 0.3 個直徑還是 0.24）。顏色門檻同底部的藍桶，但不要求看得到綠墊。
+    """
+    import cv2
+    import numpy as np
+
+    p = params or DrumCVParams()
+    h, w = bgr.shape[:2]
+    blurred = cv2.GaussianBlur(bgr, (5, 5), 0)
+    lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
+    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+    bg = blurred[:, :, 0].astype(np.int16) - blurred[:, :, 1].astype(np.int16)
+    blue = (
+        (hsv[:, :, 0] >= p.blue_h_min)
+        & (hsv[:, :, 0] <= p.blue_h_max)
+        & (lab[:, :, 1] >= p.blue_a_min)
+        & (bg >= p.blue_bg_min)
+        & (lab[:, :, 2] <= p.blue_b_max)
+        & (hsv[:, :, 1] >= p.blue_s_min)
+        & (hsv[:, :, 2] >= p.blue_v_min)
+    )
+    yy, xx = np.ogrid[:h, :w]
+    dist2 = (xx - w / 2.0) ** 2 + (yy - h / 2.0) ** 2
+    out = []
+    for size in FILL_SIZES:
+        r = size * w / 2.0
+        box = (int(w / 2 - r), int(h / 2 - r), int(w / 2 + r), int(h / 2 + r))
+        out.append((float(blue[dist2 <= r * r].mean()), box))
+    return out
+
+
+def draw_fill(vis, fills):
+    """底部除錯畫面：每個圓圈和裡面的藍色比例（≥ 80% 畫綠色）。"""
+    import cv2
+
+    for i, (frac, (x1, y1, x2, y2)) in enumerate(fills):
+        color = (0, 255, 0) if frac >= 0.8 else (0, 165, 255)
+        cv2.circle(vis, ((x1 + x2) // 2, (y1 + y2) // 2), (x2 - x1) // 2, color, 1, cv2.LINE_AA)
+        cv2.putText(vis, f'd={x2 - x1}px blue {frac * 100:.0f}%', (8, vis.shape[0] - 10 - 16 * i),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+
+
 def build_mask_vis(bgr, res: CVResult):
     """建立彩色遮罩除錯圖（綠=地毯、藍=藍桶候選、紅=紅桶候選、黃線=ROI/凸包）。"""
     import cv2
@@ -893,6 +944,7 @@ def run_ros(args, init_params: DrumCVParams) -> int:
 
             params = self.get_params()
             raw_res = detect_drums(bgr, mode=mode, params=params, mat_only=args.mat_only)
+            fills = blue_fill(bgr, params) if args.mat_only and mode == 'bottom' else []
             self.counts[mode] += 1
 
             with self.lock:
@@ -906,6 +958,8 @@ def run_ros(args, init_params: DrumCVParams) -> int:
                     _append_det(out, msg.header, 'target_mat', res.mat_score, res.mat_bbox)
                 for det in res.detections:
                     _append_det(out, msg.header, det.label, det.score, det.bbox)
+                for frac, box in fills:         # score 是藍色的比例，框是圓圈
+                    _append_det(out, msg.header, 'blue_fill', frac, box)
                 self.pub_det.publish(out)
 
             pub_raw, pub_jpg, pub_mask_jpg = pubs
@@ -914,6 +968,7 @@ def run_ros(args, init_params: DrumCVParams) -> int:
             want_mask = pub_mask_jpg.get_subscription_count() > 0
             if want_raw or want_jpg:
                 vis = draw_debug(bgr, res, show_masks=False)
+                draw_fill(vis, fills)
                 if want_raw:
                     m = Image()
                     m.header = msg.header

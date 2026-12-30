@@ -66,7 +66,7 @@ from orca_session.session import log_dir as session_log_dir
 from .bt.behaviours import Context
 from .bt.loader import TreeError, build, find_tree, read
 from .localizer import Localizer, OdomConfig, describe_flares
-from .perception import MAT_SOURCE, CameraConfig, Perception
+from .perception import FILL_LABEL, MAT_SOURCE, CameraConfig, Perception
 from .snapshot import Snapshot
 from .task_runner import Mode, TaskRunner
 from .vehicle import Limits, Shaper, SurfaceWatch, VehicleState
@@ -190,7 +190,7 @@ class MissionNode(Node):
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: self.vehicle.on_adapter(self.now()), 10)
         self.create_subscription(Detection2DArray, '/detections', self.on_detections, 10)
-        # 綠墊（傳統 CV，tools/cv/drum_cv.py --mat-only）。沒有人發也能跑，只是找 drum 時沒有綠墊帶路
+        # 綠墊、底部的藍色比例（傳統 CV，tools/cv/drum_cv.py --mat-only）。要不要一定收得到由樹決定（WaitReady 的 fill_min）
         self.create_subscription(Detection2DArray, '/detections/mat',
                                  lambda m: self.on_detections(m, MAT_SOURCE), 10)
         self.create_subscription(Bool, '/kill_switch', lambda m: setattr(self, 'kill', (m.data, self.now())), 10)
@@ -321,7 +321,7 @@ class MissionNode(Node):
         tip = self.tree.root.tip()
         num = lambda v, n: '' if not math.isfinite(v) else round(v, n)
         seen = ' '.join(f'{s.camera}:{s.label}:{s.score:.2f}:{s.offset_x:+.2f}:{s.width:.2f}'
-                        for _, (_, t, ss) in snap.frames.items() if snap.now - t < 0.5 for s in ss)
+                        for _, (_, t, ss) in snap.frames.items() if snap.now - t < 0.5 for s in ss if s.label != FILL_LABEL)
         self.log_row([round(time.time(), 3), tip.name if tip else '', tip.feedback_message if tip else '',
                       snap.mode, snap.armed, num(snap.depth, 4), num(snap.heading, 2),
                       round(c.target_depth, 3), round(c.target_yaw, 2), round(c.surge, 3),
