@@ -5,7 +5,7 @@
 ## 現在的狀態
 
 - 目標：v2 認不出我們自己的資格門，常把門的兩根柱子當成兩根橘色 flare。v3 用修正過的標籤，加上 6,000 張 Blender 合成圖重新訓練。
-- 最終模型是第 15 輪，`checkpoint_best_total.pth` 的 sha256 是 `003530903233c26b3ffa8aefe67f9101b76f0c6cbc6b246f9f069cb6918ea477`。還沒放上 Release。
+- 最終模型是第 15 輪，`checkpoint_best_total.pth` 的 sha256 是 `003530903233c26b3ffa8aefe67f9101b76f0c6cbc6b246f9f069cb6918ea477`，放在 Release [`rfdetr-v3`](https://github.com/NCTU-AUV/orca/releases/tag/rfdetr-v3)。
 - `evaluate.py` 的結果（AP50，完整的在 `result_v3.json`；每一輪的在 `result_epochs.csv`）：
 
 | | valid | v2 | test | v2 | testnored | v2 |
@@ -16,7 +16,7 @@
 
 - 其他類別三組都比 v2 好。**沒過的一項**：`testnored` 的橘 flare。用船上的門檻 0.4 數 354 根：v3 找到 270 根、v2 找到 278 根；認成別的顏色 13 根、9 根；把別的東西誤報成橘 flare 8 次、29 次。要不要放寬這一項還沒決定。
 - `orin` 在 2026-12-30 晚上先裝了第 10 輪的模型來下水，還不是最終版。船上的 v2 備份在 `~/workspace/rfdetr-v2-backup/`。
-- 還沒做：用 2026-12-29 的錄影驗收、放上 Release、換掉 v2。
+- 還沒做：用 2026-12-29 的錄影驗收、換掉 v2（`fetch_weights.sh` 改指向 `rfdetr-v3`）。
 - 轉 TensorRT（FP16）時，第 10 輪的模型第一次轉的引擎沒通過 `check_export.py`（示意圖 `flares-2024.jpg` 的分數差 0.057，上限 0.05），重轉一次就過。`up.sh` 會自己重轉一次。
 
 ## 需要的電腦
