@@ -260,6 +260,10 @@ class ApproachTarget(Task):
     sway 至少 sway_min（約 2 N），小於這個 T200 不出力。
     surge_far > 0：前視看得到 drum、估的距離超過 far_dist 時用這個推力；只要有一次估到 far_dist 以內，或前視
     看不到了，就改用 surge，之後不再加速。距離是照「立在池底的 drum」算的（drum_position），追綠墊時不能用。
+
+    track_yaw：前視看得到目標時不鎖航向，目標航向一直跟著它的絕對方位轉（每一幀修 yaw_gain 倍，不用 sway）；
+    看不到了就鎖住當下的目標航向直走。暫時掉幀後又看到就繼續跟；已經接近（far_dist 以內）而且看不到超過
+    lock_s 秒之後就不再跟：目標已經從畫面下緣出去了，再看到的多半是遠處的別的東西，不能讓船頭轉過去。
     """
 
     @dataclasses.dataclass
@@ -287,9 +291,15 @@ class ApproachTarget(Task):
         far_dist: float = 4.5           # 推算的水平距離超過這個 [m] 算遠（約 3 m 時 drum 從前視畫面下緣出去）
         floor: float = None             # 池深、相機深度補償 [m]；沒給用 config/orca.yaml 的 odometry
         cam_offset: float = None
+        track_yaw: bool = False         # true：前視看得到時航向跟著目標，看不到才鎖住；false：一開始就鎖住
+        yaw_gain: float = 0.2           # 每一幀把目標航向往目標的方位修幾倍（濾掉單幀的誤差）
+        lock_s: float = 1.0             # 接近之後看不到這麼久：鎖死，不再跟
 
     def on_start(self, snap):
         self.yaw = self.hold.target_yaw
+        self.tracking = self.p.track_yaw
+        self.close = False              # 推算離目標 far_dist 以內過
+        self.frame = None               # 上一次拿來修航向的是哪一幀
         self.seen_t = None              # 前視最後一次看到
         self.go_t = None                # 這次開始往前的時間，surge 從這裡 ramp；停下來不往前就重來
         self.near = self.p.surge_far <= 0       # 已經接近（或不用加速）：用 surge
@@ -304,13 +314,14 @@ class ApproachTarget(Task):
 
     def far(self, s, snap):
         """離 drum 還遠，可以開快一點。估不出距離時不算遠。"""
-        if self.near:
+        if self.close or self.p.surge_far <= 0 and not self.p.track_yaw:
             return False
         xy = drum_position(s, snap, self.p.floor, self.p.cam_offset)
         if xy is None:
             return False
         d = math.dist(xy, snap.pose)
-        self.near = d <= self.p.far_dist
+        self.close = d <= self.p.far_dist
+        self.near = self.near or self.close
         self.feedback += f'，約 {d:.1f} m'
         return not self.near
 
@@ -324,7 +335,7 @@ class ApproachTarget(Task):
             below = just_seen(snap, labels, p.stop_camera, p.stop_min_score)    # 前一步剛在底部看到，滑出畫面了
         if below is not None:
             return self.succeed(f'{p.stop_camera} 看到 {below.label}（offset {below.offset_x:+.2f}, '
-                                f'{below.offset_y:+.2f}）', stop)
+                                f'{below.offset_y:+.2f}）' + (f'，航向鎖在 {self.yaw:+.1f}°' if p.track_yaw else ''), stop)
         s = snap.best(labels, p.camera, p.max_age, p.min_score)
         if s is None:
             if self.seen_t is None:
@@ -334,6 +345,8 @@ class ApproachTarget(Task):
                 return stop
             blind = snap.now - self.seen_t
             self.near = self.near or blind > p.max_age
+            if self.close and blind > p.lock_s:
+                self.tracking = False
             self.feedback = f'前視看不到 {blind:.1f} s，直走等 {p.stop_camera} 看到'
             if blind > p.blind_s:
                 return self.fail(f'前視看不到之後走了 {p.blind_s:g} 秒，{p.stop_camera} 還是沒看到', stop)
@@ -343,7 +356,11 @@ class ApproachTarget(Task):
         rel = wrap(s.abs_bearing - self.yaw) if math.isfinite(s.abs_bearing) else s.bearing
         self.feedback = f'{s.label} 方位差 {rel:+.1f}°（{s.score:.2f}）'
         sway = 0.0
-        if self.held(abs(rel) >= p.sway_deadband, snap.now, p.sway_hold_s):
+        if self.tracking:
+            if s.frame != self.frame:
+                self.frame = s.frame
+                self.yaw = wrap(self.yaw + p.yaw_gain * rel)
+        elif self.held(abs(rel) >= p.sway_deadband, snap.now, p.sway_hold_s):
             sway = math.copysign(min(max(p.sway_gain * abs(rel), p.sway_min), p.sway_max), rel)
         if abs(rel) > p.forward_bearing_max:
             self.go_t = None
