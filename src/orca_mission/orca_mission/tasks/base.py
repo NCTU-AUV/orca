@@ -112,6 +112,14 @@ def _labels(v):
     return [v] if isinstance(v, str) else list(v)
 
 
+def just_seen(snap, labels, camera, min_score, within=2.0):
+    """within 秒內 camera 看過 labels 其中之一（不一定還看得到）：最近的那筆，沒有就 None。
+    給「剛在底部相機看到、船還在滑行就換下一個執行器」用：畫面邊緣的目標常常掉幀，不能當成沒看過。"""
+    seen = [s for s in (snap.last_seen.get(label) for label in labels)
+            if s is not None and s.camera == camera and s.score >= min_score and snap.now - s.t < within]
+    return max(seen, key=lambda s: s.t, default=None)
+
+
 def tracked(snap, labels, camera, max_age, min_score, track_min_score, gate, ref, keep=None, skip=()):
     """已經鎖定目標之後找它：分數 ≥ min_score 的照收；分數只有 track_min_score～min_score 的，
     絕對方位（不知道時用拍攝當下的航向 + 方位角）要在 ref ± gate 度內才收。都沒有：None。

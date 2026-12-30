@@ -65,8 +65,8 @@ from orca_session.session import log_dir as session_log_dir
 
 from .bt.behaviours import Context
 from .bt.loader import TreeError, build, find_tree, read
-from .localizer import Localizer, OdomConfig
-from .perception import CameraConfig, Perception
+from .localizer import Localizer, OdomConfig, describe_flares
+from .perception import MAT_SOURCE, CameraConfig, Perception
 from .snapshot import Snapshot
 from .task_runner import Mode, TaskRunner
 from .vehicle import Limits, Shaper, SurfaceWatch, VehicleState
@@ -190,6 +190,9 @@ class MissionNode(Node):
         self.create_subscription(ManualControl, '/mavros/manual_control/send',
                                  lambda m: self.vehicle.on_adapter(self.now()), 10)
         self.create_subscription(Detection2DArray, '/detections', self.on_detections, 10)
+        # 綠墊（傳統 CV，tools/cv/drum_cv.py --mat-only）。沒有人發也能跑，只是找 drum 時沒有綠墊帶路
+        self.create_subscription(Detection2DArray, '/detections/mat',
+                                 lambda m: self.on_detections(m, MAT_SOURCE), 10)
         self.create_subscription(Bool, '/kill_switch', lambda m: setattr(self, 'kill', (m.data, self.now())), 10)
         for cam in cameras:
             self.create_subscription(
@@ -240,15 +243,16 @@ class MissionNode(Node):
             self.say(f'--- 收到 flare 順序：「{m.data}」')
         self.flare_order = m.data
 
-    def on_detections(self, msg):
-        self.detections_t = self.now()
+    def on_detections(self, msg, source=''):
+        if not source:                  # WaitReady 等的是主要的偵測
+            self.detections_t = self.now()
         dets = []
         for d in msg.detections:
             for r in d.results[:1]:
                 dets.append((r.hypothesis.class_id, r.hypothesis.score, d.bbox.center.position.x,
                              d.bbox.center.position.y, d.bbox.size_x, d.bbox.size_y))
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        if self.perception.on_detections(stamp, msg.header.frame_id, dets, self.vehicle.heading_at) is None:
+        if self.perception.on_detections(stamp, msg.header.frame_id, dets, self.vehicle.heading_at, source) is None:
             self.get_logger().warn(f'/detections 的 frame_id「{msg.header.frame_id}」不在 config 的相機裡',
                                    throttle_duration_sec=10.0)
 
@@ -297,6 +301,9 @@ class MissionNode(Node):
         if self.tree.root.status == py_trees.common.Status.RUNNING:
             self.tree.root.stop(py_trees.common.Status.INVALID)     # 正在跑的節點收到 terminate(INVALID)
         self.say(('完成：' if ok else '中止：') + message)
+        seen = describe_flares(self.runner.loc.flare_map())
+        if seen:
+            self.say(f'路上看過的 flare（推算的大概位置，從歸零時的船頭看）：{seen}')
 
     # ---------- /auv_control 20 Hz ----------
 

@@ -1,16 +1,222 @@
-"""投球用的執行器：用前視相機接近 drum（ApproachTarget）、用底部相機停在 drum 正上方（CenterOver）。
+"""投球用的執行器：找 drum（FindDrum）、用前視相機接近 drum（ApproachTarget）、用底部相機停在 drum 正上方（CenterOver）。
 
 行為樹（trees/drop_ball.yaml）：
-  Dive → AlignTo（前視，轉向對準 drum）→ ApproachTarget → CenterOver → DropBall（任務層節點）→ Hold
+  Dive → FindDrum（轉頭找，看不到就靠綠墊帶路）→ AlignTo（前視，轉向對準 drum，之後航向鎖住不再轉）
+  → ApproachTarget → CenterOver → DropBall（任務層節點）→ Hold
 
 底部相機的影像方向（config/orca.yaml）：上方 = 船頭、右方 = 右舷。所以
   目標在畫面上方（offset_y < 0）→ 在船的前方 → surge 往前；目標在畫面右邊 → sway 往右。
 """
 import dataclasses
 import math
+import statistics
 
 from ..vehicle import Command, clamp, wrap
-from .base import Task, _labels
+from .base import Status, Task, _labels, finite_or, just_seen
+from .basic import Cruise
+
+
+class FindDrum(Task):
+    """找 drum：原地左右轉頭，同時找 drum（/detections，RF-DETR）和綠墊（/detections/mat，傳統 CV）。
+
+    - 看到 drum：目標航向設成它的方位，成功；之後的 AlignTo 細修、鎖住航向。
+    - 只看到綠墊：轉向綠墊、鎖住航向開過去（ApproachTarget），到了邊上轉回開始時的航向，
+      往前開到綠墊上（底部畫面裡綠墊過了中間），再用底部相機左右掃（SweepMat）。
+      轉回去是因為左右掃要沿著綠墊的長邊：開始時的航向（過門的方向）跟長邊垂直，斜著開過去的航向不是。
+      開過去的路上前視看到 drum 就停下來、成功，改追 drum；掃的時候底部看到 drum 也成功。
+      整張綠墊掃完都沒有 drum：失敗（不會去別的地方找）。
+    - 都沒看到：轉回開始時的航向往前走 advance_s 秒再掃一輪，最多掃 rounds 輪。走的路上看到 drum 就成功，
+      看到綠墊就停下來從掃描開始。
+    綠墊只拿來帶路：成功的條件一定是看到 drum。沒有人發綠墊時只剩「轉頭、往前走再轉頭」，照樣能找。
+
+    掃描的順序同 FindGate：0、+step、−step、+2·step … 到 ±max_angle，只在停住時看。drum 一看到就結束；
+    看到綠墊之後不用轉完：只有綠墊超出畫面左／右緣時才再往那邊多看一步（drum 可能在畫面外的那一段），
+    挑看得最完整的那次（沒超出畫面的優先，再來框大的）的方位開過去。
+    """
+
+    @dataclasses.dataclass
+    class Params:
+        labels: list = dataclasses.field(default_factory=lambda: ['blue_drum'])
+        mat_labels: list = dataclasses.field(default_factory=lambda: ['target_mat'])
+        camera: str = 'front'
+        stop_camera: str = 'bottom'
+        min_score: float = 0.5
+        stop_min_score: float = 0.35    # 底部相機看 drum 的門檻
+        mat_min_score: float = 0.5
+        max_age: float = 0.5
+        step: float = 30.0              # 每次多轉幾度（前視水平視角：模擬 56°、D435i 69°，30° 有重疊）
+        max_angle: float = 90.0         # 左右最多轉到幾度
+        turn_tol: float = 5.0           # 航向誤差在這以內算轉到了 [deg]
+        settle_s: float = 0.3
+        dwell_s: float = 1.0
+        min_hits: int = 3               # 一次停留中看到幾幀才算
+        turn_timeout: float = 8.0       # 一步轉這麼久還沒轉到：照樣在這裡看
+        surge: float = 0.25             # 開去綠墊、往前走的推力
+        blind_s: float = 15.0           # 前視看不到綠墊之後最多再直走幾秒等底部相機看到
+        onto_surge: float = 0.20        # 轉正之後往前開到綠墊上的推力、最多幾秒（到不了也照樣開始掃）
+        onto_s: float = 10.0
+        sweep_sway: float = 0.20
+        see_s: float = 0.3              # 走的路上連續看到這麼久才停
+        advance_s: float = 6.0          # 都沒看到時往前走幾秒
+        rounds: int = 4                 # 最多掃幾輪
+
+    @classmethod
+    def check(cls, params):
+        for k in ('step', 'max_angle', 'rounds'):
+            if k in params and params[k] <= 0:
+                raise ValueError(f'{k} 要是正數')
+
+    def on_start(self, snap):
+        self.yaw0 = self.hold.target_yaw
+        self.round = 1
+        self.scan(snap)
+
+    # ---------- 掃描 ----------
+
+    def scan(self, snap):
+        n = int(math.floor(self.p.max_angle / self.p.step + 1e-9))
+        self.todo = [0] + [sign * k for k in range(1, n + 1) for sign in (1, -1)]   # 還沒看的方向 [step]
+        self.looked = set()
+        self.mat = None                 # 看得最完整的綠墊：(排序用的鍵, 絕對方位)
+        self.next_look(snap)
+
+    def next_look(self, snap):
+        self.k = self.todo.pop(0)
+        self.looked.add(self.k)
+        self.turn(snap, wrap(self.yaw0 + self.k * self.p.step), 'look')
+
+    def turn(self, snap, yaw, then):
+        """轉到 yaw，停穩之後進 then：'look'（看）、'mat'（開去綠墊）、'onto'（往前開到綠墊上）、'advance'（往前走）。"""
+        self.phase, self.then, self.t_phase = 'turn', then, snap.now
+        self.yaw = yaw
+        self.held(False, snap.now, 0)
+
+    def enter(self, snap, phase):
+        p = self.p
+        self.phase, self.t_phase = phase, snap.now
+        self.held(False, snap.now, 0)
+        self.drums, self.below, self.mats = {}, {}, {}
+        hold = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
+        if phase == 'mat':
+            self.sub = ApproachTarget(labels=p.mat_labels, camera=p.camera, stop_camera=p.stop_camera,
+                                      min_score=p.mat_min_score, stop_min_score=p.mat_min_score,
+                                      max_age=p.max_age, surge=p.surge, blind_s=p.blind_s)
+        elif phase == 'sweep':
+            self.sub = SweepMat(labels=p.labels, mat_labels=p.mat_labels, camera=p.stop_camera,
+                                min_score=p.stop_min_score, mat_min_score=p.mat_min_score, max_age=p.max_age,
+                                sway=p.sweep_sway, initial_dir=0.0)
+        elif phase == 'onto':
+            self.sub = Cruise(seconds=p.onto_s, surge=p.onto_surge)
+        elif phase == 'advance':
+            self.sub = Cruise(seconds=p.advance_s, surge=p.surge)
+        else:
+            return
+        self.sub.start(snap, hold)
+
+    def bearing(self, s):
+        """絕對方位；拍攝當下的航向不知道時用現在的目標航向 + 畫面上的方位。"""
+        return s.abs_bearing if math.isfinite(s.abs_bearing) else wrap(self.yaw + s.bearing)
+
+    def look(self, snap):
+        p = self.p
+        for labels, camera, score, hits in ((p.labels, p.camera, p.min_score, self.drums),
+                                            (p.labels, p.stop_camera, p.stop_min_score, self.below),
+                                            (p.mat_labels, p.camera, p.mat_min_score, self.mats)):
+            s = snap.best(_labels(labels), camera, p.max_age, score)
+            if s is not None and s.t >= self.t_phase:
+                hits.setdefault(s.frame, s)
+        where = f'{self.k * p.step:+.0f}°（第 {self.round}/{p.rounds} 輪）'
+        cmd = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
+        if len(self.below) >= p.min_hits:
+            return self.succeed(f'{p.stop_camera} 看到 {next(iter(self.below.values())).label}，就在下面', cmd)
+        if len(self.drums) >= p.min_hits:
+            ss = list(self.drums.values())
+            yaw = wrap(self.yaw + statistics.median(wrap(self.bearing(s) - self.yaw) for s in ss))
+            return self.succeed(f'看 {where} 時找到 {ss[0].label}：在航向 {yaw:+.1f}°',
+                                Command(0.0, 0.0, self.hold.target_depth, yaw))
+        self.feedback = f'看 {where}：drum {len(self.drums)} 幀、綠墊 {len(self.mats)} 幀'
+        if snap.now - self.t_phase < p.dwell_s:
+            return cmd
+        if len(self.mats) >= p.min_hits:
+            self.saw_mat(list(self.mats.values()))
+        if self.todo:
+            self.next_look(snap)
+        elif self.mat is not None:
+            self.turn(snap, self.mat[1], 'mat')
+        else:
+            return self.next_round(snap, cmd, '都沒看到')
+        return dataclasses.replace(cmd, target_yaw=self.yaw)
+
+    def saw_mat(self, ss):
+        """記下綠墊的方位；接下來只看綠墊超出畫面的那一邊。"""
+        s = ss[-1]
+        left, right = bool(s.offset_x - s.width <= -0.98), bool(s.offset_x + s.width >= 0.98)     # 可能是 np.bool_
+        yaw = wrap(self.yaw + statistics.median(wrap(self.bearing(x) - self.yaw) for x in ss))
+        key = (-(left + right), s.width * s.height)
+        first = self.mat is None
+        if first or key > self.mat[0]:
+            self.mat = (key, yaw)
+        limit = int(math.floor(self.p.max_angle / self.p.step + 1e-9))
+        more = [k for k, cut in ((self.k + 1, right), (self.k - 1, left))
+                if cut and abs(k) <= limit and k not in self.looked]
+        self.todo = more if first else self.todo + [k for k in more if k not in self.todo]
+
+    # ---------- 走 ----------
+
+    def next_round(self, snap, cmd, why):
+        if self.round >= self.p.rounds:
+            return self.fail(f'找了 {self.round} 輪都沒看到 {"/".join(_labels(self.p.labels))}（最後一輪{why}）', cmd)
+        self.round += 1
+        self.turn(snap, self.yaw0, 'advance')
+        return dataclasses.replace(cmd, target_yaw=self.yaw)
+
+    def step(self, snap):
+        p = self.p
+        cmd = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
+        if self.phase == 'turn':
+            err = wrap(snap.heading - self.yaw) if math.isfinite(snap.heading) else math.nan
+            self.feedback = f'轉到 {self.yaw:+.0f}°（第 {self.round}/{p.rounds} 輪）'
+            below = snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
+            if self.then == 'onto' and below is not None:
+                yaw = finite_or(snap.heading, self.yaw)
+                return self.succeed(f'到綠墊上方時 {p.stop_camera} 看到 {below.label}', dataclasses.replace(cmd, target_yaw=yaw))
+            if self.held(abs(err) <= p.turn_tol, snap.now, p.settle_s) or snap.now - self.t_phase > p.turn_timeout:
+                self.enter(snap, self.then)
+            return cmd
+        if self.phase == 'look':
+            return self.look(snap)
+
+        cmd = self.sub.tick(snap)
+        what = {'mat': '開去綠墊', 'onto': '開到綠墊上', 'sweep': '在綠墊上掃', 'advance': f'往前走（第 {self.round}/{p.rounds} 輪）'}[self.phase]
+        self.feedback = f'{what}：{self.sub.feedback}'
+        if self.phase != 'sweep':
+            below = snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
+            drum = below or snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score)
+            mat = self.phase == 'advance' and snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
+            if self.held(bool(drum or mat), snap.now, p.see_s):
+                if drum:
+                    return self.succeed(f'{what}時 {drum.camera} 看到 {drum.label}', cmd)
+                self.scan(snap)         # 看到綠墊：從現在的航向（= 開始時的航向）重新掃，不算一輪
+                return cmd.stopped()
+        if self.phase == 'onto':
+            mat = snap.best(_labels(p.mat_labels), p.stop_camera, p.max_age, p.mat_min_score)
+            if mat is not None and mat.offset_y > -0.5 or self.sub.status != Status.RUNNING:
+                self.enter(snap, 'sweep')
+                return cmd.stopped()
+        if self.sub.status == Status.RUNNING:
+            return cmd
+        if self.phase == 'advance':
+            self.scan(snap)
+        elif self.phase == 'mat' and self.sub.status == Status.SUCCEEDED:
+            self.turn(snap, self.yaw0, 'onto')
+            return dataclasses.replace(cmd.stopped(), target_yaw=self.yaw)
+        elif self.phase == 'mat':
+            return self.next_round(snap, cmd, f'開去綠墊：{self.sub.message}')
+        elif self.sub.status == Status.SUCCEEDED:
+            return self.succeed(self.sub.message, cmd)
+        else:
+            return self.fail(self.sub.message, cmd)
+        return cmd.stopped()
 
 
 class ApproachTarget(Task):
@@ -69,6 +275,8 @@ class ApproachTarget(Task):
         stop = Command(0.0, 0.0, depth, self.yaw)
         labels = _labels(p.labels)
         below = snap.best(labels, p.stop_camera, p.max_age, p.stop_min_score)
+        if below is None and self.go_t is None and self.seen_t is None:
+            below = just_seen(snap, labels, p.stop_camera, p.stop_min_score)    # 前一步剛在底部看到，滑出畫面了
         if below is not None:
             return self.succeed(f'{p.stop_camera} 看到 {below.label}（offset {below.offset_x:+.2f}, '
                                 f'{below.offset_y:+.2f}）', stop)
@@ -197,6 +405,7 @@ class SweepMat(Task):
     微調 surge 讓船維持在 2 m 寬的地毯帶上。
     一旦看到目標持續 confirm_s 秒即停船成功，交棒給 CenterOver 精準對位。
     走到地毯邊緣（target_mat 消失 edge_lost_s 秒）或單程超時就反向，最多折返 max_reversals 次。
+    離開地毯 off_mat_s 秒都沒再看到它就失敗。
     """
 
     @dataclasses.dataclass
@@ -218,6 +427,7 @@ class SweepMat(Task):
         reenter_s: float = 1.5          # 折返後至少過這麼久才允許再觸發邊緣折返
         leg_timeout_s: float = 40.0     # 單程掃描上限（8 m 地毯在 sway 0.2 下約 20~30 s）
         max_reversals: int = 2
+        off_mat_s: float = 12.0         # 離開綠墊這麼久都沒再看到：失敗，不要一直橫移（旁邊可能是池壁）
 
     def on_start(self, snap):
         p = self.p
@@ -260,6 +470,9 @@ class SweepMat(Task):
                 )
         elif self.mat_lost_t is None:
             self.mat_lost_t = snap.now
+
+        if self.mat_lost_t is not None and snap.now - self.mat_lost_t > p.off_mat_s:
+            return self.fail(f'離開綠墊 {p.off_mat_s:g} 秒都沒再看到它', stop)
 
         hit_edge = (
             self.seen_mat_since_rev

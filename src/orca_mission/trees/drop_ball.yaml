@@ -1,5 +1,9 @@
 # 投球（行為樹）。流程圖：drop_ball.md（render_tree 產生）
-# 從看得到 drum 的地方出發：前視相機轉向對準藍色 drum → 接近到底部相機看到 → 停在正上方 → 放球。
+# 找藍色 drum（FindDrum）→ 前視相機轉向對準、鎖住航向 → 接近到底部相機看到 → 停在正上方 → 放球。
+# 出發時不用看得到 drum：原地左右轉頭找，只看到綠墊就先開去綠墊，都沒看到就往前走一段再找。
+# drum 只認 /detections（RF-DETR）；綠墊來自 /detections/mat（tools/cv/drum_cv.py --mat-only，模擬的 mat_detector
+# 服務），只拿來帶路，沒有它也能跑。找的時候往前走，看到橘色 flare 擋路會繞（AvoidObstacle）；
+# 對準 drum 之後（接近、停到正上方）不繞。
 # 需要底部相機（模擬有；實機要裝好、發 /bottom_camera/image_raw、camera_info）和放球機構
 # （實機 ball_dropper、模擬 sim_dropper）。只有 sauvc_final.sdf 有 drum 和球。
 #
@@ -14,7 +18,8 @@
 # 沒對準就不放球：CenterOver 失敗時整棵樹失敗，球還在船上。
 name: drop_ball
 description: >
-  歸零（浮在水面）→ 解鎖 → 下潛 → 前視相機原地轉向對準 drum、鎖住航向 → 往前走、sway 修左右，
+  歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→
+  前視相機原地轉向對準 drum、鎖住航向，之後不再轉 → 往前走、sway 修左右，
   直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
 
 vars:
@@ -28,6 +33,15 @@ vars:
                           # 看不到更多；要更低得先改 threshold（前視、flare 地圖也會收到更多誤判）
   surge: 0.15           # 接近時的前進推力
   blind_s: 15.0         # 前視看不到 drum 之後最多再直走幾秒等底部相機看到（0.5 m 深時模擬實測約 10 秒）
+  mat_labels: [target_mat]  # 帶路用的綠墊
+  mat_min_score: 0.5
+  find_step: 30.0       # 找的時候每次多轉幾度、左右最多轉到幾度
+  find_angle: 90.0
+  find_rounds: 4        # 最多掃幾輪；每輪都沒看到就照開始時的航向往前走 find_advance_s 秒再掃
+  find_advance_s: 6.0
+  find_surge: 0.25      # 找的時候往前走、開去綠墊的推力
+  sweep_sway: 0.20      # 在綠墊上左右掃的推力
+  avoid_clearance: 1.2  # 找的時候繞橘色 flare，同 gate_pass_yaw
   aim_x: 0.0            # 電磁鐵正下方在底部相機畫面的位置（畫面中央 0、右緣／下緣 +1），裝好後在岸上量
   aim_y: 0.0
   align_tol: 3.0        # 轉向對準的門檻 [deg]（drum 在前方 5 m 時約 26 cm）；接近時 sway 會再修
@@ -50,7 +64,7 @@ root:
       name: 檢查清單
       checklist:
         - 球裝在電磁鐵上、吸住了
-        - 船浮在水面、靜止，船頭大致朝向 drum，前視相機看得到要投的 drum
+        - 船浮在水面、靜止，船頭大致朝向 drum 或綠墊那一側（一開始看不到沒關係，會左右轉頭、往前走去找）
         - 繩子綁好，kill switch 在手邊
         - QGC 的 joystick 關閉
 
@@ -59,7 +73,7 @@ root:
 
     - type: Sequence
       name: 下水之後
-      timeout: 240      # 從解鎖後算，整段的上限
+      timeout: 480      # 從解鎖後算，整段的上限（含找 drum）
       children:
         - type: Dive
           name: 下潛
@@ -68,11 +82,34 @@ root:
           stable_s: 2.0
           timeout: 60
 
+        - type: AvoidObstacle
+          name: 閃橘色 flare
+          labels: [orange_flare]
+          clearance: $avoid_clearance
+          surge: $find_surge
+          child:
+            type: FindDrum
+            name: 找 drum
+            labels: $labels
+            mat_labels: $mat_labels
+            min_score: $min_score
+            stop_min_score: $bottom_min_score
+            mat_min_score: $mat_min_score
+            step: $find_step
+            max_angle: $find_angle
+            rounds: $find_rounds
+            advance_s: $find_advance_s
+            surge: $find_surge
+            sweep_sway: $sweep_sway
+
+        # 對準之後航向就鎖住：後面的執行器都沿用這個目標航向，左右只用 sway 修
         - type: AlignTo
           name: 轉向對準 drum
           labels: $labels
           min_score: $min_score
           tol: $align_tol
+          stop_camera: bottom           # 在綠墊上掃到的：drum 已經在下面，不用轉
+          stop_min_score: $bottom_min_score
 
         - type: ApproachTarget
           name: 接近 drum

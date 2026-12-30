@@ -11,7 +11,10 @@
   docker compose --profile tools run --rm gui_tools python3 /orca/tools/cv/drum_cv.py \\
     --det-topic /cv/detections --img-prefix /cv/detections
 
-用法 4：離線單圖測試：
+用法 4：只找綠墊，發到 /detections/mat，跟 RF-DETR 同時開（drop_ball 找 drum 時用綠墊帶路；模擬的 mat_detector 服務）：
+  docker compose --profile tools run --rm gui_tools python3 /orca/tools/cv/drum_cv.py --headless --mat-only
+
+用法 5：離線單圖測試：
   python3 tools/cv/drum_cv.py --image path/to/img.jpg --mode front --out out.jpg --no-gui
 """
 
@@ -301,8 +304,8 @@ def _classify_and_score(
     )
 
 
-def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None) -> CVResult:
-    """對單張 BGR 影像做綠色地毯分割與紅／藍桶偵測。mode 為 'front' 或 'bottom'。"""
+def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None, mat_only: bool = False) -> CVResult:
+    """對單張 BGR 影像做綠色地毯分割與紅／藍桶偵測。mode 為 'front' 或 'bottom'。mat_only：只找地毯，不找桶子。"""
     import cv2
     import numpy as np
 
@@ -324,13 +327,13 @@ def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None
         blurred, lab, hsv, gb, params
     )
     empty_mask = np.zeros((h, w), dtype=np.uint8)
-    if not mat_contours:
+    if mat_only or not mat_contours:
         return CVResult(
             mode=mode,
-            mat_contours=[],
-            mat_hull=None,
-            mat_bbox=None,
-            mat_score=0.0,
+            mat_contours=mat_contours,
+            mat_hull=mat_hull,
+            mat_bbox=mat_bbox,
+            mat_score=mat_score,
             mat_mask=mat_mask,
             mat_hull_mask=mat_hull_mask,
             roi_mask=empty_mask,
@@ -889,7 +892,7 @@ def run_ros(args, init_params: DrumCVParams) -> int:
             bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR) if msg.encoding == 'rgb8' else np.ascontiguousarray(arr)
 
             params = self.get_params()
-            raw_res = detect_drums(bgr, mode=mode, params=params)
+            raw_res = detect_drums(bgr, mode=mode, params=params, mat_only=args.mat_only)
             self.counts[mode] += 1
 
             with self.lock:
@@ -1042,8 +1045,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     ap.add_argument('--front-topic', default='/camera/camera/color/image_raw', help='前視影像 topic')
     ap.add_argument('--bottom-topic', default='/bottom_camera/image_raw', help='底部影像 topic')
-    ap.add_argument('--det-topic', default='/detections', help='發布 Detection2DArray 的 topic')
-    ap.add_argument('--img-prefix', default='/detections', help='發布除錯影像的 topic 前綴')
+    ap.add_argument('--mat-only', action='store_true',
+                    help='只找綠墊、不找桶子，預設改發到 /detections/mat，可以跟 RF-DETR 同時開')
+    ap.add_argument('--det-topic', help='發布 Detection2DArray 的 topic（預設 /detections，--mat-only 時 /detections/mat）')
+    ap.add_argument('--img-prefix', help='發布除錯影像的 topic 前綴（預設同 --det-topic 的預設）')
     ap.add_argument('--no-pub-det', action='store_true', help='只顯示畫面，不發布 /detections')
     ap.add_argument('--no-pub-mat', action='store_true', help='不在 /detections 內發布 target_mat 框')
     ap.add_argument('--headless', action='store_true', help='不開 OpenCV 視窗，僅以 ROS 節點執行')
@@ -1069,6 +1074,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_arg_parser().parse_args()
+    default_topic = '/detections/mat' if args.mat_only else '/detections'
+    args.det_topic = args.det_topic or default_topic
+    args.img_prefix = args.img_prefix or default_topic
     params = DrumCVParams(
         mat_gb_min=args.mat_gb_min,
         mat_a_max=args.mat_a_max,

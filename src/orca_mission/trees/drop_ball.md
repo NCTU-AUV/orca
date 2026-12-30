@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 drop_ball.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖 → 下潛 → 前視相機原地轉向對準 drum、鎖住航向 → 往前走、sway 修左右， 直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
+歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→ 前視相機原地轉向對準 drum、鎖住航向，之後不再轉 → 往前走、sway 修左右， 直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -12,6 +12,15 @@
 | `bottom_min_score` | `0.35` |
 | `surge` | `0.15` |
 | `blind_s` | `15` |
+| `mat_labels` | `target_mat` |
+| `mat_min_score` | `0.5` |
+| `find_step` | `30` |
+| `find_angle` | `90` |
+| `find_rounds` | `4` |
+| `find_advance_s` | `6` |
+| `find_surge` | `0.25` |
+| `sweep_sway` | `0.2` |
+| `avoid_clearance` | `1.2` |
 | `aim_x` | `0` |
 | `aim_y` | `0` |
 | `align_tol` | `3` |
@@ -32,7 +41,7 @@ flowchart TD
   n0 -->|3| n4
   n5["<b>解鎖（Arm）</b><br/>depth = 0.5"]:::mission
   n0 -->|4| n5
-  n6{{"⏱ 240 s"}}:::dec
+  n6{{"⏱ 480 s"}}:::dec
   n0 -->|5| n6
   n7["→ 下水之後"]:::seq
   n6 --> n7
@@ -40,20 +49,24 @@ flowchart TD
   n7 -->|1| n8
   n9(["<b>下潛（Dive）</b><br/>depth = 0.5<br/>tol = 0.05"]):::task
   n8 --> n9
-  n10(["<b>轉向對準 drum（AlignTo）</b><br/>labels = blue_drum"]):::task
+  n10{{"⇆ 看到 orange_flare 就平移閃過"}}:::dec
   n7 -->|2| n10
-  n11{{"⏱ 90 s"}}:::dec
-  n7 -->|3| n11
-  n12(["<b>接近 drum（ApproachTarget）</b><br/>blind_s = 15"]):::task
-  n11 --> n12
-  n13(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
+  n11(["<b>找 drum（FindDrum）</b>"]):::task
+  n10 --> n11
+  n12(["<b>轉向對準 drum（AlignTo）</b><br/>labels = blue_drum<br/>stop_camera = bottom"]):::task
+  n7 -->|3| n12
+  n13{{"⏱ 90 s"}}:::dec
   n7 -->|4| n13
-  n14["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
-  n7 -->|5| n14
-  n15(["<b>停（Hold）</b>"]):::task
-  n7 -->|6| n15
-  n16["<b>上鎖（Finish）</b>"]:::mission
-  n7 -->|7| n16
+  n14(["<b>接近 drum（ApproachTarget）</b><br/>blind_s = 15"]):::task
+  n13 --> n14
+  n15(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
+  n7 -->|5| n15
+  n16["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
+  n7 -->|6| n16
+  n17(["<b>停（Hold）</b>"]):::task
+  n7 -->|7| n17
+  n18["<b>上鎖（Finish）</b>"]:::mission
+  n7 -->|8| n18
   classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
   classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
   classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a

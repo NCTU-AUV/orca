@@ -16,6 +16,9 @@
   要用絕對方位時，先讓船停止轉向再量比較準。
 
 另外保留「各 label 最後一次被看到」的那筆（last_seen），不做任何估測。
+
+偵測可以有好幾個來源（source）：主要的是 /detections（RF-DETR，source 是空字串），另外 /detections/mat 是傳統 CV 只找
+綠墊（tools/cv/drum_cv.py --mat-only，source 'mat'）。每台相機、每個來源各留最新一次，不會互相蓋掉。
 """
 import math
 from dataclasses import dataclass, field
@@ -90,12 +93,16 @@ class _Frame:
     sightings: list = field(default_factory=list)
 
 
+MAT_SOURCE = 'mat'          # /detections/mat：只有綠墊
+MAT_LABEL = 'target_mat'    # 這個來源只收這個 label：桶子只認 /detections 的，那邊就算發了桶子也不能拿來對準、放球
+
+
 class Perception:
     def __init__(self, cameras):
         self.cameras = {c.name: c for c in cameras}
         self.by_frame_id = {c.frame_id: c for c in cameras}
         self.intrinsics = {}                        # name → Intrinsics
-        self.frames = {c.name: _Frame() for c in cameras}
+        self.frames = {c.name: _Frame() for c in cameras}   # 主要來源是相機名稱；其他來源是「相機:來源」
         self.last_seen = {}                         # label → Sighting
         self.uncalibrated = set()                   # camera_info 沒有內參、也沒有標稱視角的相機
 
@@ -114,14 +121,16 @@ class Perception:
         self.intrinsics[camera] = nominal
         return True
 
-    def on_detections(self, stamp, frame_id, detections, heading_at):
+    def on_detections(self, stamp, frame_id, detections, heading_at, source=''):
         """detections：[(label, score, 中心 u, 中心 v, 寬, 高)]（像素）。
         heading_at(t) → 航向 [deg] 或 NaN。回傳換算好的 Sighting 列表；不認得的相機回傳 None。"""
         cam = self.by_frame_id.get(frame_id)
         if cam is None:
             return None
         k = self.intrinsics.get(cam.name)
-        frame = self.frames[cam.name]
+        if source == MAT_SOURCE:
+            detections = [d for d in detections if d[0] == MAT_LABEL]
+        frame = self.frames.setdefault(f'{cam.name}:{source}' if source else cam.name, _Frame())
         frame.seq += 1
         frame.t = stamp
         if k is None:                   # 還沒有內參
@@ -152,17 +161,17 @@ class Perception:
         return out
 
     def snapshot(self):
-        """給 Snapshot 用：每台相機最新一次的偵測（唯讀的 tuple）。"""
+        """給 Snapshot 用：每台相機、每個來源最新一次的偵測（唯讀的 tuple）。"""
         return {name: (f.seq, f.t, tuple(f.sightings)) for name, f in self.frames.items()}
 
 
 def find(frames, now, labels, camera=None, max_age=0.5, min_score=0.0):
     """frames（Perception.snapshot()）裡符合條件的 Sighting，分數高的在前。
-    只看各相機「最新那一次」的偵測，而且要在 max_age 秒內拍的。"""
+    只看各相機、各來源「最新那一次」的偵測，而且要在 max_age 秒內拍的。"""
     labels = {labels} if isinstance(labels, str) else set(labels)
     out = []
     for name, (_, t, sightings) in frames.items():
-        if camera is not None and name != camera:
+        if camera is not None and name.partition(':')[0] != camera:
             continue
         if now - t > max_age:
             continue

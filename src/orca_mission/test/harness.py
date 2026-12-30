@@ -14,6 +14,7 @@
 import dataclasses
 import math
 
+import numpy as np
 import py_trees
 
 from orca_mission.bt.behaviours import Context
@@ -46,7 +47,8 @@ class World:
         self.surged_blind = False   # 還沒看過門就前進過
 
     def detect(self):
-        """這一幀每台相機的偵測：{frame_id: [(label, score, u, v, w, h)]}。"""
+        """這一幀每台相機的偵測：{frame_id: [(label, score, u, v, w, h)]}。
+        鍵也可以是 (frame_id, 來源)，來源同 Perception.on_detections 的 source。"""
         seen = self.see()
         return {FRONT.frame_id: [] if seen is None else [('gate', 0.9, seen[0], CY, seen[1], seen[1] * 0.6)]}
 
@@ -200,8 +202,9 @@ class Harness:
         self.telemetry = telemetry      # False：飛控停止回報深度、航向（測試資料中斷）
         self.vehicle = VehicleState()
         self.perception = Perception([FRONT, BOTTOM])
-        self.perception.on_camera_info('front', W, H, [FX, 0, CX, 0, FX, CY, 0, 0, 1])
-        self.perception.on_camera_info('bottom', W, H, [FXB, 0, CX, 0, FXB, CY, 0, 0, 1])
+        # ROS 的 camera_info.k 是 numpy 陣列：換算出來的 offset、方位是 numpy 的數字，比較的結果是 np.bool_
+        self.perception.on_camera_info('front', W, H, np.array([FX, 0, CX, 0, FX, CY, 0, 0, 1], float))
+        self.perception.on_camera_info('bottom', W, H, np.array([FXB, 0, CX, 0, FXB, CY, 0, 0, 1], float))
         self.dropper_holding = True
         self.drop_xy = None             # 放球時船（電磁鐵）的位置
         self.dropper_cmds = []          # /ball_dropper/command 發過的值（DropBall confirm: false）
@@ -253,7 +256,9 @@ class Harness:
                 self.frames.append((self.t + 0.15, self.t, frame_id, dets))
         while self.frames and self.frames[0][0] <= self.t:
             _, stamp, frame_id, dets = self.frames.pop(0)
-            self.perception.on_detections(stamp, frame_id, dets, self.vehicle.heading_at)
+            frame_id, source = frame_id if isinstance(frame_id, tuple) else (frame_id, '')
+            extra = {'source': source} if source else {}
+            self.perception.on_detections(stamp, frame_id, dets, self.vehicle.heading_at, **extra)
 
     def run(self, max_s=300.0):
         n = 0
