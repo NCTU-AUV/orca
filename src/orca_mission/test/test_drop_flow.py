@@ -265,7 +265,7 @@ def test_approach_ramps_surge_and_sways_hard_enough():
     spec = read(DROP_BALL, {'surge_far': 0, 'track_yaw': False})
     # 拿掉找 drum 和轉向對準（兩個都會轉），讓接近時 drum 一直偏右（只測 ApproachTarget 的左右修正）
     spec['root']['children'][-1]['children'] = [c for c in spec['root']['children'][-1]['children']
-                                                if c['type'] not in ('AvoidObstacle', 'AlignTo')]
+                                                if c['type'] not in ('FindDrum', 'AlignTo')]
     h = Harness(w, read(spec))
     h.run()
     cmds = h.cmds('ApproachTarget')
@@ -583,13 +583,13 @@ def test_no_drum_gives_up_without_drop(kw):
     assert h.runner.mode == Mode.FINISH and not h.armed
 
 
-def test_find_drum_dodges_orange_flare():
-    """往前走找的時候橘色 flare 擋在正前方：繞過去，照樣投到。"""
-    w = FieldWorld(mat_xy=(11.0, 0.0), drum_xy=(11.0, 1.0), orange_xy=(4.0, 0.0))
-    h = run(w)
-    assert 'Dodge' in h.task_order(), h.task_order()
-    assert_dropped(h, w)
-    assert w.near_orange > 0.6, w.near_orange
+def test_does_not_dodge_orange_flare():
+    """往前走找的時候前方有橘色 flare：不繞，送出去的指令跟沒有它時一模一樣。"""
+    kw = dict(mat_xy=(11.0, 0.0), drum_xy=(11.0, 1.0))
+    plain, seen = run(FieldWorld(**kw)), run(FieldWorld(orange_xy=(4.0, 0.0), **kw))
+    assert_dropped(seen, seen.world)
+    assert 'Dodge' not in seen.task_order(), seen.task_order()
+    assert [c for _, _, c in seen.trace] == [c for _, _, c in plain.trace]
 
 
 def test_flares_on_the_way_are_mapped_without_changing_course():

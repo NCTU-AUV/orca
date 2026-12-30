@@ -23,7 +23,6 @@
 | `find_advance_s` | `6` |
 | `find_surge` | `0.25` |
 | `sweep_sway` | `0.2` |
-| `avoid_clearance` | `1.2` |
 | `aim_x` | `0` |
 | `aim_y` | `0` |
 | `align_tol` | `3` |
@@ -53,24 +52,22 @@ flowchart TD
   n7 -->|1| n8
   n9(["<b>下潛（Dive）</b><br/>depth = 0.5<br/>tol = 0.05"]):::task
   n8 --> n9
-  n10{{"⇆ 看到 orange_flare 就平移閃過"}}:::dec
+  n10(["<b>找 drum（FindDrum）</b>"]):::task
   n7 -->|2| n10
-  n11(["<b>找 drum（FindDrum）</b>"]):::task
-  n10 --> n11
-  n12(["<b>轉向對準 drum（AlignTo）</b><br/>labels = blue_drum<br/>stop_camera = bottom"]):::task
-  n7 -->|3| n12
-  n13{{"⏱ 90 s"}}:::dec
-  n7 -->|4| n13
-  n14(["<b>開到 drum（ApproachTarget）</b><br/>surge_far = 0.25<br/>track_yaw = True<br/>blind_s = 20"]):::task
-  n13 --> n14
-  n15(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
-  n7 -->|5| n15
-  n16["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
-  n7 -->|6| n16
-  n17(["<b>停（Hold）</b>"]):::task
-  n7 -->|7| n17
-  n18["<b>上鎖（Finish）</b>"]:::mission
-  n7 -->|8| n18
+  n11(["<b>轉向對準 drum（AlignTo）</b><br/>labels = blue_drum<br/>stop_camera = bottom"]):::task
+  n7 -->|3| n11
+  n12{{"⏱ 90 s"}}:::dec
+  n7 -->|4| n12
+  n13(["<b>開到 drum（ApproachTarget）</b><br/>surge_far = 0.25<br/>track_yaw = True<br/>blind_s = 20"]):::task
+  n12 --> n13
+  n14(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
+  n7 -->|5| n14
+  n15["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
+  n7 -->|6| n15
+  n16(["<b>停（Hold）</b>"]):::task
+  n7 -->|7| n16
+  n17["<b>上鎖（Finish）</b>"]:::mission
+  n7 -->|8| n17
   classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
   classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
   classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a

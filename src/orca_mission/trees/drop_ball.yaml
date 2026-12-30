@@ -5,8 +5,8 @@
 # 出發時不用看得到 drum：原地左右轉頭找，只看到綠墊才先開去綠墊、再左右平移找，都沒看到就往前走一段再找。
 # drum 只認 /detections（RF-DETR）；綠墊來自 /detections/mat（tools/cv/drum_cv.py --mat-only，模擬的 mat_detector
 # 服務），只拿來帶路，沒有它也能跑。放球前可以再用顏色確認（中央圓圈裡的藍色比例，也來自同一支程式）：
-# 預設關閉，-p fill_min=0.8 打開，這時沒有它不會開始。找的時候往前走，看到橘色 flare 擋路會繞（AvoidObstacle）；找到 drum 之後（對準、
-# 開過去、停到正上方）不繞。
+# 預設關閉，-p fill_min=0.8 打開，這時沒有它不會開始。
+# 整段都不閃柱子（包括碰到就 abort 的橘色 flare）：看到的只記進推算位置的地圖，不影響走法。
 # 需要底部相機（模擬有；實機要裝好、發 /bottom_camera/image_raw、camera_info）和放球機構
 # （實機 ball_dropper、模擬 sim_dropper）。只有 sauvc_final.sdf 有 drum 和球。
 #
@@ -47,7 +47,6 @@ vars:
   find_advance_s: 6.0
   find_surge: 0.25      # 找的時候往前走、開去綠墊的推力
   sweep_sway: 0.20      # 在綠墊上左右掃的推力
-  avoid_clearance: 1.2  # 找的時候繞橘色 flare，同 gate_pass_yaw
   aim_x: 0.0            # 電磁鐵正下方在底部相機畫面的位置（畫面中央 0、右緣／下緣 +1），裝好後在岸上量
   aim_y: 0.0
   align_tol: 3.0        # 轉向對準的門檻 [deg]（drum 在前方 5 m 時約 26 cm）；開過去時會再修
@@ -93,25 +92,19 @@ root:
           stable_s: 2.0
           timeout: 60
 
-        - type: AvoidObstacle
-          name: 閃橘色 flare
-          labels: [orange_flare]
-          clearance: $avoid_clearance
+        - type: FindDrum
+          name: 找 drum
+          labels: $labels
+          mat_labels: $mat_labels
+          min_score: $min_score
+          stop_min_score: $bottom_min_score
+          mat_min_score: $mat_min_score
+          step: $find_step
+          max_angle: $find_angle
+          rounds: $find_rounds
+          advance_s: $find_advance_s
           surge: $find_surge
-          child:
-            type: FindDrum
-            name: 找 drum
-            labels: $labels
-            mat_labels: $mat_labels
-            min_score: $min_score
-            stop_min_score: $bottom_min_score
-            mat_min_score: $mat_min_score
-            step: $find_step
-            max_angle: $find_angle
-            rounds: $find_rounds
-            advance_s: $find_advance_s
-            surge: $find_surge
-            sweep_sway: $sweep_sway
+          sweep_sway: $sweep_sway
 
         # 先原地對準再往前。航向不是在這裡鎖的：開過去時（track_yaw）前視看得到就一直跟著轉，看不到才鎖住
         - type: AlignTo
