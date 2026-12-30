@@ -1,11 +1,11 @@
 # 投球（行為樹）。流程圖：drop_ball.md（render_tree 產生）
-# 找藍色 drum（FindDrum）→ 轉回出發的航向、鎖住，平移到 drum 正前方（LineUp）→ 直直往前到底部相機看到
+# 找藍色 drum（FindDrum）→ 轉頭對準它、鎖住航向 → 直接開過去到底部相機看到（遠的時候快、接近就慢）
 # → 停在正上方（中央圓圈裡的藍色比例也要夠）→ 放球。
 # 出發時不用看得到 drum：原地左右轉頭找，只看到綠墊才先開去綠墊、再左右平移找，都沒看到就往前走一段再找。
 # drum 只認 /detections（RF-DETR）；綠墊來自 /detections/mat（tools/cv/drum_cv.py --mat-only，模擬的 mat_detector
 # 服務），只拿來帶路。底部的藍色比例也來自同一支程式：fill_min > 0 時沒有它不會開始；不用顏色確認就
-# -p fill_min=0。找的時候往前走，看到橘色 flare 擋路會繞（AvoidObstacle）；找到 drum 之後（平移、往前、
-# 停到正上方）不繞。
+# -p fill_min=0。找的時候往前走，看到橘色 flare 擋路會繞（AvoidObstacle）；找到 drum 之後（對準、
+# 開過去、停到正上方）不繞。
 # 需要底部相機（模擬有；實機要裝好、發 /bottom_camera/image_raw、camera_info）和放球機構
 # （實機 ball_dropper、模擬 sim_dropper）。只有 sauvc_final.sdf 有 drum 和球。
 #
@@ -21,7 +21,7 @@
 name: drop_ball
 description: >
   歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→
-  轉回出發的航向、鎖住（之後不再轉）→ 平移到 drum 正前方 → 往前走、sway 修左右，直到底部相機看到 drum →
+  前視相機原地轉向對準 drum、鎖住航向（之後不再轉）→ 直接開過去、sway 修左右，直到底部相機看到 drum →
   用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點，中央圓圈裡的藍色也要夠多）→ 放球 → 停 → 上鎖。
 
 vars:
@@ -33,6 +33,8 @@ vars:
                           # （object_detector 的 threshold），所以那個 0.4 可能就是它切掉的，這裡調到 0.4 以下也
                           # 看不到更多；要更低得先改 threshold（前視、flare 地圖也會收到更多誤判）
   surge: 0.15           # 接近時的前進推力
+  surge_far: 0.25       # 離 drum 超過 far_dist [m]（推算）時的前進推力；0 = 一律用 surge
+  far_dist: 4.5
   blind_s: 20.0         # 前視看不到 drum 之後最多再直走幾秒等底部相機看到（0.5 m 深時模擬實測約 10 秒）
   mat_labels: [target_mat]  # 帶路用的綠墊
   mat_min_score: 0.5
@@ -45,7 +47,7 @@ vars:
   avoid_clearance: 1.2  # 找的時候繞橘色 flare，同 gate_pass_yaw
   aim_x: 0.0            # 電磁鐵正下方在底部相機畫面的位置（畫面中央 0、右緣／下緣 +1），裝好後在岸上量
   aim_y: 0.0
-  line_tol: 0.2         # 平移到正前方的門檻 [m]；往前時 sway 會再修
+  align_tol: 3.0        # 轉向對準的門檻 [deg]（drum 在前方 5 m 時約 26 cm）；開過去時 sway 會再修
   center_tol: 0.08      # 正上方的門檻：drum 中心到 aim 的距離 [drum 直徑]，0.08 × 60 cm ≈ 5 cm
   fill_min: 0.8         # 放球前底部畫面中央的圓圈（直徑約 drum 的 3/4）裡藍色至少佔多少；0 = 不用顏色確認。
                         # 2026-12-30 模擬：對準時約 1.0，偏 0.2～0.35 個直徑時約 0.6，再偏就 < 0.2。實機沒量過
@@ -107,24 +109,23 @@ root:
             surge: $find_surge
             sweep_sway: $sweep_sway
 
-        # 航向從這裡鎖住：後面的執行器都沿用這個目標航向，左右只用 sway 修
-        - type: LineUp
-          name: 平移到 drum 正前方
+        # 對準之後航向就鎖住：後面的執行器都沿用這個目標航向，左右只用 sway 修
+        - type: AlignTo
+          name: 轉向對準 drum
           labels: $labels
           min_score: $min_score
+          tol: $align_tol
+          stop_camera: bottom           # 在綠墊上掃到的：drum 已經在下面，不用轉
           stop_min_score: $bottom_min_score
-          bearing: '@drum_bearing'
-          x: '@drum_x'
-          y: '@drum_y'
-          tol: $line_tol
 
         - type: ApproachTarget
-          name: 往前到 drum
-          blind_start: true             # LineUp 已經把 drum 移到正前方；太近的話前視看不到
+          name: 開到 drum
           labels: $labels
           min_score: $min_score
           stop_min_score: $bottom_min_score
           surge: $surge
+          surge_far: $surge_far
+          far_dist: $far_dist
           blind_s: $blind_s
           timeout: 90
 

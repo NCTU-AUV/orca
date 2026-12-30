@@ -16,7 +16,7 @@ import math
 import statistics
 
 from ..vehicle import Command, clamp, wrap
-from .base import Task, _labels, finite_or, tracked
+from .base import Task, _labels, finite_or, just_seen, tracked
 
 
 class FindGate(Task):
@@ -106,6 +106,7 @@ class AlignTo(Task):
     舊的「連續 stable_s 秒」每掉一幀就重算，40 秒都沒對準、整支跳過。
     find_timeout 秒都沒看到：失敗（不會自己轉頭找）。
     give_up_s 秒還沒對準：最近 stable_s 秒內有看到就照樣算成功（往下走），沒有就失敗。
+    stop_camera 有給：這台相機（底部）已經看到目標就直接成功、不轉（已經在目標上方，前視看不到它）。
     track_min_score ≥ 0：開始時的目標航向（前一步 Search 掃到的方位）就是鎖定的方位，分數在
     track_min_score～min_score 之間的框，只收目前目標航向 ± track_gate 度內的（base.tracked）。
     """
@@ -127,6 +128,8 @@ class AlignTo(Task):
         track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         find_timeout: float = 20.0
         give_up_s: float = 40.0
+        stop_camera: str = ''           # 這台相機看到目標就不用對準了；空字串 = 不看
+        stop_min_score: float = 0.35
 
     def on_start(self, snap):
         self.target = self.hold.target_yaw
@@ -141,6 +144,11 @@ class AlignTo(Task):
 
     def step(self, snap):
         p = self.p
+        if p.stop_camera:
+            below = just_seen(snap, _labels(p.labels), p.stop_camera, p.stop_min_score)
+            if below is not None:
+                return self.succeed(f'{p.stop_camera} 已經看到 {below.label}，不用轉',
+                                    Command(0.0, 0.0, self.hold.target_depth, self.hold.target_yaw))
         s = tracked(snap, _labels(p.labels), p.camera, p.max_age, p.min_score, p.track_min_score, p.track_gate,
                     self.target, skip=_labels(p.track_skip))
         timed_out = self.elapsed(snap) > p.give_up_s

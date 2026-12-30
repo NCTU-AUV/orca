@@ -1,8 +1,7 @@
-"""投球用的執行器：找 drum（FindDrum）、平移到 drum 正前方（LineUp）、往前走到 drum（ApproachTarget）、
-用底部相機停在 drum 正上方（CenterOver）。
+"""投球用的執行器：找 drum（FindDrum）、用前視相機接近 drum（ApproachTarget）、用底部相機停在 drum 正上方（CenterOver）。
 
 行為樹（trees/drop_ball.yaml）：
-  Dive → FindDrum（轉頭找，看不到就靠綠墊帶路）→ LineUp（轉回出發的航向、鎖住，平移到 drum 正前方）
+  Dive → FindDrum（轉頭找，看不到就靠綠墊帶路）→ AlignTo（前視，轉向對準 drum，之後航向鎖住不再轉）
   → ApproachTarget → CenterOver → DropBall（任務層節點）→ Hold
 
 底部相機的影像方向（config/orca.yaml）：上方 = 船頭、右方 = 右舷。所以
@@ -14,7 +13,6 @@ import statistics
 
 from ..perception import FILL_LABEL
 from ..vehicle import Command, clamp, wrap
-from .avoid import to_ab
 from .base import Status, Task, _labels, finite_or, just_seen
 from .basic import Cruise
 
@@ -46,12 +44,11 @@ def drum_position(s, snap, floor, cam_offset):
 class FindDrum(Task):
     """找 drum：原地左右轉頭，同時找 drum（/detections，RF-DETR）和綠墊（/detections/mat，傳統 CV）。
 
-    - 看到 drum：成功，目標航向設回開始時的航向；drum 的方位、推算位置寫進 outputs（drum_bearing、drum_x、drum_y，
-      不知道的是 NaN），下一步 LineUp 用平移移到它的正前方。底部看到時留在現在的航向（已經在它上面）。
+    - 看到 drum：目標航向設成它的方位，成功；之後的 AlignTo 細修、鎖住航向。
     - 只看到綠墊：轉向綠墊、鎖住航向開過去（ApproachTarget），到了邊上轉回開始時的航向，
       往前開到綠墊上（底部畫面裡綠墊過了中間），再用底部相機左右掃（SweepMat）。
       轉回去是因為左右掃要沿著綠墊的長邊：開始時的航向（過門的方向）跟長邊垂直，斜著開過去的航向不是。
-      開過去的路上前視看到 drum 就停下來、成功，改去 drum 的正前方；掃的時候底部看到 drum 也成功。
+      開過去的路上前視看到 drum 就停下來、成功，改追 drum；掃的時候底部看到 drum 也成功。
       整張綠墊掃完都沒有 drum：失敗（不會去別的地方找）。
     - 都沒看到：轉回開始時的航向往前走 advance_s 秒再掃一輪，最多掃 rounds 輪。走的路上看到 drum 就成功，
       看到綠墊就停下來從掃描開始。
@@ -87,8 +84,6 @@ class FindDrum(Task):
         see_s: float = 0.3              # 走的路上連續看到這麼久才停
         advance_s: float = 6.0          # 都沒看到時往前走幾秒
         rounds: int = 4                 # 最多掃幾輪
-        floor: float = None             # 池深、相機深度補償 [m]；沒給用 config/orca.yaml 的 odometry
-        cam_offset: float = None
 
     @classmethod
     def check(cls, params):
@@ -147,19 +142,6 @@ class FindDrum(Task):
         """絕對方位；拍攝當下的航向不知道時用現在的目標航向 + 畫面上的方位。"""
         return s.abs_bearing if math.isfinite(s.abs_bearing) else wrap(self.yaw + s.bearing)
 
-    def found(self, snap, s, why, cmd):
-        """成功。s：前視看到的 drum；None：底部看到，留在現在的航向。"""
-        self.outputs = dict.fromkeys(('drum_bearing', 'drum_x', 'drum_y'), math.nan)
-        if s is None:
-            return self.succeed(why, cmd)
-        self.outputs['drum_bearing'] = b = float(self.bearing(s))
-        xy = drum_position(s, snap, self.p.floor, self.p.cam_offset)
-        far = ''
-        if xy is not None:
-            self.outputs.update(drum_x=float(xy[0]), drum_y=float(xy[1]))
-            far = f'、約 {math.dist(xy, snap.pose):.1f} m'
-        return self.succeed(f'{why}：在航向 {b:+.1f}°{far}', dataclasses.replace(cmd, target_yaw=self.yaw0))
-
     def look(self, snap):
         p = self.p
         for labels, camera, score, hits in ((p.labels, p.camera, p.min_score, self.drums),
@@ -171,10 +153,12 @@ class FindDrum(Task):
         where = f'{self.k * p.step:+.0f}°（第 {self.round}/{p.rounds} 輪）'
         cmd = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
         if len(self.below) >= p.min_hits:
-            return self.found(snap, None, f'{p.stop_camera} 看到 {next(iter(self.below.values())).label}，就在下面', cmd)
+            return self.succeed(f'{p.stop_camera} 看到 {next(iter(self.below.values())).label}，就在下面', cmd)
         if len(self.drums) >= p.min_hits:
-            s = sorted(self.drums.values(), key=lambda s: wrap(self.bearing(s) - self.yaw))[len(self.drums) // 2]
-            return self.found(snap, s, f'看 {where} 時找到 {s.label}', cmd)
+            ss = list(self.drums.values())
+            yaw = wrap(self.yaw + statistics.median(wrap(self.bearing(s) - self.yaw) for s in ss))
+            return self.succeed(f'看 {where} 時找到 {ss[0].label}：在航向 {yaw:+.1f}°',
+                                Command(0.0, 0.0, self.hold.target_depth, yaw))
         self.feedback = f'看 {where}：drum {len(self.drums)} 幀、綠墊 {len(self.mats)} 幀'
         if snap.now - self.t_phase < p.dwell_s:
             return cmd
@@ -220,8 +204,7 @@ class FindDrum(Task):
             below = snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
             if self.then == 'onto' and below is not None:
                 yaw = finite_or(snap.heading, self.yaw)
-                return self.found(snap, None, f'到綠墊上方時 {p.stop_camera} 看到 {below.label}',
-                                  dataclasses.replace(cmd, target_yaw=yaw))
+                return self.succeed(f'到綠墊上方時 {p.stop_camera} 看到 {below.label}', dataclasses.replace(cmd, target_yaw=yaw))
             if self.held(abs(err) <= p.turn_tol, snap.now, p.settle_s) or snap.now - self.t_phase > p.turn_timeout:
                 self.enter(snap, self.then)
             return cmd
@@ -237,7 +220,7 @@ class FindDrum(Task):
             mat = self.phase == 'advance' and snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
             if self.held(bool(drum or mat), snap.now, p.see_s):
                 if drum:
-                    return self.found(snap, None if below else drum, f'{what}時 {drum.camera} 看到 {drum.label}', cmd)
+                    return self.succeed(f'{what}時 {drum.camera} 看到 {drum.label}', cmd)
                 self.scan(snap)         # 看到綠墊：從現在的航向（= 開始時的航向）重新掃，不算一輪
                 return cmd.stopped()
         if self.phase == 'onto':
@@ -255,119 +238,10 @@ class FindDrum(Task):
         elif self.phase == 'mat':
             return self.next_round(snap, cmd, f'開去綠墊：{self.sub.message}')
         elif self.sub.status == Status.SUCCEEDED:
-            return self.found(snap, None, self.sub.message, cmd)
+            return self.succeed(self.sub.message, cmd)
         else:
             return self.fail(self.sub.message, cmd)
         return cmd.stopped()
-
-
-class LineUp(Task):
-    """平移到 drum 的正前方：轉回開始時的目標航向、鎖住，只用 sway 左右移，讓 drum 落在船頭正前方。
-
-    bearing、x、y：FindDrum 的 @drum_bearing、@drum_x、@drum_y（zero 框，不知道的是 NaN）。
-    橫向差多少用 drum 的推算位置算：前視看得到時每一幀重新估；看不到時（還在畫面外，或太近、在畫面下緣
-    以下）照推算的船位繼續移。停推之後船還會滑一段，所以看的是「現在停推會停在哪」。
-    橫向差 ≤ tol 持續 stable_s 秒：成功，下一步 ApproachTarget 往前（剩下的由它修）。
-    drum 在側後方（偏離超過 max_side 度）：平移過去它也不會在前面，改成轉過去面對它再鎖住航向。
-    底部相機看到（或剛看到）drum：已經在它上面，直接成功、不轉也不移。
-    沒有推算位置、前視也看不到：往 bearing 那邊移，lost_timeout 秒都沒看到就失敗。
-    give_up_s 秒還沒到：看得到就照樣往前，看不到就失敗。
-    """
-
-    @dataclasses.dataclass
-    class Params:
-        labels: list = dataclasses.field(default_factory=lambda: ['blue_drum'])
-        camera: str = 'front'
-        stop_camera: str = 'bottom'
-        min_score: float = 0.5
-        stop_min_score: float = 0.35
-        max_age: float = 0.5
-        bearing: float = math.nan       # drum 的方位（相對歸零時的航向）[deg]
-        x: float = math.nan             # drum 的推算位置（zero 框）[m]
-        y: float = math.nan
-        max_side: float = 75.0          # 偏離鎖住的航向超過這個 [deg]：改成轉過去面對它
-        turn_tol: float = 5.0           # 轉回來時航向誤差在這以內才開始移 [deg]
-        settle_s: float = 0.3
-        turn_timeout: float = 10.0      # 轉這麼久還沒到：照樣開始移
-        tol: float = 0.2                # 橫向差在這以內算在正前方 [m]
-        stable_s: float = 1.0
-        sway_gain: float = 0.3          # sway = sway_gain × 橫向差 [m]
-        sway_min: float = 0.12          # 要比推進器死區（約 0.09）大，同 CenterGate
-        sway_max: float = 0.3
-        lost_timeout: float = 15.0
-        give_up_s: float = 60.0
-        floor: float = None             # 池深、相機深度補償 [m]、停推後滑行的時間常數 [s]；
-        cam_offset: float = None        # 沒給用 config/orca.yaml 的 odometry
-        tau: float = None
-
-    def on_start(self, snap):
-        p = self.p
-        self.yaw = self.hold.target_yaw
-        self.goal = (p.x, p.y) if math.isfinite(p.x) and math.isfinite(p.y) else None
-        self.below = just_seen(snap, _labels(p.labels), p.stop_camera, p.stop_min_score)
-        rel = wrap(p.bearing - self.yaw) if math.isfinite(p.bearing) else 0.0
-        self.side = math.copysign(1.0, rel) if rel else 0.0
-        self.faced = abs(rel) > p.max_side
-        if self.faced:
-            self.yaw = wrap(p.bearing)
-            self.side = 0.0
-        self.turning = True
-        self.seen_t = snap.now
-        self.prev = None
-        self.v = 0.0                    # 橫向速度（推算）[m/s]
-
-    def step(self, snap):
-        p = self.p
-        stop = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
-        below = self.below or snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
-        if below is not None:
-            yaw = self.hold.target_yaw if self.below else self.yaw
-            return self.succeed(f'{p.stop_camera} 已經看到 {below.label}，不用移', dataclasses.replace(stop, target_yaw=yaw))
-        here = to_ab(snap.pose, self.yaw)
-        if self.prev is not None and snap.now > self.prev[0]:
-            v = (here[1] - self.prev[1]) / (snap.now - self.prev[0])
-            self.v += (v - self.v) * 0.5
-        self.prev = (snap.now, here[1])
-        if self.turning:
-            err = wrap(snap.heading - self.yaw) if math.isfinite(snap.heading) else math.nan
-            self.feedback = f'轉{"去面對 drum" if self.faced else "回出發的航向"} {self.yaw:+.0f}°'
-            if not (self.held(abs(err) <= p.turn_tol, snap.now, p.settle_s) or self.elapsed(snap) > p.turn_timeout):
-                return stop
-            self.turning = False
-            self.held(False, snap.now, 0)
-            self.seen_t = self.t_move = snap.now
-        s = snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score)
-        rel = math.nan
-        if s is not None:
-            self.seen_t = snap.now
-            rel = wrap(s.abs_bearing - self.yaw) if math.isfinite(s.abs_bearing) else s.bearing
-            if abs(rel) > 1.0:
-                self.side = math.copysign(1.0, rel)
-            self.goal = drum_position(s, snap, p.floor, p.cam_offset) or self.goal
-        late = snap.now - self.t_move > p.give_up_s
-        where = f'前視方位差 {rel:+.1f}°' if s is not None else f'前視看不到 {snap.now - self.seen_t:.1f} s'
-        if self.goal is None:           # 不知道在哪：往看過的那一邊移
-            self.feedback = f'平移到 drum 正前方：{where}，不知道距離'
-            if self.held(s is not None and abs(rel) <= 3.0, snap.now, p.stable_s):
-                return self.succeed(f'到 drum 正前方（方位差 {rel:+.1f}°）', stop)
-            if late or snap.now - self.seen_t > p.lost_timeout:
-                return self.fail('沒看到目標，也不知道它在哪', stop)
-            done = s is not None and abs(rel) <= 3.0
-            return stop if done else dataclasses.replace(stop, sway=self.side * p.sway_min)
-        a, b = to_ab(self.goal, self.yaw)
-        ahead, side = a - here[0], b - here[1]
-        left = side - self.v * (p.tau or 0.0)       # 現在停推的話還差多少
-        self.feedback = f'平移到 drum 正前方：還差 {side:+.2f} m（drum 在前方約 {ahead:.1f} m，{where}）'
-        if self.held(abs(side) <= p.tol and abs(left) <= p.tol, snap.now, p.stable_s):
-            return self.succeed(f'到 drum 正前方：橫向差 {side:+.2f} m，前方約 {ahead:.1f} m（{where}）', stop)
-        if late:
-            if s is None:
-                return self.fail(f'{p.give_up_s:g} 秒還沒移到 drum 正前方（還差 {side:+.2f} m）', stop)
-            return self.succeed(f'{p.give_up_s:g} 秒還沒移到正前方（還差 {side:+.2f} m），看得到就照樣往前', stop)
-        if abs(left) <= p.tol / 2:
-            return stop
-        sway = math.copysign(min(max(p.sway_gain * abs(left), p.sway_min), p.sway_max), left)
-        return dataclasses.replace(stop, sway=sway)
 
 
 class ApproachTarget(Task):
@@ -375,8 +249,7 @@ class ApproachTarget(Task):
 
     靠近時目標會從前視畫面的下緣出去、還沒進底部相機的視野（中間有一段兩台都看不到），
     所以前視看不到之後照樣直走，最多 blind_s 秒；這段時間底部相機看到就成功，沒看到就失敗。
-    一開始前視就沒看到：停住等，find_timeout 秒都沒看到就失敗。blind_start：前一步已經確定它就在正前方
-    （LineUp），太近、在前視畫面下緣以下所以看不到，不等，直接往前。
+    一開始前視就沒看到：停住等，find_timeout 秒都沒看到就失敗。
 
     左右修正看目標的「絕對方位相對鎖住的航向」（abs_bearing − 目標航向），不看畫面上的 offset_x：
     船頭被推歪時目標在畫面上會跑掉，但絕對方位不變，sway 不會跟著亂修。2026-11-26 模擬：
@@ -385,6 +258,8 @@ class ApproachTarget(Task):
     surge 也改成 surge_ramp_s 秒內慢慢加上去，減少這一下的偏航。從真的開始往前的那一刻算起：等目標出現、
     方位差太大只平移的時候推力是 0，不能算進去，不然一往前就是全速。
     sway 至少 sway_min（約 2 N），小於這個 T200 不出力。
+    surge_far > 0：前視看得到 drum、估的距離超過 far_dist 時用這個推力；只要有一次估到 far_dist 以內，或前視
+    看不到了，就改用 surge，之後不再加速。距離是照「立在池底的 drum」算的（drum_position），追綠墊時不能用。
     """
 
     @dataclasses.dataclass
@@ -407,21 +282,37 @@ class ApproachTarget(Task):
                                         # 絕對方位會短暫算錯）
         forward_bearing_max: float = 10.0   # 方位差超過這個 [deg] 先停下來平移，不往前
         blind_s: float = 10.0
-        blind_start: bool = False
         find_timeout: float = 10.0
+        surge_far: float = 0.0          # 離 drum 還遠時的前進推力；0 = 一律用 surge
+        far_dist: float = 4.5           # 推算的水平距離超過這個 [m] 算遠（約 3 m 時 drum 從前視畫面下緣出去）
+        floor: float = None             # 池深、相機深度補償 [m]；沒給用 config/orca.yaml 的 odometry
+        cam_offset: float = None
 
     def on_start(self, snap):
         self.yaw = self.hold.target_yaw
-        self.seen_t = snap.now if self.p.blind_start else None      # 前視最後一次看到
-        self.first = True
+        self.seen_t = None              # 前視最後一次看到
         self.go_t = None                # 這次開始往前的時間，surge 從這裡 ramp；停下來不往前就重來
+        self.near = self.p.surge_far <= 0       # 已經接近（或不用加速）：用 surge
 
-    def ramped_surge(self, snap):
+    def ramped_surge(self, snap, far=False):
         if self.go_t is None:
             self.go_t = snap.now
+        top = self.p.surge_far if far else self.p.surge
         if self.p.surge_ramp_s <= 0:
-            return self.p.surge
-        return self.p.surge * min(1.0, (snap.now - self.go_t) / self.p.surge_ramp_s)
+            return top
+        return top * min(1.0, (snap.now - self.go_t) / self.p.surge_ramp_s)
+
+    def far(self, s, snap):
+        """離 drum 還遠，可以開快一點。估不出距離時不算遠。"""
+        if self.near:
+            return False
+        xy = drum_position(s, snap, self.p.floor, self.p.cam_offset)
+        if xy is None:
+            return False
+        d = math.dist(xy, snap.pose)
+        self.near = d <= self.p.far_dist
+        self.feedback += f'，約 {d:.1f} m'
+        return not self.near
 
     def step(self, snap):
         p = self.p
@@ -429,8 +320,7 @@ class ApproachTarget(Task):
         stop = Command(0.0, 0.0, depth, self.yaw)
         labels = _labels(p.labels)
         below = snap.best(labels, p.stop_camera, p.max_age, p.stop_min_score)
-        first, self.first = self.first, False
-        if below is None and (first or self.go_t is None and self.seen_t is None):
+        if below is None and self.go_t is None and self.seen_t is None:
             below = just_seen(snap, labels, p.stop_camera, p.stop_min_score)    # 前一步剛在底部看到，滑出畫面了
         if below is not None:
             return self.succeed(f'{p.stop_camera} 看到 {below.label}（offset {below.offset_x:+.2f}, '
@@ -443,6 +333,7 @@ class ApproachTarget(Task):
                     return self.fail('前視沒看到目標')
                 return stop
             blind = snap.now - self.seen_t
+            self.near = self.near or blind > p.max_age
             self.feedback = f'前視看不到 {blind:.1f} s，直走等 {p.stop_camera} 看到'
             if blind > p.blind_s:
                 return self.fail(f'前視看不到之後走了 {p.blind_s:g} 秒，{p.stop_camera} 還是沒看到', stop)
@@ -458,7 +349,7 @@ class ApproachTarget(Task):
             self.go_t = None
             surge = 0.0
         else:
-            surge = self.ramped_surge(snap)
+            surge = self.ramped_surge(snap, self.far(s, snap))
         return Command(surge, sway, depth, self.yaw)
 
 

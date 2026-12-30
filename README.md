@@ -71,7 +71,7 @@ deploy/mission.sh gate_pass              # 過門：列檢查清單、按 Enter�
 deploy/mission.sh gate_pass_yaw --delay 90   # 過門，下潛後先轉頭找門、平移到門前面；倒數 90 秒
 deploy/mission.sh gate_pass -p depth=0.5     # -p 覆寫任務的參數，可以寫很多次
 deploy/mission.sh qual_video             # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
-deploy/mission.sh drop_ball              # 投球：轉頭找藍 drum（看不到就往前走再找），平移到它正前方再往前、放球
+deploy/mission.sh drop_ball              # 投球：轉頭找藍 drum（看不到就往前走再找），對準後直接開過去放球
 deploy/mission.sh drop_test              # 水下放球測試：下潛、停、放球，不用相機
 deploy/mission.sh flare_hit              # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
 
