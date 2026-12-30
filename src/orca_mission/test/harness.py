@@ -14,6 +14,7 @@
 import dataclasses
 import math
 
+import numpy as np
 import py_trees
 
 from orca_mission.bt.behaviours import Context
@@ -26,7 +27,7 @@ from orca_mission.vehicle import Command, Limits, Shaper, VehicleState, wrap
 
 DT = 0.05
 W, H, FX, CX, CY = 640, 480, 462.0, 320.0, 240.0
-FXB = (W / 2) / math.tan(math.radians(60.0))      # 底部相機：水平視角 120°（同 sim/models/orca_cam）
+FXB = (W / 2) / math.tan(math.radians(35.0))      # 底部相機：水平視角 70°（同 sim/models/orca_cam）
 GATE_W = 1.5
 SPEED = 1.5         # 推力 1.0 時的速度 [m/s]（surge 0.2 → 0.3 m/s）
 FRONT = CameraConfig('front', 'front_frame', '/front/camera_info')
@@ -46,7 +47,8 @@ class World:
         self.surged_blind = False   # 還沒看過門就前進過
 
     def detect(self):
-        """這一幀每台相機的偵測：{frame_id: [(label, score, u, v, w, h)]}。"""
+        """這一幀每台相機的偵測：{frame_id: [(label, score, u, v, w, h)]}。
+        鍵也可以是 (frame_id, 來源)，來源同 Perception.on_detections 的 source。"""
         seen = self.see()
         return {FRONT.frame_id: [] if seen is None else [('gate', 0.9, seen[0], CY, seen[1], seen[1] * 0.6)]}
 
@@ -84,13 +86,32 @@ class World:
 
 
 DRUM_D, DRUM_H = 0.6, 0.3
+FILL_D = (0.06, 0.09, 0.13, 0.19, 0.28, 0.375, 0.5)     # 圓圈直徑 / 畫面寬（tools/cv/drum_cv.py 的 FILL_SIZES）
+
+
+def blue_fills(off, r):
+    """畫面中央各個圓圈裡藍色的比例，偵測的格式。off：藍 drum 的圓心離畫面中央幾 px；r：它的半徑 [px]。"""
+    out = []
+    for size in FILL_D:
+        q = size * W / 2
+        if off >= q + r:
+            a = 0.0
+        elif off <= abs(q - r):
+            a = min(1.0, (r / q) ** 2)
+        else:
+            c1 = math.acos((off * off + q * q - r * r) / (2 * off * q))
+            c2 = math.acos((off * off + r * r - q * q) / (2 * off * r))
+            tri = 0.5 * math.sqrt((-off + q + r) * (off + q - r) * (off - q + r) * (off + q + r))
+            a = (q * q * c1 + r * r * c2 - tri) / (math.pi * q * q)
+        out.append(('blue_fill', a, CX, CY, 2 * q, 2 * q))
+    return out
 
 
 class DrumWorld(World):
     """池底（floor 深）有一個 drum（直徑 60 cm、高 30 cm），沒有門。
 
     前視相機：drum 中心投影到畫面，太近（< 0.3 m）或出畫面就看不到。
-    底部相機：光軸朝下、水平視角 120°，畫面上方 = 船頭、右方 = 右舷；drum 口的中心在畫面內就看得到。
+    底部相機：光軸朝下、水平視角 70°，畫面上方 = 船頭、右方 = 右舷；drum 口的中心在畫面內就看得到。
     """
 
     def __init__(self, drum_xy=(6.0, 0.5), floor=2.0, label='blue_drum', **kw):
@@ -101,7 +122,7 @@ class DrumWorld(World):
         c, s = math.cos(math.radians(self.yaw)), math.sin(math.radians(self.yaw))
         dx, dy = self.drum_xy[0] - self.x, self.drum_xy[1] - self.y
         fwd, right = dx * c + dy * s, -dx * s + dy * c
-        out = {FRONT.frame_id: [], BOTTOM.frame_id: []}
+        out = {FRONT.frame_id: [], BOTTOM.frame_id: [], (BOTTOM.frame_id, 'mat'): blue_fills(math.inf, 1.0)}
         down = self.floor - DRUM_H / 2 - self.depth
         if fwd > 0.3:
             u, v, w = CX + FX * right / fwd, CY + FX * down / fwd, FX * DRUM_D / fwd
@@ -110,6 +131,8 @@ class DrumWorld(World):
         h = self.floor - DRUM_H - self.depth          # 相機到 drum 口
         if h > 0.1:
             u, v, w = CX + FXB * right / h, CY - FXB * fwd / h, FXB * DRUM_D / h
+            if self.label == 'blue_drum':
+                out[(BOTTOM.frame_id, 'mat')] = blue_fills(math.hypot(u - CX, v - CY), w / 2)
             if 0 <= u <= W and 0 <= v <= H:
                 out[BOTTOM.frame_id].append((self.label, 0.9, u, v, w, w))
         return out
@@ -201,8 +224,9 @@ class Harness:
         self.telemetry = telemetry      # False：飛控停止回報深度、航向（測試資料中斷）
         self.vehicle = VehicleState()
         self.perception = Perception([FRONT, BOTTOM])
-        self.perception.on_camera_info('front', W, H, [FX, 0, CX, 0, FX, CY, 0, 0, 1])
-        self.perception.on_camera_info('bottom', W, H, [FXB, 0, CX, 0, FXB, CY, 0, 0, 1])
+        # ROS 的 camera_info.k 是 numpy 陣列：換算出來的 offset、方位是 numpy 的數字，比較的結果是 np.bool_
+        self.perception.on_camera_info('front', W, H, np.array([FX, 0, CX, 0, FX, CY, 0, 0, 1], float))
+        self.perception.on_camera_info('bottom', W, H, np.array([FXB, 0, CX, 0, FXB, CY, 0, 0, 1], float))
         self.dropper_holding = True
         self.drop_xy = None             # 放球時船（電磁鐵）的位置
         self.dropper_cmds = []          # /ball_dropper/command 發過的值（DropBall confirm: false）
@@ -254,7 +278,9 @@ class Harness:
                 self.frames.append((self.t + 0.15, self.t, frame_id, dets))
         while self.frames and self.frames[0][0] <= self.t:
             _, stamp, frame_id, dets = self.frames.pop(0)
-            self.perception.on_detections(stamp, frame_id, dets, self.vehicle.heading_at)
+            frame_id, source = frame_id if isinstance(frame_id, tuple) else (frame_id, '')
+            extra = {'source': source} if source else {}
+            self.perception.on_detections(stamp, frame_id, dets, self.vehicle.heading_at, **extra)
 
     def run(self, max_s=300.0):
         n = 0

@@ -44,6 +44,12 @@ class MapEntry:
     t: float
 
 
+def describe_flares(flare_map):
+    """flare 地圖 → 給人看的一行；沒看過任何 flare 是空字串。"""
+    return '；'.join(f'{label} {"前" if x >= 0 else "後"} {abs(x):.1f} m、{"右" if y >= 0 else "左"} {abs(y):.1f} m（{n} 次）'
+                    for label, (x, y, n) in sorted(flare_map.items()))
+
+
 class Localizer:
     def __init__(self, cfg=None):
         self.cfg = cfg or OdomConfig()

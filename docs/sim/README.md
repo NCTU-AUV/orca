@@ -68,7 +68,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 產生的世界檔在 `sim/worlds/generated/`（不進 git），由 [`tools/sim/start_at.py`](../../tools/sim/start_at.py)、[`tools/sim/layout.py`](../../tools/sim/layout.py) 產生。換了出發位置時，樹有 `arena_origin` 變數的話 `mission.sh` 會自動帶上這次的位置。
 
 - 每個世界的原點都是船的出發位置（水面 z = 0，往下為負，船頭 +x）。道具的擺放、尺寸、計分事件見 [world-2027.md](world-2027.md)。
-- 有道具的世界，船都是 `models/orca_cam`：`models/orca` 原封不動併入，多一顆前視相機（640×480、15 Hz、水平視角 55.7°，跟實機 D435i 彩色的 `camera_info` 一致）、一顆朝下的底部相機（640×480、10 Hz、水平視角 120°，跟實機底部相機的規格一樣；影像上方 = 船頭），以及碰撞外框（只用來判斷碰撞，不算浮力）。指令看世界檔有沒有 `model://orca_cam` 決定要不要起相機和偵測。
+- 有道具的世界，船都是 `models/orca_cam`：`models/orca` 原封不動併入，多一顆前視相機（640×480、15 Hz、水平視角 55.7°，跟實機 D435i 彩色的 `camera_info` 一致）、一顆朝下的底部相機（640×480、10 Hz、水平視角 70°；實機底部相機的規格是 120°；影像上方 = 船頭），以及碰撞外框（只用來判斷碰撞，不算浮力）。指令看世界檔有沒有 `model://orca_cam` 決定要不要起相機和偵測。
 
 ## 服務
 
@@ -109,7 +109,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `gate_pass_yaw` | 過門：下潛後原地轉 yaw 找門，找到後轉回歸零時的航向鎖住，往門那邊 sway 平移到門正前方、接近、盲走過門就上浮（沒有 U-turn）；找不到門就往前走一段再找；看到橘色 flare 擋路就繞過 | 決賽（預設深度 1.0 m，照池深 2 m 訂的）。資格賽門要 `-p depth=0.3`，較淺的池子約設「池深 − 1.0」 |
 | `smoke_test` | 動作測試：下潛 → 右轉 90° → 往前 → 轉回 0° → 浮上 → 上鎖 | `--world pool`，不需要相機 |
 | `qual_video` | 資格影片：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等 kill switch。距離用推算位置 | 資格賽（預設），不需要相機 |
-| `drop_ball` | 投球：前視對準藍 drum → 接近到底部相機看到 → 停在正上方 → 放球 | `--start drum` |
+| `drop_ball` | 投球：找藍 drum（轉頭、靠綠墊帶路）→ 前視轉頭對準、鎖住航向 → 直接開過去到底部相機看到 → 停在正上方 → 放球（`-p fill_min=0.8`：放球前再確認中央是藍色，預設關閉）。綠墊和藍色比例由 `mat_detector` 服務（`drum_cv.py --mat-only`）發到 `/detections/mat`，`mission.sh` 會一起開 | `--start drum` |
 | `drop_ball_mat` | 投球：前視先對準綠墊、走到上方，再左右平移用底部相機找 drum。給傳統 CV（`tools/cv/drum_cv.py`）用的，RF-DETR 沒有綠墊（`target_mat`）這一類 | `--start before_drop`。要另開終端機跑 `drum_cv.py`（用法見它的檔頭）。`mission.sh` 會起 RF-DETR，兩個預設都發到 `/detections`、會混在一起，要停掉 `object_detector` |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `--world final`（只有它有球） |
 | `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare，每支的撞法跟 `flare_single` 一樣 | `--start drop`。2026-12-30 固定佈局、`--seed 8` 各跑一次：三支都照順序撞掉（60＋60 分），約 190 秒 |

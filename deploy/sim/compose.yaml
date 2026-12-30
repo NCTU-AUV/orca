@@ -21,6 +21,7 @@
 #   sim_dropper      放球機構：/ball_dropper/command、set_hold、holding（跟實機 ball_dropper 同一套介面）→ Gazebo 放開球
 #   sim_cameras      Gazebo 的前視、底部相機 → ROS 影像（topic、frame_id 同實機），含水下後處理
 #   object_detector  RF-DETR：影像 → /detections、畫好框的影像（原始、JPEG）
+#   mat_detector     傳統 CV：影像 → /detections/mat（綠墊、底部中央的藍色比例，給 drop_ball）
 #   recorder         每次任務錄一個 rosbag（MCAP），影像只錄畫好框的 JPEG
 #   mission          行為樹決策層（orca_mission）：/detections + mavros 狀態 → /auv_control
 #   gui_tools        鍵盤操控等臨時工具
@@ -193,6 +194,22 @@ services:
       - torch-cache:/root/.cache
     command: [ros2, run, orca_perception, detector]
 
+  # 綠墊（target_mat，RF-DETR 沒有這一類）、底部畫面中央的藍色比例（blue_fill）：傳統 CV，發到 /detections/mat，不會跟 object_detector 的 /detections 混在一起
+  mat_detector:
+    image: orca-base
+    profiles: [vision]
+    network_mode: host
+    ipc: host
+    init: true
+    environment:
+      <<: *ros-env
+      FASTRTPS_DEFAULT_PROFILES_FILE: /orca/docker/fastdds-shm.xml   # 同 sim_cameras
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../tools:/orca/tools:ro
+      - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
+    command: [python3, -u, /orca/tools/cv/drum_cv.py, --headless, --mat-only]
+
   # 把 topic 錄成 rosbag（MCAP），一個資料夾一次任務：mission.sh 跑樹前開、樹結束且船浮上水面後停，
   # 存在 logs/bag/<樹>_<時間>/，跟 logs/mission/<樹>_<時間>.csv 同名（mission.sh sim --no-record 不錄）。
   # 影像只錄畫好框的 JPEG（/detections/image/compressed、/detections/bottom_image/compressed），
@@ -218,7 +235,7 @@ services:
       - -c
       - >-
         exec ros2 bag record -a -s mcap
-        -x '^(/camera/camera/color/image_raw.*|/bottom_camera/image_raw.*|/detections/image|/detections/bottom_image)$$'
+        -x '^(/camera/camera/color/image_raw.*|/bottom_camera/image_raw.*|/detections/image|/detections/bottom_image|/detections/mat/(bottom_)?image(_masks.*)?)$$'
         -o /bags/$${BAG_NAME:-$$(date +%Y%m%d_%H%M%S)}
 
   # 行為樹決策層。不隨 up 啟動，用 deploy/mission.sh sim 或：

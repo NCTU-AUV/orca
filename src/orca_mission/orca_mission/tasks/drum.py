@@ -1,16 +1,247 @@
-"""投球用的執行器：用前視相機接近 drum（ApproachTarget）、用底部相機停在 drum 正上方（CenterOver）。
+"""投球用的執行器：找 drum（FindDrum）、用前視相機接近 drum（ApproachTarget）、用底部相機停在 drum 正上方（CenterOver）。
 
 行為樹（trees/drop_ball.yaml）：
-  Dive → AlignTo（前視，轉向對準 drum）→ ApproachTarget → CenterOver → DropBall（任務層節點）→ Hold
+  Dive → FindDrum（轉頭找，看不到就靠綠墊帶路）→ AlignTo（前視，轉向對準 drum，之後航向鎖住不再轉）
+  → ApproachTarget → CenterOver → DropBall（任務層節點）→ Hold
 
 底部相機的影像方向（config/orca.yaml）：上方 = 船頭、右方 = 右舷。所以
   目標在畫面上方（offset_y < 0）→ 在船的前方 → surge 往前；目標在畫面右邊 → sway 往右。
 """
 import dataclasses
 import math
+import statistics
 
+from ..perception import FILL_LABEL
 from ..vehicle import Command, clamp, wrap
-from .base import Task, _labels
+from .base import Status, Task, _labels, finite_or, just_seen
+from .basic import Cruise
+
+DRUM_H = 0.3            # drum 的高度、盆底半徑 [m]（估距離用）
+DRUM_R = 0.26
+
+
+def drum_position(s, snap, floor, cam_offset):
+    """前視看到的 drum（立在池底）在 zero 框的位置 (x, y)；估不出來：None。
+
+    用框的下緣（盆底靠船這一側）的俯角和相機離池底的高度算前方距離；下緣出了畫面改用上緣（盆口）。
+    距離沿著光軸算，再用方位角算左右，所以 drum 在畫面旁邊時也對。
+    """
+    cam = snap.depth + cam_offset
+    if not s.clip_bottom and s.elev_bottom < -1.0:
+        z = (floor - cam) / math.tan(math.radians(-s.elev_bottom)) + DRUM_R
+    elif not s.clip_top and s.elev_top < -1.0:
+        z = (floor - DRUM_H - cam) / math.tan(math.radians(-s.elev_top)) - DRUM_R
+    else:
+        return None
+    head = s.heading if math.isfinite(s.heading) else snap.heading
+    if not (0.0 < z < 20.0 and math.isfinite(head)):
+        return None
+    right = z * math.tan(math.radians(s.bearing))
+    c, sn = math.cos(math.radians(head)), math.sin(math.radians(head))
+    return snap.pose[0] + z * c - right * sn, snap.pose[1] + z * sn + right * c
+
+
+class FindDrum(Task):
+    """找 drum：原地左右轉頭，同時找 drum（/detections，RF-DETR）和綠墊（/detections/mat，傳統 CV）。
+
+    - 看到 drum：目標航向設成它的方位，成功；之後的 AlignTo 細修、鎖住航向。
+    - 只看到綠墊：轉向綠墊、鎖住航向開過去（ApproachTarget），到了邊上轉回開始時的航向，
+      往前開到綠墊上（底部畫面裡綠墊過了中間），再用底部相機左右掃（SweepMat）。
+      轉回去是因為左右掃要沿著綠墊的長邊：開始時的航向（過門的方向）跟長邊垂直，斜著開過去的航向不是。
+      開過去的路上前視看到 drum 就停下來、成功，改追 drum；掃的時候底部看到 drum 也成功。
+      整張綠墊掃完都沒有 drum：失敗（不會去別的地方找）。
+    - 都沒看到：轉回開始時的航向往前走 advance_s 秒再掃一輪，最多掃 rounds 輪。走的路上看到 drum 就成功，
+      看到綠墊就停下來從掃描開始。
+    綠墊只拿來帶路：成功的條件一定是看到 drum。沒有人發綠墊時只剩「轉頭、往前走再轉頭」，照樣能找。
+
+    掃描的順序同 FindGate：0、+step、−step、+2·step … 到 ±max_angle，只在停住時看。drum 一看到就結束；
+    看到綠墊之後不用轉完：只有綠墊超出畫面左／右緣時才再往那邊多看一步（drum 可能在畫面外的那一段），
+    挑看得最完整的那次（沒超出畫面的優先，再來框大的）的方位開過去。
+    """
+
+    @dataclasses.dataclass
+    class Params:
+        labels: list = dataclasses.field(default_factory=lambda: ['blue_drum'])
+        mat_labels: list = dataclasses.field(default_factory=lambda: ['target_mat'])
+        camera: str = 'front'
+        stop_camera: str = 'bottom'
+        min_score: float = 0.5
+        stop_min_score: float = 0.35    # 底部相機看 drum 的門檻
+        mat_min_score: float = 0.5
+        max_age: float = 0.5
+        step: float = 30.0              # 每次多轉幾度（前視水平視角：模擬 56°、D435i 69°，30° 有重疊）
+        max_angle: float = 90.0         # 左右最多轉到幾度
+        turn_tol: float = 5.0           # 航向誤差在這以內算轉到了 [deg]
+        settle_s: float = 0.3
+        dwell_s: float = 1.0
+        min_hits: int = 3               # 一次停留中看到幾幀才算
+        turn_timeout: float = 8.0       # 一步轉這麼久還沒轉到：照樣在這裡看
+        surge: float = 0.25             # 開去綠墊、往前走的推力
+        blind_s: float = 15.0           # 前視看不到綠墊之後最多再直走幾秒等底部相機看到
+        onto_surge: float = 0.20        # 轉正之後往前開到綠墊上的推力、最多幾秒（到不了也照樣開始掃）
+        onto_s: float = 10.0
+        sweep_sway: float = 0.20
+        see_s: float = 0.3              # 走的路上連續看到這麼久才停
+        advance_s: float = 6.0          # 都沒看到時往前走幾秒
+        rounds: int = 4                 # 最多掃幾輪
+
+    @classmethod
+    def check(cls, params):
+        for k in ('step', 'max_angle', 'rounds'):
+            if k in params and params[k] <= 0:
+                raise ValueError(f'{k} 要是正數')
+
+    def on_start(self, snap):
+        self.yaw0 = self.hold.target_yaw
+        self.round = 1
+        self.scan(snap)
+
+    # ---------- 掃描 ----------
+
+    def scan(self, snap):
+        n = int(math.floor(self.p.max_angle / self.p.step + 1e-9))
+        self.todo = [0] + [sign * k for k in range(1, n + 1) for sign in (1, -1)]   # 還沒看的方向 [step]
+        self.looked = set()
+        self.mat = None                 # 看得最完整的綠墊：(排序用的鍵, 絕對方位)
+        self.next_look(snap)
+
+    def next_look(self, snap):
+        self.k = self.todo.pop(0)
+        self.looked.add(self.k)
+        self.turn(snap, wrap(self.yaw0 + self.k * self.p.step), 'look')
+
+    def turn(self, snap, yaw, then):
+        """轉到 yaw，停穩之後進 then：'look'（看）、'mat'（開去綠墊）、'onto'（往前開到綠墊上）、'advance'（往前走）。"""
+        self.phase, self.then, self.t_phase = 'turn', then, snap.now
+        self.yaw = yaw
+        self.held(False, snap.now, 0)
+
+    def enter(self, snap, phase):
+        p = self.p
+        self.phase, self.t_phase = phase, snap.now
+        self.held(False, snap.now, 0)
+        self.drums, self.below, self.mats = {}, {}, {}
+        hold = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
+        if phase == 'mat':
+            self.sub = ApproachTarget(labels=p.mat_labels, camera=p.camera, stop_camera=p.stop_camera,
+                                      min_score=p.mat_min_score, stop_min_score=p.mat_min_score,
+                                      max_age=p.max_age, surge=p.surge, blind_s=p.blind_s)
+        elif phase == 'sweep':
+            self.sub = SweepMat(labels=p.labels, mat_labels=p.mat_labels, camera=p.stop_camera,
+                                min_score=p.stop_min_score, mat_min_score=p.mat_min_score, max_age=p.max_age,
+                                sway=p.sweep_sway, initial_dir=0.0)
+        elif phase == 'onto':
+            self.sub = Cruise(seconds=p.onto_s, surge=p.onto_surge)
+        elif phase == 'advance':
+            self.sub = Cruise(seconds=p.advance_s, surge=p.surge)
+        else:
+            return
+        self.sub.start(snap, hold)
+
+    def bearing(self, s):
+        """絕對方位；拍攝當下的航向不知道時用現在的目標航向 + 畫面上的方位。"""
+        return s.abs_bearing if math.isfinite(s.abs_bearing) else wrap(self.yaw + s.bearing)
+
+    def look(self, snap):
+        p = self.p
+        for labels, camera, score, hits in ((p.labels, p.camera, p.min_score, self.drums),
+                                            (p.labels, p.stop_camera, p.stop_min_score, self.below),
+                                            (p.mat_labels, p.camera, p.mat_min_score, self.mats)):
+            s = snap.best(_labels(labels), camera, p.max_age, score)
+            if s is not None and s.t >= self.t_phase:
+                hits.setdefault(s.frame, s)
+        where = f'{self.k * p.step:+.0f}°（第 {self.round}/{p.rounds} 輪）'
+        cmd = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
+        if len(self.below) >= p.min_hits:
+            return self.succeed(f'{p.stop_camera} 看到 {next(iter(self.below.values())).label}，就在下面', cmd)
+        if len(self.drums) >= p.min_hits:
+            ss = list(self.drums.values())
+            yaw = wrap(self.yaw + statistics.median(wrap(self.bearing(s) - self.yaw) for s in ss))
+            return self.succeed(f'看 {where} 時找到 {ss[0].label}：在航向 {yaw:+.1f}°',
+                                Command(0.0, 0.0, self.hold.target_depth, yaw))
+        self.feedback = f'看 {where}：drum {len(self.drums)} 幀、綠墊 {len(self.mats)} 幀'
+        if snap.now - self.t_phase < p.dwell_s:
+            return cmd
+        if len(self.mats) >= p.min_hits:
+            self.saw_mat(list(self.mats.values()))
+        if self.todo:
+            self.next_look(snap)
+        elif self.mat is not None:
+            self.turn(snap, self.mat[1], 'mat')
+        else:
+            return self.next_round(snap, cmd, '都沒看到')
+        return dataclasses.replace(cmd, target_yaw=self.yaw)
+
+    def saw_mat(self, ss):
+        """記下綠墊的方位；接下來只看綠墊超出畫面的那一邊。"""
+        s = ss[-1]
+        left, right = bool(s.offset_x - s.width <= -0.98), bool(s.offset_x + s.width >= 0.98)     # 可能是 np.bool_
+        yaw = wrap(self.yaw + statistics.median(wrap(self.bearing(x) - self.yaw) for x in ss))
+        key = (-(left + right), s.width * s.height)
+        first = self.mat is None
+        if first or key > self.mat[0]:
+            self.mat = (key, yaw)
+        limit = int(math.floor(self.p.max_angle / self.p.step + 1e-9))
+        more = [k for k, cut in ((self.k + 1, right), (self.k - 1, left))
+                if cut and abs(k) <= limit and k not in self.looked]
+        self.todo = more if first else self.todo + [k for k in more if k not in self.todo]
+
+    # ---------- 走 ----------
+
+    def next_round(self, snap, cmd, why):
+        if self.round >= self.p.rounds:
+            return self.fail(f'找了 {self.round} 輪都沒看到 {"/".join(_labels(self.p.labels))}（最後一輪{why}）', cmd)
+        self.round += 1
+        self.turn(snap, self.yaw0, 'advance')
+        return dataclasses.replace(cmd, target_yaw=self.yaw)
+
+    def step(self, snap):
+        p = self.p
+        cmd = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
+        if self.phase == 'turn':
+            err = wrap(snap.heading - self.yaw) if math.isfinite(snap.heading) else math.nan
+            self.feedback = f'轉到 {self.yaw:+.0f}°（第 {self.round}/{p.rounds} 輪）'
+            below = snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
+            if self.then == 'onto' and below is not None:
+                yaw = finite_or(snap.heading, self.yaw)
+                return self.succeed(f'到綠墊上方時 {p.stop_camera} 看到 {below.label}', dataclasses.replace(cmd, target_yaw=yaw))
+            if self.held(abs(err) <= p.turn_tol, snap.now, p.settle_s) or snap.now - self.t_phase > p.turn_timeout:
+                self.enter(snap, self.then)
+            return cmd
+        if self.phase == 'look':
+            return self.look(snap)
+
+        cmd = self.sub.tick(snap)
+        what = {'mat': '開去綠墊', 'onto': '開到綠墊上', 'sweep': '在綠墊上掃', 'advance': f'往前走（第 {self.round}/{p.rounds} 輪）'}[self.phase]
+        self.feedback = f'{what}：{self.sub.feedback}'
+        if self.phase != 'sweep':
+            below = snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
+            drum = below or snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score)
+            mat = self.phase == 'advance' and snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
+            if self.held(bool(drum or mat), snap.now, p.see_s):
+                if drum:
+                    return self.succeed(f'{what}時 {drum.camera} 看到 {drum.label}', cmd)
+                self.scan(snap)         # 看到綠墊：從現在的航向（= 開始時的航向）重新掃，不算一輪
+                return cmd.stopped()
+        if self.phase == 'onto':
+            mat = snap.best(_labels(p.mat_labels), p.stop_camera, p.max_age, p.mat_min_score)
+            if mat is not None and mat.offset_y > -0.5 or self.sub.status != Status.RUNNING:
+                self.enter(snap, 'sweep')
+                return cmd.stopped()
+        if self.sub.status == Status.RUNNING:
+            return cmd
+        if self.phase == 'advance':
+            self.scan(snap)
+        elif self.phase == 'mat' and self.sub.status == Status.SUCCEEDED:
+            self.turn(snap, self.yaw0, 'onto')
+            return dataclasses.replace(cmd.stopped(), target_yaw=self.yaw)
+        elif self.phase == 'mat':
+            return self.next_round(snap, cmd, f'開去綠墊：{self.sub.message}')
+        elif self.sub.status == Status.SUCCEEDED:
+            return self.succeed(self.sub.message, cmd)
+        else:
+            return self.fail(self.sub.message, cmd)
+        return cmd.stopped()
 
 
 class ApproachTarget(Task):
@@ -27,6 +258,8 @@ class ApproachTarget(Task):
     surge 也改成 surge_ramp_s 秒內慢慢加上去，減少這一下的偏航。從真的開始往前的那一刻算起：等目標出現、
     方位差太大只平移的時候推力是 0，不能算進去，不然一往前就是全速。
     sway 至少 sway_min（約 2 N），小於這個 T200 不出力。
+    surge_far > 0：前視看得到 drum、估的距離超過 far_dist 時用這個推力；只要有一次估到 far_dist 以內，或前視
+    看不到了，就改用 surge，之後不再加速。距離是照「立在池底的 drum」算的（drum_position），追綠墊時不能用。
     """
 
     @dataclasses.dataclass
@@ -50,18 +283,36 @@ class ApproachTarget(Task):
         forward_bearing_max: float = 10.0   # 方位差超過這個 [deg] 先停下來平移，不往前
         blind_s: float = 10.0
         find_timeout: float = 10.0
+        surge_far: float = 0.0          # 離 drum 還遠時的前進推力；0 = 一律用 surge
+        far_dist: float = 4.5           # 推算的水平距離超過這個 [m] 算遠（約 3 m 時 drum 從前視畫面下緣出去）
+        floor: float = None             # 池深、相機深度補償 [m]；沒給用 config/orca.yaml 的 odometry
+        cam_offset: float = None
 
     def on_start(self, snap):
         self.yaw = self.hold.target_yaw
         self.seen_t = None              # 前視最後一次看到
         self.go_t = None                # 這次開始往前的時間，surge 從這裡 ramp；停下來不往前就重來
+        self.near = self.p.surge_far <= 0       # 已經接近（或不用加速）：用 surge
 
-    def ramped_surge(self, snap):
+    def ramped_surge(self, snap, far=False):
         if self.go_t is None:
             self.go_t = snap.now
+        top = self.p.surge_far if far else self.p.surge
         if self.p.surge_ramp_s <= 0:
-            return self.p.surge
-        return self.p.surge * min(1.0, (snap.now - self.go_t) / self.p.surge_ramp_s)
+            return top
+        return top * min(1.0, (snap.now - self.go_t) / self.p.surge_ramp_s)
+
+    def far(self, s, snap):
+        """離 drum 還遠，可以開快一點。估不出距離時不算遠。"""
+        if self.near:
+            return False
+        xy = drum_position(s, snap, self.p.floor, self.p.cam_offset)
+        if xy is None:
+            return False
+        d = math.dist(xy, snap.pose)
+        self.near = d <= self.p.far_dist
+        self.feedback += f'，約 {d:.1f} m'
+        return not self.near
 
     def step(self, snap):
         p = self.p
@@ -69,6 +320,8 @@ class ApproachTarget(Task):
         stop = Command(0.0, 0.0, depth, self.yaw)
         labels = _labels(p.labels)
         below = snap.best(labels, p.stop_camera, p.max_age, p.stop_min_score)
+        if below is None and self.go_t is None and self.seen_t is None:
+            below = just_seen(snap, labels, p.stop_camera, p.stop_min_score)    # 前一步剛在底部看到，滑出畫面了
         if below is not None:
             return self.succeed(f'{p.stop_camera} 看到 {below.label}（offset {below.offset_x:+.2f}, '
                                 f'{below.offset_y:+.2f}）', stop)
@@ -80,6 +333,7 @@ class ApproachTarget(Task):
                     return self.fail('前視沒看到目標')
                 return stop
             blind = snap.now - self.seen_t
+            self.near = self.near or blind > p.max_age
             self.feedback = f'前視看不到 {blind:.1f} s，直走等 {p.stop_camera} 看到'
             if blind > p.blind_s:
                 return self.fail(f'前視看不到之後走了 {p.blind_s:g} 秒，{p.stop_camera} 還是沒看到', stop)
@@ -95,8 +349,13 @@ class ApproachTarget(Task):
             self.go_t = None
             surge = 0.0
         else:
-            surge = self.ramped_surge(snap)
+            surge = self.ramped_surge(snap, self.far(s, snap))
         return Command(surge, sway, depth, self.yaw)
+
+
+def fill_label(label):
+    """這種 drum 的顏色比例在 /detections/mat 叫什麼；沒有就是空字串（目前只有藍色）。"""
+    return FILL_LABEL if label == 'blue_drum' else ''
 
 
 class CenterOver(Task):
@@ -113,6 +372,11 @@ class CenterOver(Task):
     看不到目標時往最後看到的方向慢慢移（seek_effort）：畫面邊緣的偵測分數比較低、常常掉，停在原地
     會一直卡在邊緣（2026-11-26 模擬實測：邊緣 0.4～0.7，正下方 0.9 以上）。
     lost_timeout 秒都沒看到失敗。give_up_s 秒還沒對準也失敗（不在沒對準時放球）。
+
+    fill_min > 0：放球前再用顏色確認一次。底部畫面中央的圓圈裡，藍色要佔 fill_min 以上（/detections/mat 的
+    blue_fill，tools/cv/drum_cv.py），跟「誤差 ≤ tol」同時成立滿 stable_s 秒才算對準；收不到比例就不算。
+    圓圈挑直徑不超過框寬 fill_size 倍的最大那個，所以跟鏡頭視角、深度無關。只有藍 drum 有這個比例，
+    投別的 drum 時不看。圓圈在畫面正中央：aim_x、aim_y 偏很多（超過半徑的一成多）時比例會變低，要調低 fill_min。
     """
 
     @dataclasses.dataclass
@@ -133,6 +397,8 @@ class CenterOver(Task):
         seek_effort: float = 0.08       # 看不到時往最後看到的方向移的推力
         lost_timeout: float = 8.0
         give_up_s: float = 60.0
+        fill_min: float = 0.0           # 中央圓圈裡藍色至少佔多少（0～1）；0 = 不看顏色
+        fill_size: float = 0.75         # 圓圈直徑最多是 drum 框寬的幾倍
 
     def on_start(self, snap):
         self.yaw = self.hold.target_yaw
@@ -143,6 +409,17 @@ class CenterOver(Task):
                   if s is not None and s.camera == self.p.camera and snap.now - s.t < 2.0]
         s = max(recent, key=lambda s: s.t, default=None)
         self.last_err = (s.offset_x, s.offset_y) if s else None
+
+    def fill(self, snap, s):
+        """中央圓圈裡藍色的比例（0～1）；不用看：None，收不到：NaN。"""
+        p = self.p
+        if p.fill_min <= 0 or not fill_label(s.label):
+            return None
+        rings = snap.sightings([fill_label(s.label)], p.camera, p.max_age, 0.0)
+        if not rings:
+            return math.nan
+        small = [r for r in rings if r.width <= p.fill_size * s.width]
+        return max(small, key=lambda r: r.width).score if small else min(rings, key=lambda r: r.width).score
 
     def effort(self, offset, err_d):
         """一軸的推力：offset 是畫面上的偏移（決定方向、大小），err_d 是這軸的誤差 [drum 直徑]。"""
@@ -179,11 +456,13 @@ class CenterOver(Task):
         dy = ey / (2.0 * s.height) if s.height > 0 else math.inf
         err = math.hypot(dx, dy)
         cm = err * p.target_size * 100
-        self.feedback = f'{s.label} 誤差 {err:.3f} 直徑（約 {cm:.0f} cm；x {dx:+.3f}、y {dy:+.3f}）'
-        if self.held(err <= p.tol, snap.now, p.stable_s):
-            return self.succeed(f'對準 {s.label}，誤差 {err:.3f} 直徑（約 {cm:.0f} cm）', stop)
+        fill = self.fill(snap, s)
+        blue = '' if fill is None else '，收不到藍色比例' if math.isnan(fill) else f'，中央藍色 {fill * 100:.0f}%'
+        self.feedback = f'{s.label} 誤差 {err:.3f} 直徑（約 {cm:.0f} cm；x {dx:+.3f}、y {dy:+.3f}）{blue}'
+        if self.held(err <= p.tol and (fill is None or fill >= p.fill_min), snap.now, p.stable_s):
+            return self.succeed(f'對準 {s.label}，誤差 {err:.3f} 直徑（約 {cm:.0f} cm）{blue}', stop)
         if self.elapsed(snap) > p.give_up_s:
-            return self.fail(f'{p.give_up_s:g} 秒內沒對準（誤差約 {cm:.0f} cm）', stop)
+            return self.fail(f'{p.give_up_s:g} 秒內沒對準（誤差約 {cm:.0f} cm{blue}）', stop)
         if err <= p.tol:
             return stop
         return Command(-self.effort(ey, dy), self.effort(ex, dx), depth, self.yaw)
@@ -197,6 +476,7 @@ class SweepMat(Task):
     微調 surge 讓船維持在 2 m 寬的地毯帶上。
     一旦看到目標持續 confirm_s 秒即停船成功，交棒給 CenterOver 精準對位。
     走到地毯邊緣（target_mat 消失 edge_lost_s 秒）或單程超時就反向，最多折返 max_reversals 次。
+    離開地毯 off_mat_s 秒都沒再看到它就失敗。
     """
 
     @dataclasses.dataclass
@@ -218,6 +498,7 @@ class SweepMat(Task):
         reenter_s: float = 1.5          # 折返後至少過這麼久才允許再觸發邊緣折返
         leg_timeout_s: float = 40.0     # 單程掃描上限（8 m 地毯在 sway 0.2 下約 20~30 s）
         max_reversals: int = 2
+        off_mat_s: float = 12.0         # 離開綠墊這麼久都沒再看到：失敗，不要一直橫移（旁邊可能是池壁）
 
     def on_start(self, snap):
         p = self.p
@@ -260,6 +541,9 @@ class SweepMat(Task):
                 )
         elif self.mat_lost_t is None:
             self.mat_lost_t = snap.now
+
+        if self.mat_lost_t is not None and snap.now - self.mat_lost_t > p.off_mat_s:
+            return self.fail(f'離開綠墊 {p.off_mat_s:g} 秒都沒再看到它', stop)
 
         hit_edge = (
             self.seen_mat_since_rev

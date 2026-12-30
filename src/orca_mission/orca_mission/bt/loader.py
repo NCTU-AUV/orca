@@ -16,7 +16,7 @@
 - 裝飾：Timeout（seconds）、Retry（times）、Inverter、ForceSuccess、AvoidObstacle（參數都可以不給，
   見 bt/behaviours.py）→ child
 - 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall、WaitOrder、PickFlare、MarkHit（bt/behaviours.py）
-- 執行器：Hold、Dive、TurnTo、Cruise、CruiseDistance、AlignTo、CenterGate、ApproachGate、ApproachTarget、SweepMat、
+- 執行器：Hold、Dive、TurnTo、Cruise、CruiseDistance、AlignTo、CenterGate、ApproachGate、FindDrum、ApproachTarget、SweepMat、
   CenterOver、ScanFor、Search、ApproachFlare、GoToPoint（tasks/）
 任何節點都可以加：
 - name：顯示的名字（預設是 type）
