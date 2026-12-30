@@ -17,6 +17,7 @@
 #   ball_dropper     放球的電磁鐵（GPIO）：/ball_dropper/command、set_hold → 吸住／放開，回報 /ball_dropper/holding
 #   recorder         全程把所有 topic 錄成 rosbag（MCAP），錄進目前場次
 #   marker_log       把標記（/session/marker）寫進目前場次的 markers.csv
+#   stable_boxes     穩定的偵測框：漏看一兩幀不會閃 → /detections/stable，recorder 會一起錄。只聽、只記，任務程式不讀它
 #   checks           持續檢查上面這些有沒有接好、有沒有在送資料（checks.py），./up.sh、./mission.sh 直接問它，不用每次重查
 #   foxglove         foxglove_bridge（只聽 127.0.0.1:8765），筆電用 ssh 轉埠連進來看（../../tools/foxglove/）
 #   mission          行為樹決策層。不隨 up 啟動，由 ./mission.sh 在背景啟動（容器名稱 orca-mission）
@@ -63,7 +64,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - /dev:/dev
       - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
-    # 白平衡固定，不讓相機自己調：追蹤層靠比桿子的顏色分紅黃藍，要整趟、每一趟都一樣才能比（orca_mission/README.md）。
+    # 白平衡固定，不讓相機自己調：之後錄來訓練模型的影片，顏色要一致。
     # 6500 是相機的上限，把水裡最弱的紅色放大最多。岸上看會偏黃，偵測不受影響（110 張真實照片加上偏色試過）。
     # - 要經 config_file：直接寫成 rs_launch.py 的參數會被丟掉。兩種寫法都會印 not supported 的警告，config_file 的有傳進去
     # - 要寫小數，2800～6500、10 的倍數：寫成整數 6500 不會套用
@@ -246,6 +247,19 @@ services:
       - ../../src:/opt/orca_ws/src:ro
       - .:/jetson:ro
     command: [python3, /jetson/checks.py, serve]
+
+  # 穩定的偵測框：/detections、航向、相機內參 → /detections/stable，說明見 orca_mission/README.md 的「穩定的偵測框」。
+  # 任務程式不讀，停掉它（docker compose stop stable_boxes）不影響船。
+  # --water 1.33：相機內參是在空氣中校正的，水裡看到的東西會放大。
+  # cpu_shares（預設 1024）：CPU 不夠用時讓偵測、飛控、任務先跑
+  stable_boxes:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    cpu_shares: 128
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+    command: [ros2, run, orca_mission, stable_boxes, --water, "1.33"]
 
   # 臨時工具（沒有畫面）：切片（./slice.sh）、回放、ros2 topic 等
   #   docker compose run --rm gui_tools ros2 topic hz /detections

@@ -80,6 +80,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `sim_dropper` | 放球機構（[`sim/gz_dropper_bridge.py`](../../sim/gz_dropper_bridge.py)），跟實機 `ball_dropper` 同一套介面：`/ball_dropper/command`（`std_msgs/Bool`，`false` = 放開，不回覆）、`/ball_dropper/set_hold`（`std_srvs/SetBool`，同上）、`/ball_dropper/holding` → Gazebo 放開掛在船底的球。只有 `sauvc_final.sdf` 有球；放掉就吸不回去，要跟 `simulator` 一起重開 | 都會 |
 | `sim_cameras` | Gazebo 前視、底部相機 → ROS 影像（[`sim/gz_camera_bridge.py`](../../sim/gz_camera_bridge.py)），topic 跟實機一樣：`/camera/camera/color/image_raw`、`camera_info`，底部 `/bottom_camera/image_raw`、`camera_info`。轉之前做水下成像的後處理（[`sim/underwater.py`](../../sim/underwater.py)）。不需要 `ros_gz`（`vision` profile） | 有相機的世界 |
 | `object_detector` | 跟實機同一個 RF-DETR 節點，兩台相機輪流推論 → `/detections`、畫好框的影像（`vision` profile） | 有相機的世界 |
+| `stable_boxes` | 穩定的偵測框 → `/detections/stable`，會錄進 rosbag，任務程式不讀（[說明](../../src/orca_mission/README.md#穩定的偵測框)）（`vision` profile） | 有相機的世界 |
 | `recorder` | rosbag（MCAP）（`record` profile） | `mission.sh` |
 | `mission` | 行為樹（`mission` profile），一次性容器，跑完就刪 | `mission.sh` |
 | `gui_tools` | 鍵盤操控、看畫面等臨時工具（`tools` profile），用 `docker compose run --rm` 開 | `teleop.sh`、`view.sh`，或自己開 |
@@ -120,7 +121,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 `mission.sh` 一個指令做完這些：
 
 1. 沒有權重就先下載 → build image。
-2. 起 `fc_adapter`、`sim_dropper`（有相機的世界加 `sim_cameras`、`object_detector`）。
+2. 起 `fc_adapter`、`sim_dropper`（有相機的世界加 `sim_cameras`、`object_detector`、`stable_boxes`）。
 3. 重開 `simulator` 與 `sim_referee`：船回到水面、出發位置，從 0 分開始。
 4. 等 EKF 對準、飛控連線、偵測都就緒。
 5. 開始錄 rosbag，用 `mission` 服務跑行為樹（`--no-checklist`）。

@@ -539,6 +539,7 @@ test_up_record() {
     ok "$d 不錄影：沒有起 recorder" not test -e "$STATE/container/recorder"
     ok "$d 不錄影：沒有開場次" not test -e "$root/current"
     ok "$d 不錄影：有說" said '沒有錄影'
+    if [[ $d == jetson ]]; then ok "$d 不錄影：穩定的偵測框有起來" same_image stable_boxes orca-base; fi
     veh $d up.sh --record
     ok "$d 接著開始錄：成功" rc 0
     ok "$d 接著開始錄：recorder 起來了" test -f "$STATE/container/recorder"
@@ -985,6 +986,7 @@ test_sim() {
   RECORD_TAIL=0 on ubuntu mission.sh sim flare_hit --start drum --no-gui -p depth=0.5
   ok 'mission.sh --start：成功' rc 0
   ok 'mission.sh --start：決賽場地，出發位置換了' called '^SIM_UP W=generated/sauvc_final.*drum.*sdf '
+  ok '有相機的世界：穩定的偵測框有起來' called '^compose --profile vision up -d .* stable_boxes$'
   ok 'mission.sh --start：樹知道從哪裡出發，參數照傳' called 'mission flare_hit .* -p arena_origin=\[[-0-9.]*, [-0-9.]*\] -p depth=0.5$'
 
   setup

@@ -46,50 +46,55 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 - 標記（`/session/marker`）：開始時一筆，帶程式版本（`ORCA_GIT`，`mission.sh` 傳進來）；結束（上浮後）一筆，帶結果。兩筆都含 run 的名稱。
 - rosbag（MCAP，Foxglove 直接開）：模擬每次 `deploy/mission.sh sim` 錄一個，在 `deploy/sim/logs/bag/<樹>_<時間>/`，跟 CSV 同名，影像只有畫好框的 JPEG；實機是場次的全程錄影，用 `deploy/slice.sh --match <樹>_<時間>` 切出這次任務（見 [docs/laptop-rpi-relay.md](../../docs/laptop-rpi-relay.md#紀錄)）。
 
-## 追蹤紀錄
+## 穩定的偵測框
 
-`track_log` 把每一幀的偵測整理成「池底有哪些東西、各在哪、叫什麼」。桿子、門、桶子都用同一種方法，分四步（理由寫在 [tracker.py](orca_mission/tracker.py) 開頭）：
+模型常常漏看一兩幀，或分數在門檻上下跳，框就會閃。`stable_boxes` 把前視相機的 `/detections` 變穩，發在 `/detections/stable`。**目前只拿來記錄**，任務程式讀的還是 `/detections`。
 
-1. **配對**：這個框是記住的哪一個。看位置差了誤差的幾倍，再加上長得像不像（模型說的名字、高度）。
-2. **更新**：地標不會動，看到任何一個就能修正船的推算位置，其他沒看到的也跟著一起修正。
-3. **承認**：看到兩次（隔 1 秒以上）才算數，每一種最多只有場上那麼多個，取看過最多次的。假框一陣子沒看到就忘掉。
-4. **取名字**：同一根桿子的紅、黃、藍分數加起來看有沒有桿子，再把幾根桿子的顏色互相比：最不紅的是藍的，剩下的比較綠的是黃的。橘桿看高度。
+1. 0.5 分以上的框照樣輸出，不多等。
+2. 同一個東西（同名、方向差不多）0.5 秒內看到兩次 0.5 分以上才算數；算數之後，掉到 0.4 分也收。
+3. 算數的東西這一幀沒有框：用上一個框補，照航向的變化左右移，最多補 0.5 秒。框的中心出了畫面就不補。
 
-規則是一條一條關掉比過才留下的。要加新的，先確認它在全部的情況平均都沒有比較差，不要只為了某一種情況加。
+它不管船在哪、東西在哪，所以不需要 DVL，也不用設池深。
 
-它不控制船，任務程式也不讀它的輸出，先用來跟現在的做法比較。
+輸出跟 `/detections` 一樣（`vision_msgs/Detection2DArray`），差別在每個框：
+
+| 欄位 | 內容 |
+|---|---|
+| `id` | 編號，同一個東西一直是同一個 |
+| `header.stamp` | 最後一次真的看到的拍攝時間。比整則訊息的 `header.stamp` 舊，就是補的 |
+| `score` | 這個東西到目前為止的最高分。這樣任務的門檻不會把 0.4 分的那幾幀丟掉，同名的有好幾個時目標也不會跳來跳去 |
 
 ```
-ros2 run orca_mission track_log                                   # 跟著船跑，結果發在 /tracks（JSON），會錄進 rosbag
-ros2 run orca_mission track_log --bag <rosbag 資料夾> [--out 結果.jsonl]    # 從錄好的 rosbag 重算，跟線上是同一段程式
+ros2 run orca_mission stable_boxes                                   # 跟著船跑
+ros2 run orca_mission stable_boxes --bag <rosbag 資料夾> [--out 結果.jsonl]    # 從錄好的 rosbag 重算，跟線上是同一段程式
 ```
 
-- 沒有自動啟動。船上的 rosbag 本來就錄了需要的 topic，所以下水後再用 `--bag` 重算就好。
-- 顏色來自偵測節點的 `/detections/raw`。之前錄的 rosbag 沒有這個 topic，會改用 `/detections`，名字就只能靠模型。
-- 相機內參目前是在空氣中校正的，水裡角度會放大約 1.33 倍，所以**實船的資料要加 `--water 1.33`**（模擬不用）。在水裡重新校正內參之後就不用加了。
-- 每一筆的欄位寫在 [track_log.py](orca_mission/track_log.py) 開頭，每個地標的欄位在 `tracker.TrackInfo`。常用的：
-  - `kind` 是 `flare`、`drum`、`gate`。`label` 是名字，機率不到一半時是空字串；`prob` 是這個名字的機率，`probs` 是每個名字的。
-  - `compared`：紅、黃、藍桿有跟別根比過顏色。`false` 時名字只靠模型，在沒看過的泳池可能是錯的。橘桿看高度，不看這個欄位。桶子一律是 `false`：看到兩個以上、有量到顏色才會互相比，只看到一個時也是只靠模型。
-  - `ranged`：量過距離。`false` 時只有方位能用。`sigma` 是位置誤差的估計，不包含內參、池深設定不對造成的偏差。
-- 列出來的不一定是真的：只看 `confirmed` 是 `true` 的。門柱會被認成橘桿，所以離門 1.5 m 內的桿子不會承認，除非量到它是矮的。
-- 名字多可靠（之後任務程式要用時的依據）：
-  - 撞柱的模擬 16 趟：`prob` ≥ 0.9 的桿子名字約 1% 是錯的，0.5～0.9 的約 2%。
-  - 故意弄得很糟的隨機場地（推算不準、漏看、認錯、假框一起來）180 個：分別約 6% 和 26%。所以 0.9 以上也不是絕對。
-  - 真實影片、模型看過的泳池：說出來的都對。
-  - 真實影片、沒看過的深藍泳池：三根都看到時 `prob` 不到 0.9，但說出來的都對；只看到紅、黃兩根時四次有三次是錯的，`prob` 也都不到 0.9。所以三根都看過之前，不到 0.9 的不要用。
+不用自己啟動：Jetson 和模擬（有相機的場地）都預設會起 `stable_boxes` 服務，錄影時 `/detections/stable` 會一起錄進 rosbag。
+
+| | 啟動並錄 rosbag | rosbag 在 |
+|---|---|---|
+| Jetson | `deploy/teleop.sh`、`deploy/mission.sh`，或只錄影：`deploy/up.sh --record` | `deploy/jetson/logs/session/<場次>/bag_*` |
+| 模擬 | `deploy/mission.sh sim <任務>` | `deploy/sim/logs/bag/<任務>_<時間>` |
+
+相機內參是在空氣中校正的，水裡角度會放大約 1.33 倍，所以**實船的資料要加 `--water 1.33`**（模擬不用；Jetson 的服務已經加了）。
+
+用錄影比過（真船 2026-12-29 水下 6 分鐘，模擬撞柱 4 趟）：
+
+| | 每分鐘閃幾次 | 東西在的時候有框 | 同名的有兩個以上時，最高分的那個換了幾次 |
+|---|---|---|---|
+| 真船，只看 0.5 分以上 | 59 | 80% | 167 |
+| 真船，`stable_boxes` | 6.5 | 96% | 3 |
+| 模擬，只看 0.5 分以上 | 20 | 91% | 265 |
+| 模擬，`stable_boxes` | 3.1 | 98% | 42 |
+
+試過、不值得所以沒放進來的：用框的移動速度預測（跟只看航向差不多）、分數收到 0.25（真船 6.5 → 4.5 次，但假框變多）。要加新的規則，先確認它在全部的錄影平均都有比較好。
 
 已知的弱點：
 
-- 沒看過的泳池裡，**三根沒有都看到時，名字可能是錯的**。三根都看過一次就好很多。真實影像上的數字寫在 `tracker.py` 開頭，沒看過的泳池只有兩段影片，還不夠下定論。
-- 桶子的顏色只拿來分桶子，不拿來當桿子的基準：14 部真實影片裡有 9 部，紅桿看起來比紅桶更不紅（材質、角度不同），試過反而會把紅桿叫成藍的。
-- 互相比顏色的前提是相機的白平衡不要變。Jetson 的前視相機已經固定（[jetson.md](../../docs/jetson.md#前視相機的白平衡)，還沒在實機上確認）；舊機體的 RPi 轉接還是自動的，那邊錄的影片比顏色不一定準。
-- 一根近、一根很遠時，比顏色也不準：水會吸掉紅色，越遠越不紅。靠近看清楚之後會自己改過來。
-- 同一根桿子偶爾會記成兩根，兩根都變成「不知道」：框每一幀都亂抖 1.5° 時，10 秒內約 5%；抖 1° 時沒有發生。反過來，同方向一近一遠（都在 10 m 外）的兩根也可能當成一根。
-- 走十幾公尺、或一分鐘不知道船怎麼動，中間什麼都沒看到，回來時可能認不得原本的地標，變成新的一組，名字和位置都可能錯。
-- 池深（`config/orca.yaml` 的 `floor`）比實際深時，距離會算得太遠、桿子會量得太高（容易當成橘桿）。下水前先量池深。
-- 中途才啟動（船已經解鎖）、或第二次解鎖時不在水面，要等 `/auv_control` 有定深（任務都有）才知道深度。在那之前距離只能用框高估。
-- 船身俯仰沒有算進去：晃到 3° 時距離不準。
-- 位置的部分只在模擬驗證過，誤差的設定（`TrackerConfig`）要用水池的紀錄再校正。
+- 名字認錯時，它也會穩定地錯下去；連續好幾秒看不到，它補不了。這兩個要靠模型。
+- **相機裝反時航向的修正方向也會反**，比不修正還糟。下水前先確認：船往右轉，畫面裡的東西要往左移。
+- 真船快速轉彎的資料很少，轉彎時準不準只在模擬確認過。
+- 任務程式要改用它之前：「連續看到幾秒」和放球只能算真的看到的框，不能算補的；拿「看不到了」當作很近的任務，會最多晚 0.5 秒。
 
 ## 架構
 
@@ -109,8 +114,7 @@ ros2 run orca_mission track_log --bag <rosbag 資料夾> [--out 結果.jsonl]   
 | `orca_mission/vehicle.py` | `VehicleState`（mavros → 深度、航向；自己記零點；航向歷史內插）、`Command`、`Shaper` |
 | `orca_mission/localizer.py` | 推算位置（推力 × 時間，沿航向積分）與 flare 地圖（看過的 flare 推算在哪），由 TaskRunner 每一步更新，Snapshot 的 `pose`、`flare_map` |
 | `orca_mission/perception.py` | `/detections` → `Sighting`：方位角、仰角、偏移、框寬、拍攝當下的航向、絕對方位；`last_seen` |
-| `orca_mission/tracker.py` | 地標追蹤：跨幀記住池底有哪些桿子、門、桶子，各在哪、叫什麼，同時修正船的推算位置（卡爾曼濾波、匈牙利法配對、互相比顏色）。**目前只記錄，任務程式沒有用** |
-| `orca_mission/track_log.py` | 上面那個的記錄節點 `track_log`：只聽、不發控制，也可以拿 rosbag 重算，見[追蹤紀錄](#追蹤紀錄) |
+| `orca_mission/stable_boxes.py` | 穩定的偵測框：漏看時補最多 0.5 秒、固定的編號，也可以拿 rosbag 重算，見[穩定的偵測框](#穩定的偵測框)。**目前只記錄，任務程式沒有用** |
 | `orca_mission/task_runner.py` | `TaskRunner`：`/auv_control` 唯一的主人 |
 | `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder）、`CruiseDistance`（走到推算距離就停），`FindGate`（原地轉頭找門）、`AlignTo`、`CenterGate`、`ApproachGate`（過門），`FindDrum`（轉頭找 drum、靠綠墊帶路）、`ApproachTarget`、`SweepMat`（沿綠墊掃 drum）、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`、`ChaseFlare`（往前走、轉 yaw 把柱子放在畫面中間，不估距離）、`GoToPoint`（走到推算位置）（撞柱），`Dodge`（左右平移閃過橘色 flare，`tasks/avoid.py`） |
 | `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall`，撞柱的 `WaitOrder`、`PickFlare`、`MarkHit`；裝飾節點 `Timeout`（用 Snapshot 的時間）、`AvoidObstacle`（看到橘色 flare 擋路就跑 `Dodge`） |

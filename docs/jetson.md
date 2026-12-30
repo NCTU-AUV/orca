@@ -11,6 +11,7 @@
  霍爾感測器 ─GPIO（Pin 29）─> kill_switch ─> /kill_switch（mission 開始前檢查）
  電磁鐵 <─GPIO（Pin 31）─ ball_dropper <── /ball_dropper/command（mission 放球）
                  recorder（全程 rosbag）、marker_log、checks（持續檢查設備）、foxglove_bridge（127.0.0.1:8765）
+                 stable_boxes（穩定的偵測框，只記錄）─> /detections/stable，會錄進 rosbag
 
  筆電 ─ssh（網路線或 Wi-Fi）─> 下指令；view.sh 轉埠看 Foxglove；logs.sh 拉紀錄；update.sh 更新程式
 ```
@@ -201,7 +202,7 @@ docker compose start object_detector
 
 ## 前視相機的白平衡
 
-固定在 6500，不讓相機自己調（[`deploy/jetson/compose.yaml`](../deploy/jetson/compose.yaml) 的 `camera`）。追蹤層靠比桿子的顏色分紅黃藍，相機中途自己改顏色就不能比；之後錄來訓練模型的影片，顏色也要一致。曝光還是自動的。**還沒在真的相機上確認過**，只用驅動的程式接假的相機試過。
+固定在 6500，不讓相機自己調（[`deploy/jetson/compose.yaml`](../deploy/jetson/compose.yaml) 的 `camera`）。之後錄來訓練模型的影片，顏色才會一致。曝光還是自動的。**還沒在真的相機上確認過**，只用驅動的程式接假的相機試過。
 
 - 岸上看畫面會偏黃，是正常的。
 - 6500 是還沒下水前選的：它是相機的上限，把水裡最弱的紅色放大最多。拿 110 張真實照片加上偏藍、偏黃試過，偵測找到的桿子和認錯顏色的比例都差不多，所以選多少對偵測影響不大。**選定之後就不要再改**，改了前後的影片不能放在一起比。
