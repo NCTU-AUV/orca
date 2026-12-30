@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 drop_ball.yaml 產生，不要手改 -->
 
-歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→ 前視相機原地轉向對準 drum、鎖住航向（之後不再轉）→ 直接開過去、sway 修左右，直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點，中央圓圈裡的藍色也要夠多）→ 放球 → 停 → 上鎖。
+歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→ 前視相機原地轉向對準 drum、鎖住航向（之後不再轉）→ 直接開過去、sway 修左右，直到底部相機看到 drum → 用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -27,7 +27,7 @@
 | `aim_y` | `0` |
 | `align_tol` | `3` |
 | `center_tol` | `0.08` |
-| `fill_min` | `0.8` |
+| `fill_min` | `0` |
 | `confirm_drop` | `False` |
 | `ready_timeout` | `60` |
 
@@ -36,7 +36,7 @@ flowchart TD
   n0["→ 投球"]:::seq
   n1{{"⏱ 60 s"}}:::dec
   n0 -->|1| n1
-  n2["<b>等就緒（WaitReady）</b><br/>cameras = front/bottom<br/>detections = True<br/>fill_min = 0.8<br/>labels = blue_drum"]:::mission
+  n2["<b>等就緒（WaitReady）</b><br/>cameras = front/bottom<br/>detections = True<br/>labels = blue_drum"]:::mission
   n1 --> n2
   n3["<b>檢查清單（Confirm）</b><br/>檢查清單 4 項"]:::mission
   n0 -->|2| n3
@@ -62,7 +62,7 @@ flowchart TD
   n7 -->|4| n13
   n14(["<b>開到 drum（ApproachTarget）</b><br/>surge_far = 0.25<br/>blind_s = 20"]):::task
   n13 --> n14
-  n15(["<b>停到 drum 正上方（CenterOver）</b><br/>fill_min = 0.8"]):::task
+  n15(["<b>停到 drum 正上方（CenterOver）</b>"]):::task
   n7 -->|5| n15
   n16["<b>放球（DropBall）</b><br/>wait_s = 3<br/>confirm = False"]:::mission
   n7 -->|6| n16

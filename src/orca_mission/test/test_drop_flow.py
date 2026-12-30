@@ -590,31 +590,38 @@ class FakeDrumWorld(DrumWorld):
 
 def test_center_not_blue_does_not_drop():
     """框對準了但中央圓圈只有 50% 藍：不放球。"""
-    h = run(FakeDrumWorld(0.5))
+    h = run(FakeDrumWorld(0.5), fill_min=0.8)
     assert h.status == Status.FAILURE and h.drop_xy is None and h.dropper_holding
     assert any('中央藍色 50%' in line for line in h.logs), h.logs
 
 
 def test_blue_fill_confirms_drop():
     w = DrumWorld(drum_xy=(6.0, 0.5))
-    h = run(w)
+    h = run(w, fill_min=0.8)
     assert h.status == Status.SUCCESS
     assert any('對準 blue_drum' in line and '中央藍色 100%' in line for line in h.logs), h.logs
 
 
-def test_no_blue_fill_does_not_start_unless_disabled():
-    """沒有人發藍色比例：不開始（還沒解鎖）；fill_min=0 就照舊只看框；投紅的不看藍色比例。"""
-    h = run(FakeDrumWorld(-1), ready_timeout=3)
+def test_no_blue_fill_does_not_start_when_enabled():
+    """打開顏色確認但沒有人發藍色比例：不開始（還沒解鎖）；投紅的不看藍色比例。"""
+    h = run(FakeDrumWorld(-1), ready_timeout=3, fill_min=0.8)
     assert h.status == Status.FAILURE and h.runner.mode == Mode.IDLE
     assert any('收不到底部的藍色比例' in line for line in h.logs), h.logs
-    assert run(FakeDrumWorld(-1), fill_min=0).status == Status.SUCCESS
-    assert run(FakeDrumWorld(-1, label='red_drum'), labels=['red_drum']).status == Status.SUCCESS
+    assert run(FakeDrumWorld(-1, label='red_drum'), labels=['red_drum'], fill_min=0.8).status == Status.SUCCESS
+
+
+@pytest.mark.parametrize('fill', [-1, 0.5])
+def test_blue_fill_is_off_by_default(fill):
+    """預設只看框：沒有人發藍色比例（實機現在這樣）、比例不夠都照樣放球。"""
+    h = run(FakeDrumWorld(fill))
+    assert h.status == Status.SUCCESS and h.drop_xy is not None, h.logs
+    assert not any('藍色' in line for line in h.logs), h.logs
 
 
 def test_blue_fill_lost_while_centering_does_not_drop():
     """對準到一半藍色比例斷了：不當成確認過，不放球。"""
     w = DrumWorld(drum_xy=(6.0, 0.0))
-    h = Harness(w, read(DROP_BALL))
+    h = Harness(w, read(DROP_BALL, {'fill_min': 0.8}))
     detect = w.detect
 
     def cut():

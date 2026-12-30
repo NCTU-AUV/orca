@@ -1,10 +1,10 @@
 # 投球（行為樹）。流程圖：drop_ball.md（render_tree 產生）
 # 找藍色 drum（FindDrum）→ 轉頭對準它、鎖住航向 → 直接開過去到底部相機看到（遠的時候快、接近就慢）
-# → 停在正上方（中央圓圈裡的藍色比例也要夠）→ 放球。
+# → 停在正上方 → 放球。
 # 出發時不用看得到 drum：原地左右轉頭找，只看到綠墊才先開去綠墊、再左右平移找，都沒看到就往前走一段再找。
 # drum 只認 /detections（RF-DETR）；綠墊來自 /detections/mat（tools/cv/drum_cv.py --mat-only，模擬的 mat_detector
-# 服務），只拿來帶路。底部的藍色比例也來自同一支程式：fill_min > 0 時沒有它不會開始；不用顏色確認就
-# -p fill_min=0。找的時候往前走，看到橘色 flare 擋路會繞（AvoidObstacle）；找到 drum 之後（對準、
+# 服務），只拿來帶路，沒有它也能跑。放球前可以再用顏色確認（中央圓圈裡的藍色比例，也來自同一支程式）：
+# 預設關閉，-p fill_min=0.8 打開，這時沒有它不會開始。找的時候往前走，看到橘色 flare 擋路會繞（AvoidObstacle）；找到 drum 之後（對準、
 # 開過去、停到正上方）不繞。
 # 需要底部相機（模擬有；實機要裝好、發 /bottom_camera/image_raw、camera_info）和放球機構
 # （實機 ball_dropper、模擬 sim_dropper）。只有 sauvc_final.sdf 有 drum 和球。
@@ -22,7 +22,7 @@ name: drop_ball
 description: >
   歸零（浮在水面）→ 解鎖 → 下潛 → 轉頭找 drum（只看到綠墊就先開過去，都沒看到就往前走再找）→
   前視相機原地轉向對準 drum、鎖住航向（之後不再轉）→ 直接開過去、sway 修左右，直到底部相機看到 drum →
-  用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點，中央圓圈裡的藍色也要夠多）→ 放球 → 停 → 上鎖。
+  用 surge、sway 平移到 drum 正上方（底部畫面的 aim 點）→ 放球 → 停 → 上鎖。
 
 vars:
   depth: 0.5            # 投球深度 [m]。2 m 深的池子 drum 口在 1.7 m，相機離 drum 口約 1.2 m。
@@ -49,7 +49,8 @@ vars:
   aim_y: 0.0
   align_tol: 3.0        # 轉向對準的門檻 [deg]（drum 在前方 5 m 時約 26 cm）；開過去時 sway 會再修
   center_tol: 0.08      # 正上方的門檻：drum 中心到 aim 的距離 [drum 直徑]，0.08 × 60 cm ≈ 5 cm
-  fill_min: 0.8         # 放球前底部畫面中央的圓圈（直徑約 drum 的 3/4）裡藍色至少佔多少；0 = 不用顏色確認。
+  fill_min: 0.0         # 放球前底部畫面中央的圓圈（直徑約 drum 的 3/4）裡藍色至少佔多少；0 = 不用顏色確認。
+                        # 預設關閉：實機沒有自動開 drum_cv.py --mat-only，比例也沒在水裡量過。要用時設 0.8。
                         # 2026-12-30 模擬：對準時約 1.0，偏 0.2～0.35 個直徑時約 0.6，再偏就 < 0.2。實機沒量過
   confirm_drop: false   # true：開始前等 /ball_dropper/holding 回報吸住、放球要確認放開（要有 ball_dropper）
   ready_timeout: 60
