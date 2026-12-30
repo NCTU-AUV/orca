@@ -5,11 +5,10 @@
            /camera/camera/color/image_raw   前視（D435i）
            /bottom_camera/image_raw         底部
     發布 /detections                      vision_msgs/Detection2DArray（header 沿用影像的）
-         /detections/raw                  std_msgs/String（JSON），同一次推論的結果，給追蹤紀錄（track_log）用。只有前視相機：
+         /detections/raw                  std_msgs/String（JSON），同一次推論的結果，錄下來調門檻、訓練時看。只有前視相機：
            {"stamp": 拍攝時間 [s], "frame_id": 相機的 frame_id,
-            "boxes": [[類別, 分數, 中心 u, 中心 v, 寬, 高, 顏色], ...]}（像素）
-           跟 /detections 差在分數低到 raw_threshold 的也有（同一根桿子的紅、黃、藍分數要加起來看），
-           桿子、桶子多了量到的顏色 [R, G, B]（見 colour.py；量不出來、其他類別是 null）
+            "boxes": [[類別, 分數, 中心 u, 中心 v, 寬, 高], ...]}（像素）
+           跟 /detections 差在分數低到 raw_threshold 的也有
          annotated_topics                 sensor_msgs/Image（畫好框，給人看），跟 image_topics 一一對應：
            /detections/image、/detections/bottom_image
          <annotated_topics>/compressed     sensor_msgs/CompressedImage（同一張畫好框的影像，JPEG；
@@ -52,8 +51,6 @@ from rclpy.time import Time
 from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import String
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
-
-from orca_perception import colour
 
 # 每個類別一個框色（BGR）
 COLORS = [(0, 200, 0), (0, 255, 255), (0, 128, 255), (0, 0, 255),
@@ -222,23 +219,16 @@ class Detector(Node):
         taken = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
         self.stats.setdefault(camera, Stats()).add(
             t0 - taken, t2 - t1, time.time() - taken, getattr(self.model, 'stages', None))
-        if raw_wanted and self.pub_raw.get_subscription_count():    # 在 /detections 之後：量顏色不拖慢任務，出錯也不影響
-            try:
-                self.pub_raw.publish(String(data=json.dumps(self.raw_record(rgb, raw, taken, camera))))
-            except Exception as e:
-                self.get_logger().error(f'/detections/raw 發不出去：{e!r}', throttle_duration_sec=5.0)
+        if raw_wanted and self.pub_raw.get_subscription_count():
+            self.pub_raw.publish(String(data=json.dumps(self.raw_record(raw, taken, camera))))
         if self.publish_image and any(p.get_subscription_count() for p in pubs):
             self.annotator.put(camera, rgb, det, msg.header, pubs)
 
-    def raw_record(self, rgb, raw, taken, camera):
+    def raw_record(self, raw, taken, camera):
         """/detections/raw 的內容，格式見檔頭。"""
-        boxes = []
-        for (x1, y1, x2, y2), cid, conf in raw:
-            name = self.names[cid]
-            pole = name.endswith('_flare')
-            rgb_seen = colour.measure(rgb, (x1, y1, x2, y2), pole) if pole or name.endswith('_drum') else None
-            boxes.append([name, round(conf, 3), *(round(v, 1) for v in (
-                (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1)), rgb_seen])
+        boxes = [[self.names[cid], round(conf, 3),
+                  *(round(v, 1) for v in ((x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1))]
+                 for (x1, y1, x2, y2), cid, conf in raw]
         return {'stamp': taken, 'frame_id': camera, 'boxes': boxes}
 
     def annotate(self, rgb, det, header, pubs):

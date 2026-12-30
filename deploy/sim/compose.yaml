@@ -22,6 +22,7 @@
 #   sim_cameras      Gazebo 的前視、底部相機 → ROS 影像（topic、frame_id 同實機），含水下後處理
 #   object_detector  RF-DETR：影像 → /detections、畫好框的影像（原始、JPEG）
 #   mat_detector     傳統 CV：影像 → /detections/mat（綠墊、底部中央的藍色比例，給 drop_ball）
+#   stable_boxes     穩定的偵測框：漏看一兩幀不會閃 → /detections/stable，recorder 會一起錄。只聽、只記，任務程式不讀它
 #   recorder         每次任務錄一個 rosbag（MCAP），影像只錄畫好框的 JPEG
 #   mission          行為樹決策層（orca_mission）：/detections + mavros 狀態 → /auv_control
 #   gui_tools        鍵盤操控等臨時工具
@@ -209,6 +210,20 @@ services:
       - ../../tools:/orca/tools:ro
       - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
     command: [python3, -u, /orca/tools/cv/drum_cv.py, --headless, --mat-only]
+
+  # 穩定的偵測框：/detections、航向、相機內參 → /detections/stable，說明見 orca_mission/README.md 的「穩定的偵測框」。
+  # 任務程式不讀，停掉它不影響船
+  stable_boxes:
+    image: orca-base
+    profiles: [vision]
+    network_mode: host
+    ipc: host
+    init: true
+    environment: *ros-env
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+    command: [ros2, run, orca_mission, stable_boxes]
 
   # 把 topic 錄成 rosbag（MCAP），一個資料夾一次任務：mission.sh 跑樹前開、樹結束且船浮上水面後停，
   # 存在 logs/bag/<樹>_<時間>/，跟 logs/mission/<樹>_<時間>.csv 同名（mission.sh sim --no-record 不錄）。

@@ -182,7 +182,7 @@ env_mission() {
   docker compose --profile mission build mission
   if (( vision )); then
     # sim_cameras 的水下效果跟 UNDERWATER 走，設定變了 compose 會自己重建它
-    docker compose --profile vision up -d fc_adapter sim_cameras object_detector mat_detector
+    docker compose --profile vision up -d fc_adapter sim_cameras object_detector mat_detector stable_boxes
   else
     docker compose up -d fc_adapter
   fi

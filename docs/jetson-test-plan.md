@@ -2,7 +2,7 @@
 
 > **臨時文件，測完就可以刪掉。** 沒有其他文件連到這裡，直接刪不會影響任何東西。想留結果的話，刪之前先整理一份到 [`docs/test-logs/`](test-logs/)。
 
-`feat/unified-deploy-scripts` 上的新指令和從 `feat/rpi-deploy-qgc` 併進來的功能，只在模擬和假的連線上測過，**還沒在真船上跑過**。偵測的加速和地標追蹤紀錄（第 10 節）只在 Mac 上測過，Jetson 上的速度、負載、溫度都還不知道。這份照順序做，前面沒過就不要往後做。
+`feat/unified-deploy-scripts` 上的新指令和從 `feat/rpi-deploy-qgc` 併進來的功能，只在模擬和假的連線上測過，**還沒在真船上跑過**。偵測的加速和穩定的偵測框（第 10 節）只在 Mac 上測過，Jetson 上的速度、負載、溫度都還不知道。這份照順序做，前面沒過就不要往後做。
 
 - 第 1～7 節在岸上做，**不裝槳**。第 8 節才下水。
 - 第 10 節量偵測跑得順不順，第 2 節過了就能做，不用解鎖，推進器不會轉。
@@ -342,7 +342,7 @@ ssh -t $JETSON tegrastats --interval 5000
 | 10.6 | `nvpmodel -q` | `MAXN`。不是的話先修好，後面的數字才有意義 | |
 | 10.7 | 開始時和 30 分鐘後，各記一次 `tegrastats` 的 `RAM`、`CPU`、`GR3D_FREQ`（GPU）、溫度、`VDD_IN`（功耗） | 溫度會穩定下來，記憶體沒有一直增加。以前是約 14 W、3.5 GB | |
 | 10.8 | 30 分鐘後再看一次 10.3 的數字 | 沒有變慢 | |
-| 10.9 | `docker stats --no-stream` | 記下 `object_detector` 用多少 CPU（100% 是一個核心）。錄影時會多量桿子、桶子的顏色，每個框在 Mac 上約 0.2 ms，Jetson 還沒量過 | |
+| 10.9 | `docker stats --no-stream` | 記下 `object_detector`、`stable_boxes` 用多少 CPU（100% 是一個核心） | |
 
 做完跑 `deploy/down.sh` 收尾。
 
@@ -369,23 +369,19 @@ deploy/up.sh
 
 要換回 704，不帶 `640` 再跑一次上面三行。
 
-### 地標追蹤紀錄
+### 穩定的偵測框
 
-只看紀錄，不控制船。要先有一次下水的錄影：開著前相機，池裡放紅、黃、藍三根 flare（有門、桶子更好），用 `deploy/teleop.sh` 開一圈，讓每根都看得到，最好有同時看到兩三根的時候。先量池深，寫進 `src/orca_mission/config/orca.yaml` 的 `floor`（差 20 公分就會影響結果），再 `deploy/update.sh`。
-
-錄之前，先在水裡看前視相機的顏色：照 [jetson.md 的「前視相機的白平衡」](jetson.md#前視相機的白平衡) 試 `6500.0`、`5500.0`、`4600.0`，挑紅桿和藍桿看起來差最多的。選 `6500.0` 就跑 `docker compose restart camera` 變回來；選別的就照那一段改數值、更新、套用。錄影前再照 2.6 看一次，之後都固定用這個值。
-
-在 Jetson 的 `~/workspace/orca` 跑（`…` 換成那次的場次和 bag 的資料夾名稱）：
+只看紀錄，不控制船。池裡放紅、黃、藍 flare（有門、桶子更好），開著前相機，用 `deploy/teleop.sh` 開一圈，中間原地左右轉幾次。錄完在 Jetson 的 `~/workspace/orca` 跑（`…` 換成那次的場次和 bag 的資料夾名稱）：
 
 ```bash
-docker run --rm -v "$PWD/src:/opt/orca_ws/src:ro" -v "$PWD/deploy/jetson/logs/session:/sessions:ro" orca-mission track_log --water 1.33 --bag /sessions/…/bag_…
+docker run --rm -v "$PWD/src:/opt/orca_ws/src:ro" -v "$PWD/deploy/jetson/logs/session:/sessions:ro" orca-base ros2 run orca_mission stable_boxes --water 1.33 --bag /sessions/…/bag_…
 ```
 
 | 編號 | 做什麼 | 應該看到 | 結果 |
 |---|---|---|---|
-| 10.12 | 跑上面那行，看最後列出的東西 | 桿子、門、桶子的數量和名字跟池裡放的一樣，沒有重複。寫「不知道」可以接受，**寫「比過顏色」卻說錯不行** | |
-| 10.13 | 量兩根柱子的實際距離，跟印出來的位置比 | 記下差多少 | |
-| 10.14 | 看桿子後面寫的是「比過顏色」還是「只聽模型的」 | 三根都是「比過顏色」。全部都是「只聽模型的」，表示沒錄到 `/detections/raw` | |
+| 10.12 | 下水前，看著 `deploy/view.sh` 的前視畫面，原地把船往右轉 | 畫面是正的，東西往**左**移。往右移就是相機裝反了，先裝正（2026-12-29 有兩段是反的） | |
+| 10.13 | 開船時在 Foxglove 看 `/detections/stable` | 有在更新，`id` 不會一直換 | |
+| 10.14 | 跑上面那行 | 印出幾幀、幾個框、幾個是補的。補的佔兩成以下（之前的錄影約 17%） | |
 
 10.1～10.9 的數字量完，更新 [jetson.md 的「實測數字」](jetson.md#實測數字2026-11-26orin-nx-16-gbmaxnjetson_clocks)，那張表是改之前量的。
 

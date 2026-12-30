@@ -10,7 +10,7 @@ source "$DEPLOY/lib/vehicle.sh"
 source ./engine.sh
 source ./services.sh
 
-SERVICES=(fc_adapter kill_switch ball_dropper marker_log checks foxglove)
+SERVICES=(fc_adapter kill_switch ball_dropper marker_log checks stable_boxes foxglove)
 CAMERAS=(camera bottom_camera object_detector)
 MISSION_NAME=orca-mission
 FC_LOGS_VIA=local
