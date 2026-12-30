@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from orca_mission.tasks import Status
-from orca_mission.tasks.flare import ApproachFlare
+from orca_mission.tasks.flare import ApproachFlare, ChaseFlare
 from orca_mission.tasks.gate import AlignTo
 from orca_mission.vehicle import Command
 
@@ -162,7 +162,7 @@ def test_approach_brief_dropouts_keep_moving():
     assert max(c.surge for c in cmds) == task.p.surge
 
 
-# until_lost：接近到看不見（flare_single）
+# until_lost：接近到看不見（flare_hit）
 
 def test_until_lost_goes_past_near_dist_then_succeeds_when_unseen():
     """估到 near_dist 以內還看得到：繼續往前；連續 lost_grace_s 秒看不見才成功，這段時間照樣往前
@@ -266,3 +266,46 @@ def test_track_skip_keeps_strict_threshold():
     task = AlignTo(labels=['yellow_flare'], track_min_score=0.4, track_skip=['red_flare'])
     run(task, frames, 10)
     assert task.status == Status.SUCCEEDED
+
+
+# ---------- ChaseFlare：轉 yaw 把柱子放在畫面中間、不估距離（flare_single） ----------
+
+def chaser(**kw):
+    return ChaseFlare(labels=['red_flare'], floor=2.0, cam_offset=0.2, pole_max=1.15, **kw)
+
+
+def test_chase_turns_to_the_pole_bearing_while_moving():
+    """目標航向 = 柱子的絕對方位；偏 25° 也照樣往前，不平移。估不出距離（dist 沒給）也一樣。"""
+    task = chaser()
+    _, cmds = run(task, lambda i, t: sighting(t, i, bearing=25.0), 4)
+    assert task.status == Status.RUNNING
+    assert all(c.target_yaw == 25.0 and c.sway == 0.0 for c in cmds)
+    assert all(c.surge > 0 for c in cmds[1:]) and cmds[-1].surge == task.p.surge
+
+
+def test_chase_keeps_going_after_s_then_succeeds():
+    """看不見之後照最後的航向、同樣的推力往前，從最後一幀算起 after_s 秒才結束。"""
+    task = chaser(after_s=3.0)
+    done, cmds = run(task, lambda i, t: sighting(t, i, bearing=5.0) if i <= 30 else None, 20)
+    assert task.status == Status.SUCCEEDED, task.message
+    assert done == pytest.approx(6.0, abs=0.21)
+    assert all(c.surge == task.p.surge and c.target_yaw == 5.0 for c in cmds[25:-1])
+
+
+def test_chase_resumes_when_seen_again():
+    """斷 2 秒又看到：繼續對準，after_s 重新算，中間推力沒有掉。"""
+    task = chaser(after_s=3.0)
+
+    def frames(i, t):
+        if i <= 30:
+            return sighting(t, i, bearing=5.0)
+        return sighting(t, i, bearing=-8.0) if 50 <= i <= 60 else None
+    done, cmds = run(task, frames, 20)
+    assert task.status == Status.SUCCEEDED and done == pytest.approx(9.0, abs=0.21)
+    assert cmds[-2].target_yaw == -8.0 and all(c.surge == task.p.surge for c in cmds[25:-1])
+
+
+def test_chase_never_seen_fails_in_place():
+    task = chaser(find_timeout=5.0)
+    _, cmds = run(task, lambda i, t: None, 20)
+    assert task.status == Status.FAILED and all(c.surge == 0.0 for c in cmds)

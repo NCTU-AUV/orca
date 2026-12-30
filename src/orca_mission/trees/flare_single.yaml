@@ -1,20 +1,21 @@
 # 撞柱測試，只撞一支（行為樹）。流程圖：flare_single.md（render_tree 產生）
-# 單獨測「找 → 對準 → 接近 → 衝」這一段：不看水下通訊的順序、不走 legs、不用推算位置，池子裡放一支 flare 就能跑。
-# 三支照順序撞的完整流程是 flare_hit.yaml。
+# 不看水下通訊的順序、不走 legs、不用推算位置，池子裡放一支 flare 就能跑。三支照順序撞的完整流程是 flare_hit.yaml。
 #
 #   deploy/mission.sh flare_single                       # 紅黃藍都可以，先看到哪支就撞哪支
 #   deploy/mission.sh flare_single -p flare=red_flare    # 只撞紅的
+#   deploy/mission.sh flare_single -p ram_s=5            # 柱子離開畫面後往前 5 秒（預設 3 秒）
 #
-# 跟 flare_hit 不同的地方：
-# - 接近到看不見為止才盲衝（ApproachFlare 的 until_lost），不是估的距離到 2.5 m 就衝。
-#   還遠（估的距離 > lost_near_dist）就看不見的不衝：停下來等，5 秒沒重新看到就失敗、上浮。
-# - 對準之後 yaw 就鎖住，往前時只用平移對齊；離柱子 straight_dist（1.5 m）以內不再平移，直直往前到看不見。
+# 撞法（ChaseFlare，跟 flare_hit 不一樣）：看到柱子就一直往前走，同時轉 yaw 把它放在畫面正中間；
+# 柱子離開畫面後照最後的航向再往前 ram_s 秒。不估距離、不平移、不停下來對準。
+# - ram_s 內又看到柱子（偵測掉幾幀）：繼續對準，下次看不見時重新算 ram_s。
+# - 不知道距離，所以還很遠就跟丟時也是走完 ram_s 秒就上浮、記成撞過，不代表真的撞到。
+# - 橘色 flare 照樣不撞：太高的不當成目標，擋在前面就停下來、上浮。
 # - 任何一步失敗就直接結束、上浮，不重找也不重撞，哪一步出問題看 log 就知道。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: flare_single
 description: >
-  歸零 → 解鎖 → 下潛 → 原地轉 yaw 找 flare（看到就停）→ 轉向對準 → 接近到看不見 → 盲衝過去 →
-  記成撞過 → 上浮（上鎖）。只撞一支，深度全程固定，任何一步失敗就上浮。
+  歸零 → 解鎖 → 下潛 → 原地轉 yaw 找 flare（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 →
+  柱子離開畫面後再往前 ram_s 秒 → 記成撞過 → 上浮（上鎖）。只撞一支，不估距離，深度全程固定，任何一步失敗就上浮。
 
 vars:
   flare: [red_flare, yellow_flare, blue_flare]   # 要撞的 flare；好幾種時先看到哪支就撞哪支
@@ -24,15 +25,8 @@ vars:
   track_min_score: 0.4
   track_gate: 5.0
   track_skip: [yellow_flare]
-  align_tol: 3.0
-  surge: 0.2            # 接近時的前進推力
-  straight_dist: 1.5    # 離柱子這麼近 [m] 就不再平移，直直往前。約 2 m 內下半截出畫面、估不出距離，之後用推算走了多遠
-  lost_s: 1.0           # 連續這麼久沒看到才算看不見（這段時間照樣往前；偵測偶爾掉幾幀不算）
-  lost_near_dist: 2.5   # 看不見之前估的距離 ≤ 這個 [m]（或下半截已經出畫面）才當作太近、盲衝。
-                        # 要跟 ram_s 配：從這麼遠開始衝也要到得了桿子
-  ram_surge: 0.3        # 盲衝的推力
-  ram_s: 4.0            # 盲衝幾秒：模擬約 0.55 m/s，走約 1.9 m。通常接近時就碰到桿子了（2026-12-30 模擬），
-                        # 這段只是保險
+  surge: 0.2            # 往前走的推力，從看到柱子到結束都一樣（模擬約 0.27 m/s）
+  ram_s: 3.0            # 柱子離開畫面後再往前幾秒（0.2 推力時約 0.8 m）。還沒碰到就停下來的話加大
   ready_timeout: 60
 
 root:
@@ -48,7 +42,7 @@ root:
     - type: Confirm
       name: 檢查清單
       checklist:
-        - 船浮在水面、靜止，離 flare 約 3～4 m（紅的偵測距離只有約 4 m）
+        - 船浮在水面、靜止，離 flare 約 2 m：要在認得到柱子的距離內（模擬裡紅的 2 m 外常常認不到）
         - 船原地轉一圈不會碰到東西，flare 後面至少還有 3 m
         - 繩子綁好（船會轉最多一圈），kill switch 在手邊
         - QGC 的 joystick 關閉
@@ -69,30 +63,16 @@ root:
 
         - {type: ScanFor, name: 轉 yaw 找, labels: $flare, min_score: $min_score, stop_on_seen: true}
 
-        - type: AlignTo
-          name: 轉向對準
+        - type: ChaseFlare
+          name: 對準中間往前撞
           labels: '@flare_target'     # 找到的那一支
           min_score: $min_score
           track_min_score: $track_min_score
           track_gate: $track_gate
           track_skip: $track_skip
-          tol: $align_tol
-          find_timeout: 15.0
-
-        - type: ApproachFlare
-          name: 接近到看不見
-          labels: '@flare_target'
-          min_score: $min_score
-          track_min_score: $track_min_score
-          track_gate: $track_gate
-          track_skip: $track_skip
           surge: $surge
-          until_lost: true
-          straight_dist: $straight_dist
-          lost_grace_s: $lost_s
-          lost_near_dist: $lost_near_dist
+          after_s: $ram_s
           timeout: 90
 
-        - {type: Cruise, name: 盲衝, surge: $ram_surge, seconds: $ram_s}
         - {type: MarkHit, name: 記成撞過}
         - {type: Finish, name: 上浮（上鎖）}

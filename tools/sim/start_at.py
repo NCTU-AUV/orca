@@ -41,8 +41,9 @@ from layout import GENERATED, WORLDS, extract, find  # noqa: E402
 
 STARTS = ('drop', 'drum', 'before_drop', 'flare')
 DRUM_AHEAD = 4.0     # START=drum：船在藍 drum 前方幾公尺出發（前視相機 0.5 m 深時看得到）
-FLARE_AWAY = 3.5     # START=flare：離 flare 幾公尺（紅的約 4 m 內才偵測得到）
-FLARE_BEYOND = 3.0   # 撞到之後還會往前衝約 2 m（flare_single 的 ram_s）再滑一段，留這麼長
+FLARE_AWAY = 1.8     # START=flare：離 flare 幾公尺。2026-12-30 模擬 7 趟的 bag：紅的 2～3.5 m 只有 15～25% 的框
+                     # 分數過 0.5（常常找不到），2 m 內 100%；黃的到 3.5 m 都是 100%
+FLARE_BEYOND = 3.0   # 柱子離開畫面後還會往前約 1 m（flare_single 的 ram_s，預設 3 秒）再滑一段，留這麼長
 FLARE_X = (22.5, 48.5)   # 上面這段路的 x 範圍：主場地裡，離 x = 50 的池壁 1.5 m
 FLARE_CLEAR = 1.0    # 這段路離其他 flare 至少這麼遠
 

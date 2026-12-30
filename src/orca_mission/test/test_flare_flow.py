@@ -78,12 +78,11 @@ def hit_part(tree):
     return found
 
 
-def test_hits_the_same_way_as_flare_single():
-    """完整流程的每一支都跟只撞一支的測試（flare_single）用同樣的步驟、同樣的數值撞。"""
-    single, = hit_part('flare_single.yaml')
-    assert [n['type'] for n in single] == ['AlignTo', 'ApproachFlare', 'Cruise', 'MarkHit']
+def test_hits_every_flare_the_same_way():
+    """每一支都用同樣的步驟、同樣的數值撞。"""
     full = hit_part('flare_hit.yaml')
-    assert len(full) == 8 and all(part == single for part in full)      # 三支＋補撞，各有「再找一次」
+    assert [n['type'] for n in full[0]] == ['AlignTo', 'ApproachFlare', 'Cruise', 'MarkHit']
+    assert len(full) == 8 and all(part == full[0] for part in full)     # 三支＋補撞，各有「再找一次」
 
 
 def test_goes_straight_at_every_flare_until_unseen():
