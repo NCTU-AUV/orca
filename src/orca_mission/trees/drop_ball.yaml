@@ -1,6 +1,6 @@
 # 投球（行為樹）。流程圖：drop_ball.md（render_tree 產生）
-# 找藍色 drum（FindDrum）→ 轉頭對準它 → 開過去（遠的時候快、接近就慢），前視看得到時船頭一直跟著它，
-# 看不到（從畫面下緣出去）才鎖住航向直走到底部相機看到
+# 找藍色 drum（FindDrum）→ 轉頭對準它 → 開過去：前視看得到時開快、船頭一直跟著它，
+# 看不到（從畫面下緣出去）就放慢、鎖住航向直走到底部相機看到。整段都不估距離
 # → 停在正上方 → 放球。
 # 出發時不用看得到 drum：原地左右轉頭找，只看到綠墊才先開去綠墊、再左右平移找，都沒看到就往前走一段再找。
 # drum 只認 /detections（RF-DETR）；綠墊來自 /detections/mat（tools/cv/drum_cv.py --mat-only，模擬的 mat_detector
@@ -34,9 +34,8 @@ vars:
   bottom_min_score: 0.35  # 底部相機（俯視的 drum 分數比前視低，畫面邊緣 0.4～0.7）。RF-DETR 只發分數超過 0.4 的框
                           # （object_detector 的 threshold），所以那個 0.4 可能就是它切掉的，這裡調到 0.4 以下也
                           # 看不到更多；要更低得先改 threshold（前視、flare 地圖也會收到更多誤判）
-  surge: 0.15           # 接近時的前進推力
-  surge_far: 0.25       # 離 drum 超過 far_dist [m]（推算）時的前進推力；0 = 一律用 surge
-  far_dist: 4.5
+  surge: 0.15           # 前視看不到 drum 之後（約 3 m 內）的前進推力
+  surge_far: 0.25       # 前視看得到 drum 時的前進推力；0 = 一律用 surge
   track_yaw: true       # 開過去時前視看得到 drum 就用航向跟著它，看不到才鎖住；false = 對準之後就鎖住，左右用 sway 修
   blind_s: 20.0         # 前視看不到 drum 之後最多再直走幾秒等底部相機看到（0.5 m 深時模擬實測約 10 秒）
   mat_labels: [target_mat]  # 帶路用的綠墊
@@ -122,7 +121,6 @@ root:
           stop_min_score: $bottom_min_score
           surge: $surge
           surge_far: $surge_far
-          far_dist: $far_dist
           track_yaw: $track_yaw
           blind_s: $blind_s
           timeout: 90

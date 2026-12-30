@@ -496,36 +496,38 @@ def test_yaw_follows_drum_until_front_camera_loses_it():
     assert any(c.sway for c in old.cmds('ApproachTarget'))
 
 
-def track(bearing_at, seconds, bottom_y=300.0):
-    """只跑 ApproachTarget（track_yaw）。bearing_at(t) → drum 的絕對方位，看不到時 None。回傳 [(t, Command)]。
-    bottom_y：框下緣在畫面的俯角 [deg]（決定推算的距離）。"""
-    task = ApproachTarget(surge=0.15, track_yaw=True, floor=2.0, cam_offset=0.2, blind_s=60.0)
+def track(bearing_at, seconds):
+    """只跑 ApproachTarget（track_yaw）。bearing_at(t) → drum 的絕對方位，看不到時 None。回傳每一步的 Command。"""
+    task = ApproachTarget(surge=0.15, surge_far=0.25, track_yaw=True, blind_s=60.0)
     out = []
     for i in range(int(seconds / 0.05)):
         t, b = i * 0.05, bearing_at(i * 0.05)
         s = () if b is None else (Sighting(
             label='blue_drum', score=0.9, camera='front', t=t, frame=i, u=0, v=0, offset_x=0, offset_y=0, bearing=b,
-            elevation=0, width=0.1, height=0.1, heading=0, abs_bearing=b, elev_top=-1.5, elev_bottom=-bottom_y),)
+            elevation=0, width=0.1, height=0.1, heading=0, abs_bearing=b),)
         snap = Snapshot(now=t, depth=0.5, heading=0.0, frames={'front': (i, t, s)})
         if i == 0:
             task.start(snap, Command())
-        out.append((t, task.tick(snap)))
+        out.append(task.tick(snap))
     return out
 
 
-def test_yaw_lock_ignores_far_sighting_after_close_loss():
-    """接近之後看不到超過 1 秒就鎖死：畫面上又冒出一個偏 8° 的藍 drum，船頭也不轉過去。
-    還很遠（或只掉幀 0.5 秒）就不算，看到了繼續跟。"""
+def test_locks_yaw_and_slows_once_front_loses_drum():
+    """前視看不到超過 1 秒就鎖死、放慢：之後又冒出一個偏 8° 的藍 drum，船頭不轉過去、也不加速。
+    只掉幀 0.4 秒：先放慢，看到了就恢復（加速、繼續跟）。"""
     def lost(gap):
         return lambda t: 0.0 if t < 3 else None if t < 3 + gap else 8.0
-    near, far = 20.0, 6.0                       # 俯角 20° → 約 3.8 m；6° → 約 12 m
-    assert track(lost(1.6), 8, near)[-1][1].target_yaw == 0.0
-    assert track(lost(0.4), 8, near)[-1][1].target_yaw == pytest.approx(8.0, abs=0.1)
-    assert track(lost(1.6), 8, far)[-1][1].target_yaw == pytest.approx(8.0, abs=0.1)
+    gone, blink = track(lost(1.6), 8), track(lost(0.4), 8)
+    assert gone[59].surge == pytest.approx(0.25)
+    assert gone[70].surge == gone[-1].surge == pytest.approx(0.15)
+    assert gone[-1].target_yaw == 0.0
+    assert blink[64].surge == pytest.approx(0.15)
+    assert blink[-1].surge == pytest.approx(0.25)
+    assert blink[-1].target_yaw == pytest.approx(8.0, abs=0.1)
 
 
-def test_drives_fast_when_far_and_slows_down_near():
-    """遠的時候推力 0.25，推算剩 4.5 m 以內就降到 0.15、不再加速；surge_far=0 全程 0.15，比較慢。"""
+def test_drives_fast_while_front_sees_drum():
+    """前視看得到時推力 0.25，看不到就 0.15、不再加速；surge_far=0 全程 0.15，比較慢。"""
     kw = dict(mat_xy=(9.0, 0.0), drum_xy=(9.0, 1.0), drum_range=12.0)
     w = FieldWorld(**kw)
     h = run(w)
@@ -533,13 +535,43 @@ def test_drives_fast_when_far_and_slows_down_near():
     surge = [c.surge for c in h.cmds('ApproachTarget')]
     assert max(surge) == pytest.approx(0.25)
     last_fast = max(i for i, v in enumerate(surge) if v > 0.151)
+    assert '方位差' in h.approach[last_fast][1] and '看不到' in h.approach[last_fast + 1][1]
     assert all(v <= 0.151 for v in surge[last_fast + 1:]) and len(surge) - last_fast > 40
-    fast_end = [t for t, name, c in h.trace if name == 'ApproachTarget' and c.surge > 0.151][-1]
-    left = math.dist(w.track[round(fast_end / 0.05)], w.drum_xy)
-    assert 3.5 < left < 6.0, left           # 平面模型的估距離偏短一點，所以不會剛好 4.5
     slow = run(FieldWorld(**kw), surge_far=0)
     assert max(c.surge for c in slow.cmds('ApproachTarget')) == pytest.approx(0.15)
     assert h.t < slow.t - 5
+
+
+@pytest.mark.parametrize('gap', [0.6, 1.5, 3.0])
+def test_far_detection_dropout_still_reaches_drum(gap):
+    """還很遠時前視斷了一陣子（有側向水流）：看不到超過 1 秒會鎖住航向、放慢，看到後改用 sway 修，照樣投進。"""
+    w = CurrentWorld(mat_xy=(9.0, 0.0), drum_xy=(9.0, 1.0), drum_range=12.0)
+    h = Harness(w, read(DROP_BALL))
+    detect, start = w.detect, []
+
+    def cut():
+        out = detect()
+        if h.trace and h.trace[-1][1] == 'ApproachTarget':
+            start.append(h.t)
+            if 2.0 < h.t - start[0] < 2.0 + gap:
+                out[FRONT.frame_id] = []
+        return out
+    w.detect = cut
+    h.run()
+    assert h.status == Status.SUCCESS, h.logs
+    assert math.dist(h.drop_xy, w.drum_xy) < 0.06
+
+
+@pytest.mark.parametrize('floor', [1.5, 3.0])
+def test_approach_does_not_depend_on_floor_setting(floor):
+    """池深設錯不影響投球：送出去的指令一模一樣。"""
+    def go(f):
+        h = Harness(FieldWorld(mat_xy=(9.0, 0.0), drum_xy=(9.0, 1.0), drum_range=12.0), read(DROP_BALL))
+        h.runner.loc.cfg.floor = f
+        h.run()
+        assert h.status == Status.SUCCESS, h.logs
+        return [c for _, _, c in h.trace]
+    assert go(floor) == go(2.0)
 
 
 def test_find_drum_guided_by_mat():

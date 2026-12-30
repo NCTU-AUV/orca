@@ -12,7 +12,6 @@
 | `bottom_min_score` | `0.35` |
 | `surge` | `0.15` |
 | `surge_far` | `0.25` |
-| `far_dist` | `4.5` |
 | `track_yaw` | `True` |
 | `blind_s` | `20` |
 | `mat_labels` | `target_mat` |
