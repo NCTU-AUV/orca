@@ -113,7 +113,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `drop_ball_mat` | 投球：前視先對準綠墊、走到上方，再左右平移用底部相機找 drum。給傳統 CV（`tools/cv/drum_cv.py`）用的，RF-DETR 沒有綠墊（`target_mat`）這一類 | `--start before_drop`。要另開終端機跑 `drum_cv.py`（用法見它的檔頭）。`mission.sh` 會起 RF-DETR，兩個預設都發到 `/detections`、會混在一起，要停掉 `object_detector` |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `--world final`（只有它有球） |
 | `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare，每支：對準後鎖住 yaw → 平移對齊著往前，離柱子 1.5 m 內直直往前到看不見 → 盲衝 | `--start drop`。2026-12-30 固定佈局、`--seed 8` 各跑一次：三支都照順序撞掉（60＋60 分），約 190 秒 |
-| `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 3 秒（`-p ram_s=…`）→ 上浮。不估距離 | `--start flare`（它不會走過去找，從 1.8 m 出發）。2026-12-30 各跑一次：固定佈局的黃、`--seed 8` 的紅（`ram_s=5`）、`--seed 1` 的藍，三支的球都撞掉。從 3.5 m 出發時紅的兩次都找不到（分數在 0.5 門檻上下） |
+| `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 3 秒（`-p ram_s=…`）→ 上浮。不估距離、不管顏色（橘色也撞，碰到的話裁判程式會判 abort） | `--start flare`（它不會走過去找，從 1.8 m 出發）。2026-12-30 各跑一次：固定佈局的黃、`--seed 8` 的紅（`ram_s=5`）、`--seed 1` 的藍，三支的球都撞掉。從 3.5 m 出發時紅的兩次都找不到（分數在 0.5 門檻上下） |
 
 樹寫在 `src/orca_mission/trees/<樹>.yaml`，旁邊的 `<樹>.md` 是流程圖。`-p` 能覆寫的參數就是 YAML 裡 `vars` 的那些。樹的寫法、節點見 [`src/orca_mission`](../../src/orca_mission/README.md)。
 
