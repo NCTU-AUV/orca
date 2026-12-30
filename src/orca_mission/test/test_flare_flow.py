@@ -53,44 +53,50 @@ def test_default_order_when_none_received():
 
 
 def test_no_backing_off_between_flares():
-    """盲衝完直接找下一支：整趟沒有往後的推力，每次盲衝後面接的都是找（最後一支後面是停）。"""
+    """撞完直接找下一支：整趟沒有往後的推力，每次撞完後面接的都是找（最後一支後面是停）。"""
     w = FlareWorld(LAYOUT)
     h = run(w, order='R-B-Y')
     assert min(c.surge for _, _, c in h.trace) >= 0.0
     order = h.task_order()
-    after = [order[i + 1] for i, name in enumerate(order[:-1]) if name == 'Cruise' and order[i - 1] == 'ApproachFlare']
-    assert after == ['Search', 'Search', 'Hold'], order
+    assert [order[i + 1] for i, name in enumerate(order) if name == 'ChaseFlare'] == ['Search', 'Search', 'Hold'], order
 
 
-def hit_part(tree):
-    """樹裡「轉向對準 → 接近 → 盲衝 → 記成撞過」這幾步，-p 的變數都換成值。"""
+def nodes(tree, kind):
+    """樹裡所有 type 是 kind 的節點（不含名稱），-p 的變數都換成值。"""
     found = []
 
     def walk(node):
-        kids = node.get('children', []) + ([node['child']] if 'child' in node else [])
-        kinds = [k['type'] for k in kids]
-        if 'AlignTo' in kinds:
-            i = kinds.index('AlignTo')
-            found.append([{k: v for k, v in n.items() if k != 'name'} for n in kids[i:i + 4]])
-        for k in kids:
+        if node['type'] == kind:
+            found.append({k: v for k, v in node.items() if k not in ('name', 'type')})
+        for k in node.get('children', []) + ([node['child']] if 'child' in node else []):
             walk(k)
     walk(read(os.path.join(os.path.dirname(TREE), tree))['root'])
     return found
 
 
-def test_hits_every_flare_the_same_way():
-    """每一支都用同樣的步驟、同樣的數值撞。"""
-    full = hit_part('flare_hit.yaml')
-    assert [n['type'] for n in full[0]] == ['AlignTo', 'ApproachFlare', 'Cruise', 'MarkHit']
-    assert len(full) == 8 and all(part == full[0] for part in full)     # 三支＋補撞，各有「再找一次」
+def test_hits_every_flare_the_same_way_as_flare_single():
+    """每一支的撞法、數值都跟 flare_single 一樣。只差在：只跟決定的那個顏色、黃的不放寬分數、避開橘色。"""
+    full, (single,) = nodes('flare_hit.yaml', 'ChaseFlare'), nodes('flare_single.yaml', 'ChaseFlare')
+    assert len(full) == 8 and all(n == full[0] for n in full)     # 三支＋補撞，各有「再找一次」
+    differ = {k for k in {*full[0], *single} if full[0].get(k) != single.get(k)}
+    assert differ == {'labels', 'track_skip', 'avoid', 'find_timeout'}, differ
+    assert full[0]['labels'] == '@flare_target' and full[0]['avoid'] == ['orange_flare']
 
 
-def test_goes_straight_at_every_flare_until_unseen():
-    """三支都接近到看不見（1 m 內偵測不到）才盲衝，照順序撞完。"""
+def test_keeps_going_until_flares_leave_the_view():
+    """1 m 內偵測不到：柱子離開畫面後照樣往前撞到，三支照順序撞完。撞的時候只轉 yaw、不平移。"""
     w = FlareWorld(LAYOUT, near=1.0)
     h = run(w, order='R-B-Y')
     assert w.drops == ['red_flare', 'blue_flare', 'yellow_flare'], (w.drops, h.logs)
-    assert sum('看不見了' in line for line in h.logs) == 3, h.logs
+    assert sum('柱子離開畫面後' in line for line in h.logs) == 3, h.logs
+    assert all(c.sway == 0.0 for c in h.cmds('ChaseFlare'))
+
+
+def test_other_colours_are_not_chased():
+    """紅的在往藍的方向旁邊、更近：撞藍的時候不會轉去追紅的，照順序撞。"""
+    w = FlareWorld({'blue_flare': (-5.0, 0.0), 'red_flare': (-3.0, 1.2), 'yellow_flare': (-5.0, -3.0)}, near=1.0)
+    h = run(w, order='B-R-Y')
+    assert w.drops == ['blue_flare', 'red_flare', 'yellow_flare'], (w.drops, h.logs)
 
 
 def test_late_order_overrides_default():
@@ -120,7 +126,7 @@ def test_garbled_order_falls_back_to_default():
 
 
 def test_orange_in_the_way_is_not_rammed():
-    """橘色 flare 擋在往黃 flare 的路上：ApproachFlare 不往前衝、失敗，黃的跳過（之後補撞），
+    """橘色 flare 擋在往黃 flare 的路上：ChaseFlare 停下來、失敗，黃的跳過（之後補撞），
     整趟都沒碰到橘色。（還不會繞過去）"""
     w = FlareWorld(LAYOUT, orange_xy=(-3.0, 2.0))
     h = run(w, order='Y-R-B')

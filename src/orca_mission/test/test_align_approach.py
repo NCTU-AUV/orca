@@ -1,4 +1,4 @@
-"""AlignTo（時間窗內的幀數＋方位中位數）與 ApproachFlare（跟丟要重新看到才衝）的單元測試。
+"""AlignTo（時間窗內的幀數＋方位中位數）、ApproachFlare（跟丟要重新看到才衝）、ChaseFlare（不估距離）的單元測試。
 
 用假的 Snapshot：每 0.1 s 一個 tick（偵測約 10 幀/秒，跟模擬的前視相機差不多），
 每個 tick 給這一幀看到的東西（或沒看到）。
@@ -32,12 +32,12 @@ class FakeSnap:
         return found[0] if found else None
 
 
-def sighting(t, frame, label='red_flare', bearing=0.0, heading=0.0, score=0.6, dist=None):
+def sighting(t, frame, label='red_flare', bearing=0.0, heading=0.0, score=0.6, dist=None, height=0.3):
     """dist：flare（高 0.8 m、立在池底）的水平距離，給框的上下緣仰角；None 是不給（估不出距離）。"""
     below = 2.0 - (DEPTH + 0.2)
     elev_bottom = -math.degrees(math.atan2(below, dist)) if dist else math.nan
     return SimpleNamespace(label=label, score=score, camera='front', t=t, frame=frame, bearing=bearing,
-                           heading=heading, abs_bearing=heading + bearing, offset_x=0.0, height=0.3,
+                           heading=heading, abs_bearing=heading + bearing, offset_x=0.0, height=height,
                            elev_bottom=elev_bottom, elev_top=0.0 if dist else math.nan,
                            clipped=False, clip_bottom=False, clip_top=False)
 
@@ -162,7 +162,7 @@ def test_approach_brief_dropouts_keep_moving():
     assert max(c.surge for c in cmds) == task.p.surge
 
 
-# until_lost：接近到看不見（flare_hit）
+# until_lost：接近到看不見
 
 def test_until_lost_goes_past_near_dist_then_succeeds_when_unseen():
     """估到 near_dist 以內還看得到：繼續往前；連續 lost_grace_s 秒看不見才成功，這段時間照樣往前
@@ -268,7 +268,7 @@ def test_track_skip_keeps_strict_threshold():
     assert task.status == Status.SUCCEEDED
 
 
-# ---------- ChaseFlare：轉 yaw 把柱子放在畫面中間、不估距離（flare_single） ----------
+# ---------- ChaseFlare：轉 yaw 把柱子放在畫面中間、不估距離（flare_single、flare_hit） ----------
 
 def chaser(**kw):
     return ChaseFlare(labels=['red_flare', 'yellow_flare', 'orange_flare'], **kw)
@@ -326,3 +326,30 @@ def test_chase_stays_on_the_same_pole():
             break
     assert task.status == Status.SUCCEEDED and t == pytest.approx(6.0, abs=0.21)
     assert all(c.target_yaw == 4.0 for c in cmds)
+
+
+def test_chase_track_skip_keeps_strict_threshold():
+    """track_skip 裡的 label，分數低於 min_score 就不收，方位再近也一樣；其他的在 track_gate 內照收。"""
+    for skip, status in ([], Status.RUNNING), (['red_flare'], Status.FAILED):
+        task = chaser(track_min_score=0.4, track_skip=skip, find_timeout=2.0)
+        run(task, lambda i, t: sighting(t, i, bearing=1.0, score=0.45), 3)
+        assert task.status == status, (skip, task.message)
+
+
+@pytest.mark.parametrize('avoid, bearing, height, status', [
+    (['orange_flare'], 5.0, 0.8, Status.FAILED),      # 在前面、比較近
+    (['orange_flare'], 5.0, 0.3, Status.RUNNING),     # 比柱子遠
+    (['orange_flare'], 25.0, 0.8, Status.RUNNING),    # 在旁邊
+    ([], 5.0, 0.8, Status.RUNNING),                   # 預設不避開（flare_single）
+])
+def test_chase_stops_for_avoided_label_in_the_way(avoid, bearing, height, status):
+    task = ChaseFlare(labels=['red_flare'], avoid=avoid)
+    task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
+    for i in range(40):
+        t = round(i * DT, 6)
+        orange = sighting(t, i, 'orange_flare', bearing=bearing, height=height)
+        cmd = task.tick(FakeSnap(t, [sighting(t, i), orange]))
+        if task.status != Status.RUNNING:
+            break
+    assert task.status == status, task.message
+    assert status == Status.RUNNING or cmd.surge == 0.0

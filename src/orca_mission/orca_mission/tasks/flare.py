@@ -1,10 +1,10 @@
 """撞柱（Communication & Localization）用的執行器：找 flare（ScanFor、Search）、接近 flare（ApproachFlare、ChaseFlare）。
 
 行為樹（trees/flare_hit.yaml），每一支：
-  PickFlare（任務層，決定顏色）→ Search（原地掃一圈，沒看到就照 legs 走一段再掃）→ AlignTo
-  → ApproachFlare（until_lost：接近到看不見）→ Cruise（盲衝）→ MarkHit，接著找下一支。深度全程固定（行為樹的 depth）
-只撞一支的測試（trees/flare_single.yaml）：ScanFor 找到 → ChaseFlare（往前走、轉 yaw 把柱子放在畫面正中間，
-離開畫面後再往前幾秒），不看距離，也不管顏色：看到柱子（包括橘色）就撞
+  PickFlare（任務層，決定顏色）→ Search（原地掃一圈，沒看到就照 legs 走一段再掃）
+  → ChaseFlare（往前走、轉 yaw 把柱子放在畫面正中間，離開畫面後再往前幾秒，不看距離）→ MarkHit，接著找下一支。
+  深度全程固定（行為樹的 depth）
+只撞一支的測試（trees/flare_single.yaml）：ScanFor 找到 → ChaseFlare，撞法一樣，但不管顏色：看到柱子（包括橘色）就撞
 
 距離：flare 立在池底、高度已知，用框下緣（池底）或上緣（頂端）的俯角和相機深度估（flare_distance）。
 桿子只有 1.6 cm 粗，框寬不可靠；框高在相機比 flare 頂端高時會先變大再變小（下半截出畫面），也不能當遠近。
@@ -45,7 +45,7 @@ def flare_distance(s, cam_depth, floor, size=0.8):
 
 def blocking(snap, target, p):
     """前進方向上比目標近的障礙物（avoid 的 label，例如橘色 flare），沒有就 None。
-    p：ApproachFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
+    p：ApproachFlare 或 ChaseFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
     for a in snap.sightings(_labels(p.avoid), p.camera, p.max_age, p.min_score):
         closer = a.height / p.avoid_size > target.height / p.target_size
         if abs(a.bearing) <= p.avoid_bearing and closer:
@@ -419,7 +419,7 @@ class ApproachFlare(Task):
     這樣衝的（估約 2.1～2.3 m），沒有確認目標還在前面。改成停下來等之後，同一天 seed 8 在 2～3 m
     偵測時有時無，每掉一幀就停、surge 從 0 重新 ramp，surge 一直在 0.01～0.06（推進器死區）不動，
     90 秒逾時，所以加了 lost_grace_s。
-    until_lost（flare_hit 用這個）：不看 near_dist，看得到就一直往前，直到連續
+    until_lost：不看 near_dist，看得到就一直往前，直到連續
     lost_grace_s 秒看不見才成功（接著盲衝）。只有上一次估的 ≤ lost_near_dist、或最後一幀的下半截已經出畫面，
     才算「太近所以看不見」；還遠就看不見的是偵測不穩，照上面的跟丟處理（停下來等，等不到就失敗，不衝）。
     until_lost 時，離柱子 straight_dist 以內連續 near_s 秒之後就不再平移，照鎖住的航向直直往前。約 2 m 內下半截
@@ -559,10 +559,13 @@ class ChaseFlare(Task):
     因為不知道距離，離柱子還很遠就再也看不見時，一樣走完 after_s 秒算成功，不一定撞到。
     開始後 find_timeout 秒都沒看到：失敗（這段時間停在原地）。
 
-    不判斷顏色：labels 裡的都當成同一種柱子，不量高度、不閃橘色 flare（比賽碰到橘色會 abort，所以只給單獨測試用）。
-    同一支柱子的 label 跳來跳去也照樣跟。畫面裡有好幾支時，跟方位離現在的目標航向最近的那支；開始跟之後，
+    不判斷顏色：labels 裡的都當成同一種柱子。同一支柱子的 label 跳來跳去也照樣跟。要撞特定的一支就只給那一個 label
+    （flare_hit）；flare_single 給全部，包括橘色。畫面裡有好幾支時，跟方位離現在的目標航向最近的那支；開始跟之後，
     差超過 follow_gate 度的是別支，不跟（撞完之後看到遠處的另一支，不會轉過去）。
-    track_min_score、track_gate：分數只有 track_min_score～min_score 的，離目標航向 track_gate 度以內才收。
+    track_min_score、track_gate：分數只有 track_min_score～min_score 的，離目標航向 track_gate 度以內才收；
+    track_skip 裡的 label 不放寬。
+    avoid：碰到會 abort 的障礙物（flare_hit 給橘色 flare）。看得到柱子時，它在前方 ± avoid_bearing 度內、而且比柱子近
+    （blocking，比框高）：停下來、失敗。預設不避開。
     """
 
     @dataclasses.dataclass
@@ -576,8 +579,13 @@ class ChaseFlare(Task):
         after_s: float = 3.0            # 柱子離開畫面後再往前幾秒（小於 max_age 時等於 max_age）
         track_min_score: float = -1.0
         track_gate: float = 5.0
+        track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         follow_gate: float = 20.0       # 開始跟之後，方位離目標航向超過這個 [deg] 的當成別支柱子
         find_timeout: float = 10.0
+        avoid: list = dataclasses.field(default_factory=list)        # 擋在前面就停下來的 label
+        avoid_size: float = 1.5         # avoid、目標的實際高度 [m]，只用來比誰近
+        target_size: float = 0.8
+        avoid_bearing: float = 15.0
 
     @classmethod
     def check(cls, params):
@@ -593,10 +601,13 @@ class ChaseFlare(Task):
         """這一幀要跟的柱子：離目標航向最近的那支，沒有就 None。"""
         p = self.p
         lo = p.min_score if p.track_min_score < 0 else min(p.track_min_score, p.min_score)
+        strict = _labels(p.track_skip)
         found = []
         for s in snap.sightings(_labels(p.labels), p.camera, p.max_age, lo):
             off = abs(wrap(s.abs_bearing - self.yaw)) if math.isfinite(s.abs_bearing) else abs(s.bearing)
-            if s.score < p.min_score and off > p.track_gate or self.seen is not None and off > p.follow_gate:
+            if s.score < p.min_score and (off > p.track_gate or s.label in strict):
+                continue
+            if self.seen is not None and off > p.follow_gate:
                 continue
             found.append((off, s))
         return min(found, key=lambda f: f[0])[1] if found else None
@@ -611,6 +622,10 @@ class ChaseFlare(Task):
             if math.isfinite(s.abs_bearing):
                 self.yaw = s.abs_bearing
             self.feedback = f'{s.label} 在畫面 {s.bearing:+.1f}°（{s.score:.2f}），目標航向 {self.yaw:+.1f}°'
+            blocker = blocking(snap, s, p)
+            if blocker is not None:
+                return self.fail(f'{blocker.label} 擋在前面（方位 {blocker.bearing:+.1f}°、框高 {blocker.height:.2f}）',
+                                 Command(0.0, 0.0, depth, self.yaw))
         elif self.seen is None:
             self.feedback = f'找 {"/".join(_labels(p.labels))}（{self.elapsed(snap):.1f} s 沒看到）'
             stop = Command(0.0, 0.0, depth, self.yaw)

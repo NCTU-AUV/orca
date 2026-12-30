@@ -10,7 +10,7 @@
 | `drop_ball` | 投球：找 drum（左右轉頭；只看到綠墊就先開去綠墊，都沒看到就往前走再找）→ 看到 drum 就轉頭對準、開過去，前視看得到時船頭一直跟著它，看不到才鎖住航向直走到底部相機看到 → 停在正上方 → 放球。需要底部相機與放球機構；綠墊帶路、放球前的顏色確認（預設關閉，`-p fill_min=0.8` 打開）要另外開 `drum_cv.py --mat-only`（模擬自動開） | [drop_ball.md](trees/drop_ball.md) |
 | `drop_ball_mat` | 投球，給傳統 CV（[`tools/cv/drum_cv.py`](../../tools/cv/drum_cv.py)）用：前視只對準、接近綠墊（`target_mat`），到了用底部相機沿綠墊左右平移掃出 drum → 停在正上方 → 放球 | [drop_ball_mat.md](trees/drop_ball_mat.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
-| `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 撞（對準後鎖住 yaw → 平移對齊著往前，離柱子 1.5 m 內直直往前到看不見 → 盲衝），接著找下一支 | [flare_hit.md](trees/flare_hit.md) |
+| `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 撞（跟 `flare_single` 一樣：往前走，同時轉 yaw 把柱子放在畫面正中間，柱子離開畫面後再往前 `ram_s` 秒；不估距離），接著找下一支。只撞這次決定的顏色，橘色擋在前面就停下來 | [flare_hit.md](trees/flare_hit.md) |
 | `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`，任何一步失敗就上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |
 | `qual_video` | 資格影片（Rulebook 第 6 節）：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等潛水員按 kill switch。距離用推算位置，不需要相機 | [qual_video.md](trees/qual_video.md) |
 
@@ -116,7 +116,7 @@ ros2 run orca_mission stable_boxes --bag <rosbag 資料夾> [--out 結果.jsonl]
 | `orca_mission/perception.py` | `/detections` → `Sighting`：方位角、仰角、偏移、框寬、拍攝當下的航向、絕對方位；`last_seen` |
 | `orca_mission/stable_boxes.py` | 穩定的偵測框：漏看時補最多 0.5 秒、固定的編號，也可以拿 rosbag 重算，見[穩定的偵測框](#穩定的偵測框)。**目前只記錄，任務程式沒有用** |
 | `orca_mission/task_runner.py` | `TaskRunner`：`/auv_control` 唯一的主人 |
-| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder）、`CruiseDistance`（走到推算距離就停），`FindGate`（原地轉頭找門）、`AlignTo`、`CenterGate`、`ApproachGate`（過門），`FindDrum`（轉頭找 drum、靠綠墊帶路）、`ApproachTarget`、`SweepMat`（沿綠墊掃 drum）、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`、`ChaseFlare`（往前走、轉 yaw 把柱子放在畫面中間，不估距離、不管顏色）、`GoToPoint`（走到推算位置）（撞柱），`Dodge`（左右平移閃過橘色 flare，`tasks/avoid.py`） |
+| `orca_mission/tasks/` | 執行器：`Hold`、`Dive`、`TurnTo`、`Cruise`（placeholder）、`CruiseDistance`（走到推算距離就停），`FindGate`（原地轉頭找門）、`AlignTo`、`CenterGate`、`ApproachGate`（過門），`FindDrum`（轉頭找 drum、靠綠墊帶路）、`ApproachTarget`、`SweepMat`（沿綠墊掃 drum）、`CenterOver`（投球），`ScanFor`、`Search`、`ApproachFlare`、`ChaseFlare`（往前走、轉 yaw 把柱子放在畫面中間，不估距離；`flare_single`、`flare_hit` 都用它）、`GoToPoint`（走到推算位置）（撞柱），`Dodge`（左右平移閃過橘色 flare，`tasks/avoid.py`） |
 | `orca_mission/bt/behaviours.py` | 行為樹的葉節點：`TaskAction`（包執行器），`WaitReady`、`Confirm`、`Zero`、`Arm`、`Finish`、`Seen`、`DropBall`，撞柱的 `WaitOrder`、`PickFlare`、`MarkHit`；裝飾節點 `Timeout`（用 Snapshot 的時間）、`AvoidObstacle`（看到橘色 flare 擋路就跑 `Dodge`） |
 | `orca_mission/bt/loader.py` | YAML → py_trees，載入時檢查（節點種類、參數名稱、必填、型別，以及執行器自己的規則 `Task.check`） |
 | `orca_mission/bt/render.py` | YAML → Mermaid 流程圖（`render_tree` 指令） |
