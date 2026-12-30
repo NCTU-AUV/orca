@@ -76,7 +76,7 @@ class Sighting:
     height: float           # bbox 高 / 畫面高
     heading: float          # 拍攝當下的航向 [deg]，不知道時 NaN
     abs_bearing: float      # 絕對方位 [deg]（前視相機），否則 NaN
-    elev_top: float = math.nan      # 框的上緣、下緣相對光軸的仰角 [deg]（立在池底的東西用來估實際高度）
+    elev_top: float = math.nan      # 框的上緣、下緣相對光軸的仰角 [deg]（立在池底的東西用來估距離）
     elev_bottom: float = math.nan
     clip_top: bool = False          # 框碰到畫面的上緣（東西超出畫面）
     clip_bottom: bool = False       # 框碰到畫面的下緣

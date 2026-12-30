@@ -18,7 +18,7 @@ from orca_mission.localizer import OdomConfig
 from orca_mission.perception import Sighting
 from orca_mission.snapshot import Snapshot
 from orca_mission.task_runner import Mode
-from orca_mission.tasks.flare import flare_distance, pole_height
+from orca_mission.tasks.flare import flare_distance
 
 TREE = os.path.join(os.path.dirname(__file__), '..', 'trees', 'flare_hit.yaml')
 
@@ -119,19 +119,10 @@ def test_garbled_order_falls_back_to_default():
     assert any('看不懂' in line for line in h.logs), h.logs
 
 
-def test_orange_seen_as_yellow_is_never_rammed():
-    """橘色 flare 被認成 yellow_flare、而且比真的黃 flare 近（在旁邊）：用估出來的實際高度（1.5 m）排除，
-    掃描挑真的黃 flare，照順序撞完，不會碰到橘色。"""
-    w = FlareWorld(LAYOUT, orange_xy=(-1.0, 4.0), orange_as='yellow_flare')
-    h = run(w, order='Y-R-B')
-    assert not w.orange_hit, h.logs
-    assert w.drops == ['yellow_flare', 'red_flare', 'blue_flare'], (w.drops, h.logs)
-
-
 def test_orange_in_the_way_is_not_rammed():
-    """被認成黃的橘色 flare 擋在往黃 flare 的路上：ApproachFlare 不往前衝、失敗，黃的跳過（之後補撞），
+    """橘色 flare 擋在往黃 flare 的路上：ApproachFlare 不往前衝、失敗，黃的跳過（之後補撞），
     整趟都沒碰到橘色。（還不會繞過去）"""
-    w = FlareWorld(LAYOUT, orange_xy=(-3.0, 2.0), orange_as='yellow_flare')
+    w = FlareWorld(LAYOUT, orange_xy=(-3.0, 2.0))
     h = run(w, order='Y-R-B')
     assert not w.orange_hit, h.logs
     assert any('擋在前面' in line for line in h.logs), h.logs
@@ -222,7 +213,7 @@ def test_hit_flare_lying_ahead_does_not_block():
                     offset_y=0.6, bearing=2.0, elevation=-20, width=0.01, height=0.3, heading=0, abs_bearing=2.0,
                     elev_top=-5.0, elev_bottom=-21.0, clip_top=False, clip_bottom=True)
     snap = Snapshot(now=10.0, depth=1.0, heading=0.0, frames={'front': (1, 10.0, (blue,))})
-    pool = dict(floor=2.0, cam_offset=0.2, pole_max=1.15)       # 平常由 TaskRunner.start() 填
+    pool = dict(floor=2.0, cam_offset=0.2)       # 平常由 TaskRunner.start() 填
     kind, s = Search(labels=['yellow_flare'], **pool).ahead(snap)
     assert kind == 'block' and s.label == 'blue_flare'
     assert Search(labels=['yellow_flare'], ignore=['blue_flare'], **pool).ahead(snap) is None
@@ -313,16 +304,3 @@ def test_flare_distance(cam, dist):
         assert cut == pytest.approx(dist)
     else:
         assert math.isnan(cut)                 # 相機不在頂端上方：只剩被切到的下緣，估不出來
-
-
-@pytest.mark.parametrize('size', [0.8, 1.5])
-@pytest.mark.parametrize('dist', [2.0, 5.0])
-def test_pole_height(size, dist):
-    """相機深 1.3 m、池深 2 m：從框的上下緣仰角估回實際高度；仰角同比例放大（水下折射）結果不變。"""
-    cam, floor = 1.3, 2.0
-    top = math.degrees(math.atan((cam - (floor - size)) / dist))
-    bottom = math.degrees(math.atan(-(floor - cam) / dist))
-    assert pole_height(sighting(top, bottom), cam, floor) == pytest.approx(size, abs=1e-6)
-    scale = lambda a: math.degrees(math.atan(1.33 * math.tan(math.radians(a))))    # noqa: E731
-    assert pole_height(sighting(scale(top), scale(bottom)), cam, floor) == pytest.approx(size, abs=1e-6)
-    assert math.isnan(pole_height(sighting(top, bottom, clip_bottom=True), cam, floor))

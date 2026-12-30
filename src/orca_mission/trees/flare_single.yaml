@@ -62,7 +62,7 @@ root:
           stable_s: 2.0
           timeout: 60
 
-        # floor: 0 = 不用池深量高度，太高的（橘色）也算
+        # floor: 0 = 不估距離（同一個方向看到好幾支時比框高）
         - {type: ScanFor, name: 轉 yaw 找, labels: $flare, min_score: $min_score, stop_on_seen: true, floor: 0}
 
         - type: ChaseFlare

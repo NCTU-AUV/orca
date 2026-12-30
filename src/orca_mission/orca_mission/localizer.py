@@ -16,7 +16,7 @@ zero 框的位置，同一個 label 的多次觀測取平均。跟舊的平均�
 import dataclasses
 import math
 
-from .tasks.flare import FLARE_LABELS, flare_distance, too_tall
+from .tasks.flare import FLARE_LABELS, flare_distance
 
 MAP_LABELS = FLARE_LABELS + ['orange_flare']
 
@@ -29,7 +29,6 @@ class OdomConfig:
     tau: float = 1.5                # 速度跟上推力的時間常數 [s]
     floor: float = 2.0              # 池深 [m]（估 flare 距離用）
     cam_offset: float = 0.2         # 相機實際深度 = 深度讀數 + 這個 [m]
-    pole_max: float = 1.15          # 實際高度超過這個的紅黃藍 flare 不記（橘色被認錯）
     map_max_dist: float = 7.0       # 只記這個距離內的觀測 [m]（遠的距離估得不準）
     max_turn_rate: float = 10.0     # 航向變化超過這個 [deg/s] 不記
     jump_m: float = 2.5             # 新觀測跟舊位置差超過這個 [m]：當作 flare 換位置了，重來
@@ -110,8 +109,6 @@ class Localizer:
         cam = snap.depth + c.cam_offset
         for s in sightings:
             if s.label not in MAP_LABELS or not math.isfinite(s.abs_bearing):
-                continue
-            if s.label != 'orange_flare' and too_tall(s, snap, c.floor, c.pole_max, c.cam_offset):
                 continue
             d = flare_distance(s, cam, c.floor, 1.5 if s.label == 'orange_flare' else 0.8)
             if not (math.isfinite(d) and d <= c.map_max_dist):

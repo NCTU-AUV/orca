@@ -34,7 +34,7 @@ import math
 
 from ..vehicle import Command
 from .base import Task, _labels
-from .flare import FLARE_LABELS, flare_distance, too_tall
+from .flare import flare_distance
 
 ORANGE_SIZE = 1.5       # 橘色 flare 的實際高度 [m]
 GATE_LABELS = ['gate', 'qualification_gate']
@@ -50,17 +50,14 @@ def to_ab(p, yaw):
     return p[0] * u[0] + p[1] * u[1], p[0] * r[0] + p[1] * r[1]
 
 
-def obstacles(snap, labels, camera, min_score, max_age, see_dist, floor, cam_offset, pole_max, near_guess=None):
+def obstacles(snap, labels, camera, min_score, max_age, see_dist, floor, cam_offset, near_guess=None):
     """前視看到的障礙物 → [(Sighting, 估的距離, zero 框的 (x, y))]，近的在前。
-    label 在 labels 裡，或是紅黃藍 flare 但估出來的實際高度 > pole_max（橘色被認成黃的）；距離估得出來、≤ see_dist。
+    只看偵測模型給的 label（在 labels 裡的），不用框的幾何猜顏色；距離估得出來、≤ see_dist。
     near_guess：框下緣出了畫面（太近、估不出距離）時當作在這個距離 [m]；None = 這種不算
     （例如平移到門中線之後，flare 才從畫面邊緣進來、已經在前面 2.5 m）。"""
-    names = _labels(labels)
     cam = snap.depth + cam_offset
     out = []
-    for s in snap.sightings(names + [lbl for lbl in FLARE_LABELS if lbl not in names], camera, max_age, min_score):
-        if s.label not in names and not too_tall(s, snap, floor, pole_max, cam_offset):
-            continue
+    for s in snap.sightings(_labels(labels), camera, max_age, min_score):
         d = flare_distance(s, cam, floor, ORANGE_SIZE)
         if not math.isfinite(d) and near_guess is not None and s.clip_bottom:
             d = near_guess
@@ -190,7 +187,6 @@ class Dodge(Task):
         assoc: float = 1.5              # 新的觀測離目前估的位置這麼近才算同一個障礙物 [m]
         floor: float = None             # 以下不給就用 config/orca.yaml 的 odometry（TaskRunner.start 填）
         cam_offset: float = None
-        pole_max: float = None
         tau: float = None
         deadband: float = None
         speed_surge: float = None
@@ -227,7 +223,7 @@ class Dodge(Task):
         """障礙物、門還看得到：更新它們的位置。"""
         p = self.p
         for s, d, xy in obstacles(snap, p.labels, p.camera, p.min_score, p.max_age, p.see_dist,
-                                  p.floor, p.cam_offset, p.pole_max):
+                                  p.floor, p.cam_offset):
             ab = to_ab(xy, self.yaw)
             if math.hypot(ab[0] - self.obs[0], ab[1] - self.obs[1]) > p.assoc:
                 continue

@@ -19,9 +19,8 @@ odometry:
   tau: 1.3              # 速度跟上推力的時間常數 [s]
   # 以下三個 flare 的執行器（tasks/flare.py）也用：池子不是 2 m 深時只改這裡，樹的 depth 要跟著改
   # （depth 1.0 是照池深 2 m 訂的，見 trees/flare_hit.yaml）
-  floor: 2.0            # 池深 [m]（估 flare 的距離、實際高度）
+  floor: 2.0            # 池深 [m]（估 flare 的距離）
   cam_offset: 0.2       # 相機實際深度 = 深度讀數 + 這個（歸零時船浮在水面，模擬 0.21 m）
-  pole_max: 1.15        # 估出來的實際高度超過這個 [m] 就當成橘色 flare（橘色 1.5 m、紅黃藍 0.8 m）
 
 # 所有送出的指令最後都經過這些上限（vehicle.py 的 Shaper）
 limits:

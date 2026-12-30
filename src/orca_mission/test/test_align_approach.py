@@ -44,7 +44,7 @@ def sighting(t, frame, label='red_flare', bearing=0.0, heading=0.0, score=0.6, d
 
 def approach(**kw):
     """池深這幾個值平常由 TaskRunner.start() 從 config/orca.yaml 填，這裡不經 TaskRunner，自己給。"""
-    return ApproachFlare(floor=2.0, cam_offset=0.2, pole_max=1.15, **kw)
+    return ApproachFlare(floor=2.0, cam_offset=0.2, **kw)
 
 
 def run(task, frames, seconds, speed=0.0):
