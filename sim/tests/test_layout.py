@@ -153,7 +153,7 @@ def test_start_in_front_of_the_drums():
 
 
 def test_start_beside_a_flare():
-    """START=flare：離一支 flare 3.5 m、在船的正左或正右方，衝過去的路上不碰到其他 flare、不撞牆，道具沒動。"""
+    """START=flare：離一支 flare FLARE_AWAY（1.8 m）、在船的正左或正右方，衝過去的路上不碰到其他 flare、不撞牆，道具沒動。"""
     import start_at as S
     fixed = L.extract(template_text())
     assert S.flare_start(fixed)[1] == 'yellow'
@@ -163,7 +163,7 @@ def test_start_beside_a_flare():
         except SystemExit:
             continue                    # 會撞牆或撞到別支的佈局：明講不行
         f = lay['flares'][colour]
-        assert y == f['y'] and math.isclose(f['x'] - x, 3.5 if side == 'right' else -3.5, abs_tol=1e-6)
+        assert y == f['y'] and math.isclose(f['x'] - x, S.FLARE_AWAY if side == 'right' else -S.FLARE_AWAY, abs_tol=1e-6)
         assert 22 < x < 50 and 22 < f['x'] + (3 if side == 'right' else -3) < 49
         assert clear >= 1.0, lay
     out, start = S.to_flare(template_text())

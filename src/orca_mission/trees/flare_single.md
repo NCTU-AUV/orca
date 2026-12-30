@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 flare_single.yaml 產生，不要手改 -->
 
-歸零 → 解鎖 → 下潛 → 原地轉 yaw 找 flare（看到就停）→ 轉向對準 → 接近到看不見 → 盲衝過去 → 記成撞過 → 上浮（上鎖）。只撞一支，深度全程固定，任何一步失敗就上浮。
+歸零 → 解鎖 → 下潛 → 原地轉 yaw 找 flare（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 ram_s 秒 → 記成撞過 → 上浮（上鎖）。只撞一支，不估距離，深度全程固定，任何一步失敗就上浮。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -12,13 +12,8 @@
 | `track_min_score` | `0.4` |
 | `track_gate` | `5` |
 | `track_skip` | `yellow_flare` |
-| `align_tol` | `3` |
 | `surge` | `0.2` |
-| `straight_dist` | `1.5` |
-| `lost_s` | `1` |
-| `lost_near_dist` | `2.5` |
-| `ram_surge` | `0.3` |
-| `ram_s` | `4` |
+| `ram_s` | `3` |
 | `ready_timeout` | `60` |
 
 ```mermaid
@@ -44,18 +39,14 @@ flowchart TD
   n8 --> n9
   n10(["<b>轉 yaw 找（ScanFor）</b><br/>stop_on_seen = True"]):::task
   n7 -->|2| n10
-  n11(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
+  n11{{"⏱ 90 s"}}:::dec
   n7 -->|3| n11
-  n12{{"⏱ 90 s"}}:::dec
-  n7 -->|4| n12
-  n13(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n12 --> n13
-  n14(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 4"]):::task
+  n12(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare"]):::task
+  n11 --> n12
+  n13["<b>記成撞過（MarkHit）</b>"]:::mission
+  n7 -->|4| n13
+  n14["<b>上浮（上鎖）（Finish）</b>"]:::mission
   n7 -->|5| n14
-  n15["<b>記成撞過（MarkHit）</b>"]:::mission
-  n7 -->|6| n15
-  n16["<b>上浮（上鎖）（Finish）</b>"]:::mission
-  n7 -->|7| n16
   classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
   classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
   classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a

@@ -63,7 +63,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `--start drop` | 從投完球的位置出發：藍 drum 正上方的水面，球已經拿掉，當作導航已經完成（一開始就發 `/comms/flare_order`）。給 `flare_hit` |
 | `--start drum` | 從投球前的位置出發：藍 drum 前方 4 m 的水面、船頭正對 drum，球還吸在船上，導航一樣當作已經完成。給 `drop_ball` |
 | `--start before_drop` | 同 `drum`，但在更後面：綠墊前方 5.5 m。給 `drop_ball_mat`，也可以拿來跟 `drop_ball` 比較 |
-| `--start flare` | 離一支紅黃藍 flare 3.5 m 的水面，flare 在正左或正右方固定佈局是黃的，在正右方，球已經拿掉，導航當作已經完成。給 `flare_single`。有些隨機佈局沒有適合的位置，會請你換 seed |
+| `--start flare` | 離一支紅黃藍 flare 1.8 m 的水面，flare 在正左或正右方固定佈局是黃的，在正右方，球已經拿掉，導航當作已經完成。給 `flare_single`。有些隨機佈局沒有適合的位置，會請你換 seed |
 
 產生的世界檔在 `sim/worlds/generated/`（不進 git），由 [`tools/sim/start_at.py`](../../tools/sim/start_at.py)、[`tools/sim/layout.py`](../../tools/sim/layout.py) 產生。換了出發位置時，樹有 `arena_origin` 變數的話 `mission.sh` 會自動帶上這次的位置。
 
@@ -94,7 +94,7 @@ deploy/mission.sh sim smoke_test --world pool                # 動作測試，�
 deploy/mission.sh sim gate_pass_yaw --seed 7                 # 決賽主場地的隨機佈局
 deploy/mission.sh sim drop_ball --start drum                 # 投球：從藍 drum 前方 4 m 出發
 deploy/mission.sh sim flare_hit --start drop                 # 撞柱：從投完球的位置出發（可以加 --seed）
-deploy/mission.sh sim flare_single --start flare             # 只撞一支：從 flare 旁邊 3.5 m 出發
+deploy/mission.sh sim flare_single --start flare             # 只撞一支：從 flare 旁邊 1.8 m 出發
 ```
 
 不開 Gazebo 視窗加 `--no-gui`，不錄影加 `--no-record`，其他開關見[環境變數](#環境變數)。只印樹的結構、不執行（在 `deploy/sim/` 底下）：
@@ -112,8 +112,8 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `drop_ball` | 投球：找藍 drum（轉頭、靠綠墊帶路）→ 前視轉頭對準 → 開過去，船頭跟著 drum，前視看不到才鎖住航向 → 底部相機看到 → 停在正上方 → 放球（`-p fill_min=0.8`：放球前再確認中央是藍色，預設關閉）。綠墊和藍色比例由 `mat_detector` 服務（`drum_cv.py --mat-only`）發到 `/detections/mat`，`mission.sh` 會一起開 | `--start drum` |
 | `drop_ball_mat` | 投球：前視先對準綠墊、走到上方，再左右平移用底部相機找 drum。給傳統 CV（`tools/cv/drum_cv.py`）用的，RF-DETR 沒有綠墊（`target_mat`）這一類 | `--start before_drop`。要另開終端機跑 `drum_cv.py`（用法見它的檔頭）。`mission.sh` 會起 RF-DETR，兩個預設都發到 `/detections`、會混在一起，要停掉 `object_detector` |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `--world final`（只有它有球） |
-| `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare，每支的撞法跟 `flare_single` 一樣 | `--start drop`。2026-12-30 固定佈局、`--seed 8` 各跑一次：三支都照順序撞掉（60＋60 分），約 190 秒 |
-| `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 對準後鎖住 yaw → 平移對齊著往前，離柱子 1.5 m 內直直往前到看不見 → 盲衝 → 上浮 | `--start flare`（它不會走過去找，出發點要離 flare 約 4 m 以內）。2026-12-30 跑兩次：固定佈局撞掉黃的、`--seed 8` 撞掉紅的。桿子一直看得到，到碰到船才看不見，所以球是接近時（surge 0.2）撞掉的，盲衝只是保險 |
+| `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare，每支：對準後鎖住 yaw → 平移對齊著往前，離柱子 1.5 m 內直直往前到看不見 → 盲衝 | `--start drop`。2026-12-30 固定佈局、`--seed 8` 各跑一次：三支都照順序撞掉（60＋60 分），約 190 秒 |
+| `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 3 秒（`-p ram_s=…`）→ 上浮。不估距離 | `--start flare`（它不會走過去找，從 1.8 m 出發）。2026-12-30 各跑一次：固定佈局的黃、`--seed 8` 的紅（`ram_s=5`）、`--seed 1` 的藍，三支的球都撞掉。從 3.5 m 出發時紅的兩次都找不到（分數在 0.5 門檻上下） |
 
 樹寫在 `src/orca_mission/trees/<樹>.yaml`，旁邊的 `<樹>.md` 是流程圖。`-p` 能覆寫的參數就是 YAML 裡 `vars` 的那些。樹的寫法、節點見 [`src/orca_mission`](../../src/orca_mission/README.md)。
 

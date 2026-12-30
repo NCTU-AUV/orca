@@ -2,6 +2,7 @@
 
     cd src/orca_mission && python3 -m pytest test/test_flare_single_flow.py
 """
+import math
 import os
 
 import pytest
@@ -21,17 +22,52 @@ def run(world, **over):
     return h
 
 
+def chase(h):
+    """ChaseFlare 那一段：[(t, Command)]，不含結束時推力歸 0 的那一筆。"""
+    part, = [cmds for name, cmds in h.segments() if name == 'ChaseFlare']
+    return part
+
+
 @pytest.mark.parametrize('label', ['red_flare', 'yellow_flare', 'blue_flare'])
 @pytest.mark.parametrize('xy', [(3.5, 0.3), (0.5, 3.4), (-3.4, -0.5)])
 def test_finds_and_hits_one(label, xy):
-    """flare 在前面、右邊、後面：轉 yaw 找到、對準、接近到看不見（1 m 內偵測不到）、盲衝撞到，然後上鎖。"""
+    """flare 在前面、右邊、後面：轉 yaw 找到、往前走並轉頭對準、看不見（1 m 內偵測不到）後再往前 3 秒撞到，然後上鎖。"""
     w = FlareWorld({label: xy}, near=1.0)
     h = run(w)
     assert h.status == Status.SUCCESS, h.logs
     assert w.drops == [label], h.logs
-    assert h.task_order() == ['Dive', 'ScanFor', 'AlignTo', 'ApproachFlare', 'Cruise'], h.task_order()
-    assert any('看不見了' in line for line in h.logs), h.logs
+    assert h.task_order() == ['Dive', 'ScanFor', 'ChaseFlare'], h.task_order()
     assert any(f'撞過：{label}' in line for line in h.logs), h.logs
+
+
+def test_keeps_going_forward_and_only_steers_with_yaw():
+    """柱子一開始偏右 20°：不停下來對準，推力只增不減，只轉 yaw、不平移。"""
+    w = FlareWorld({'blue_flare': (3.4, 1.24)}, near=1.0)
+    h = run(w)
+    cmds = [c for _, c in chase(h)]
+    surge = [c.surge for c in cmds]
+    assert surge == sorted(surge) and surge[-1] == pytest.approx(0.2)
+    assert all(c.sway == 0.0 for c in cmds)
+    assert w.drops == ['blue_flare'], h.logs
+
+
+@pytest.mark.parametrize('ram_s', [1.0, 3.0, 6.0])
+def test_forward_time_after_unseen_is_adjustable(ram_s):
+    """-p ram_s=…：柱子最後一次入鏡之後再往前這麼多秒。"""
+    w = FlareWorld({'blue_flare': (3.5, 0.0)}, near=1.0)
+    seen = []
+    detect = w.detect
+
+    def spy():
+        out = detect()
+        if any(out.values()):
+            seen.append(h.t)
+        return out
+    w.detect = spy
+    h = Harness(w, read(TREE, {'ram_s': ram_s}))
+    h.run(max_s=400.0)
+    assert h.status == Status.SUCCESS, h.logs
+    assert chase(h)[-1][0] - seen[-1] == pytest.approx(ram_s, abs=0.15)
 
 
 def test_stops_scanning_at_first_flare_seen():
@@ -57,12 +93,20 @@ def test_nothing_there_surfaces_without_moving_forward():
     assert h.task_order() == ['Dive', 'ScanFor']
 
 
-def test_lost_far_away_does_not_ram():
-    """離 3 m 以上就再也看不見（偵測不穩）：不盲衝，上浮。"""
+def test_lost_far_away_still_goes_forward_then_surfaces():
+    """離 3.7 m 就再也看不見：不知道距離，一樣往前 3 秒就上浮，沒撞到。"""
     w = FlareWorld({'blue_flare': (5.0, 0.0)}, near=3.7)
     h = run(w)
-    assert h.status == Status.FAILURE and 'Cruise' not in h.task_order(), h.logs
-    assert w.drops == []
+    assert h.status == Status.SUCCESS and w.drops == []
+    assert 1.3 < w.x < 3.0
+
+
+def test_works_without_distance(monkeypatch):
+    """估不出距離（一律 NaN）也照樣撞到。"""
+    monkeypatch.setattr('orca_mission.tasks.flare.flare_distance', lambda *a, **k: math.nan)
+    w = FlareWorld({'red_flare': (0.5, 3.4)}, near=1.0)
+    h = run(w)
+    assert h.status == Status.SUCCESS and w.drops == ['red_flare'], h.logs
 
 
 def test_orange_is_not_rammed():
@@ -70,3 +114,11 @@ def test_orange_is_not_rammed():
     w = FlareWorld({}, orange_xy=(3.5, 0.0), orange_as='yellow_flare', near=1.0)
     h = run(w)
     assert h.status == Status.FAILURE and not w.orange_hit
+
+
+def test_orange_in_the_way_stops():
+    """橘色 flare 擋在目標前面：停下來、上浮，不撞橘色。"""
+    w = FlareWorld({'blue_flare': (5.0, 0.0)}, orange_xy=(2.5, 0.2), near=1.0)
+    h = run(w)
+    assert h.status == Status.FAILURE and not w.orange_hit and w.drops == [], h.logs
+    assert any('擋在前面' in line for line in h.logs), h.logs
