@@ -52,6 +52,48 @@ def test_default_order_when_none_received():
     assert any('用預設的 R-Y-B' in line for line in h.logs), h.logs
 
 
+def test_no_backing_off_between_flares():
+    """盲衝完直接找下一支：整趟沒有往後的推力，每次盲衝後面接的都是找（最後一支後面是停）。"""
+    w = FlareWorld(LAYOUT)
+    h = run(w, order='R-B-Y')
+    assert min(c.surge for _, _, c in h.trace) >= 0.0
+    order = h.task_order()
+    after = [order[i + 1] for i, name in enumerate(order[:-1]) if name == 'Cruise' and order[i - 1] == 'ApproachFlare']
+    assert after == ['Search', 'Search', 'Hold'], order
+
+
+def hit_part(tree):
+    """樹裡「轉向對準 → 接近 → 盲衝 → 記成撞過」這幾步，-p 的變數都換成值。"""
+    found = []
+
+    def walk(node):
+        kids = node.get('children', []) + ([node['child']] if 'child' in node else [])
+        kinds = [k['type'] for k in kids]
+        if 'AlignTo' in kinds:
+            i = kinds.index('AlignTo')
+            found.append([{k: v for k, v in n.items() if k != 'name'} for n in kids[i:i + 4]])
+        for k in kids:
+            walk(k)
+    walk(read(os.path.join(os.path.dirname(TREE), tree))['root'])
+    return found
+
+
+def test_hits_the_same_way_as_flare_single():
+    """完整流程的每一支都跟只撞一支的測試（flare_single）用同樣的步驟、同樣的數值撞。"""
+    single, = hit_part('flare_single.yaml')
+    assert [n['type'] for n in single] == ['AlignTo', 'ApproachFlare', 'Cruise', 'MarkHit']
+    full = hit_part('flare_hit.yaml')
+    assert len(full) == 8 and all(part == single for part in full)      # 三支＋補撞，各有「再找一次」
+
+
+def test_goes_straight_at_every_flare_until_unseen():
+    """三支都接近到看不見（1 m 內偵測不到）才盲衝，照順序撞完。"""
+    w = FlareWorld(LAYOUT, near=1.0)
+    h = run(w, order='R-B-Y')
+    assert w.drops == ['red_flare', 'blue_flare', 'yellow_flare'], (w.drops, h.logs)
+    assert sum('看不見了' in line for line in h.logs) == 3, h.logs
+
+
 def test_late_order_overrides_default():
     """用了預設的 R-Y-B 之後才收到 B-Y-R：還沒選的那幾支照收到的。（已經在找、在撞的那支不會中途換）"""
     ctx = FakeCtx('B-Y-R')
@@ -151,6 +193,13 @@ def test_legs_stay_inside_bounds():
     run(w, order='B-R-Y', arena_origin=[30.0, 20.0], arena_bounds=[20.0, 34.0, 10.0, 24.0], search_timeout=150)
     assert max(ys) < 4.0 + 0.6, max(ys)              # 往前看 1 m 就停，加上停下來的滑行
     assert min(ys) > -10.0 - 0.6 and min(w.x for _ in [0]) >= -10.6
+
+
+def test_goes_to_mapped_flare_after_ramming_out_of_bounds():
+    """藍的靠近範圍的邊，盲衝完船頭朝著界外：往地圖上的黃的走之前要先轉頭，這時不能當作「再往前會出界」取消。"""
+    w = FlareWorld({'red_flare': (-5.8, -1.0), 'yellow_flare': (-5.5, 1.6), 'blue_flare': (-8.2, 6.6)})
+    h = run(w, order='B-Y-R')
+    assert w.drops == ['blue_flare', 'yellow_flare', 'red_flare'], (w.drops, h.logs)
 
 
 def test_pool_depth_comes_from_odometry_config():
