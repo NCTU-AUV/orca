@@ -5,7 +5,7 @@
   python get_data.py --from 資料夾   檔案已經在本機（隨身碟、區網）時不用下載
 中途斷掉就再跑一次，下載好的檔案不會重抓。
 """
-import argparse, hashlib, json, shutil, sys, tarfile, time, urllib.request
+import argparse, hashlib, http.client, json, shutil, sys, tarfile, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -21,7 +21,7 @@ def sha256(p):
 
 def fetch(url, out, size):
     part = out.with_name(out.name + ".part")
-    for attempt in range(6):
+    for attempt in range(20):
         have = part.stat().st_size if part.exists() else 0
         if have >= size:
             break
@@ -34,9 +34,11 @@ def fetch(url, out, size):
                     n += len(b)
                     print(f"\r  {out.name}  {n / 1e6:.0f} / {size / 1e6:.0f} MB", end="", flush=True)
             print()
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             print(f"\n  連線中斷（{e}），10 秒後接著下載")
             time.sleep(10)
+    if not part.exists() or part.stat().st_size < size:
+        sys.exit(f"{out.name} 沒有下載完，請再跑一次（會接著下載）")
     part.replace(out)
 
 
