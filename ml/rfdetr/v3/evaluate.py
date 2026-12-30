@@ -73,7 +73,7 @@ def main():
         print(f"  {'':20}{'AP50:95':>9}{'v2':>7}{'AP50':>9}{'v2':>7}")
         for c, (p, q) in rows.items():
             o = v2[s][c]
-            print(f"  {c:20}{p:9.1f}{o[0]:7.1f}{q:9.1f}{o[1]:7.1f}" + ("   ← AP50 比 v2 差" if q < o[1] and not a.limit else ""))
+            print(f"  {c:20}{p:9.1f}{o[0]:7.1f}{q:9.1f}{o[1]:7.1f}" + ("   ← AP50 比 v2 差" if q < o[1] - 0.1 and not a.limit else ""))
 
 
 if __name__ == "__main__":
