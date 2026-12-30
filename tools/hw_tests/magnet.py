@@ -17,8 +17,7 @@
 
 第一次接線的檢查順序（每一步都要確認了才往下）：
   1. 不接電磁鐵、不接驅動模組，電錶量 40-pin 那一腳對 GND：h／r 要在 3.3 V 和 0 V 之間切換。
-     沒變的話是 pinmux 沒把這支腳設成 GPIO：在 Jetson 螢幕前跑 sudo /opt/nvidia/jetson-io/jetson-io.py
-     （要 sudo，請有密碼的人做）。
+     沒變的話是 pinmux 把這支腳的輸出關著：跑 deploy/jetson/magnet_pin.sh（要 sudo，只管 Pin 31）。
   2. 接上驅動模組（還不接電磁鐵）：模組的指示燈跟著 h／r 亮滅，確認是 HIGH 還是 LOW 觸發。
      反過來的話加 --active-low。
   3. 接電磁鐵、拿鋼球試：h 吸得住、r 掉得下來；斷電後有沒有剩磁（球黏著不掉）；

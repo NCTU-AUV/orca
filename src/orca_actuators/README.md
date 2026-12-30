@@ -37,7 +37,8 @@ UART、SPI、I2S、PWM 共用。`python3 tools/hw_tests/magnet.py pins` 列出�
 
 - Jetson 的 GPIO 是 3.3 V、只能推幾 mA，一定要經過驅動模組，模組的輸入要吃得下 3.3 V 邏輯；線圈要有飛輪二極體。
 - 驅動模組的輸入要有下拉（或上拉）電阻：Jetson 開機、節點還沒起來的時候腳位是輸入（浮接），沒有電阻的話電磁鐵的狀態不確定。
-- JetPack 6 有些腳的 pinmux 預設不是 GPIO，要在 Jetson 螢幕前跑 `sudo /opt/nvidia/jetson-io/jetson-io.py` 設定（要 sudo）。
+- JetPack 6 預設把 Pin 31 的輸出級關著（pinmux 的 tristate），程式設 HIGH／LOW 都成功，腳上的電壓卻不會變。
+  [deploy/jetson/magnet_pin.sh](../../deploy/jetson/magnet_pin.sh) 裝一個開機服務把它打開（`install.sh` 也會跑）；換一支腳的話要一起改。
   `gpio.py` 讀回來的是「要求輸出的值」，不是腳上的電壓，第一次一定要用電錶量。
 
 接線、極性、放掉腳位後的狀態都用 `magnet.py` 實測（步驟在它的檔頭），確定之後改 `config/ball_dropper.yaml`，

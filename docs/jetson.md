@@ -49,7 +49,7 @@ deploy/up.sh                                           # 第一次：build 映�
 deploy/autostart.sh enable                             # 開機自動起相機、偵測、飛控（不開場次、不錄影）
 ```
 
-`deploy/setup.sh` 在 Jetson 上做的事在 `install.sh`：裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks`。`autostart.sh`、`qgc.sh` 還要這個帳號開了 linger，沒開的話會印出要跑的指令。
+`deploy/setup.sh` 在 Jetson 上做的事在 `install.sh`：裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks`、開機打開電磁鐵 Pin 31 的輸出。`autostart.sh`、`qgc.sh` 還要這個帳號開了 linger，沒開的話會印出要跑的指令。
 
 `deploy/update.sh` 是 `rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine`、`deploy/jetson/.env` 不動，`ml/rfdetr/weights/` 只更新、不刪。
 
@@ -65,6 +65,7 @@ deploy/autostart.sh enable                             # 開機自動起相機�
 | `services.sh` | 開機自動起服務（systemd 使用者服務 `orca.service`）、岸上的 QGC |
 | `qgc.sh`、`qgc_relay.py` | 岸上的 QGC 用的兩個常駐程式，由 systemd 啟動，見下面「QGC」 |
 | `install.sh` | 一次性設定，`deploy/setup.sh` 會呼叫 |
+| `magnet_pin.sh` | 開機打開電磁鐵 Pin 31 的輸出（`orca-magnet-pin.service`），`install.sh` 會呼叫，也可以單獨跑 |
 
 ## 偵測：TensorRT
 

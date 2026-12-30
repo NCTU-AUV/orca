@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Jetson 的一次性設定（要 sudo，在 Jetson 上跑；deploy/setup.sh 也會跑這支）：裝 Docker、讓容器用得到 GPU、讓使用者不用 sudo 就能跑 docker、
-# 功耗模式 MAXN 並在開機時固定最高時脈。
+# 功耗模式 MAXN 並在開機時固定最高時脈、開機打開電磁鐵那支腳的輸出（magnet_pin.sh）。
 #
 #   ssh -t orin workspace/orca/deploy/jetson/install.sh      # 從筆電跑；-t 才能輸入 sudo 密碼
 #
@@ -74,7 +74,10 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable --now jetson-clocks.service
 
-echo '== 5. 檢查'
+echo '== 5. 電磁鐵的 Pin 31'
+"$(dirname "${BASH_SOURCE[0]}")/magnet_pin.sh"
+
+echo '== 6. 檢查'
 sudo docker version --format 'Docker {{.Server.Version}}'
 sudo docker info --format '{{json .Runtimes}}' | grep -q nvidia && echo 'nvidia runtime：有'
 sudo docker run --rm hello-world > /dev/null && echo '跑容器：可以'
