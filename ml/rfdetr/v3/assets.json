@@ -1,0 +1,14 @@
+{
+ "url": "https://github.com/NCTU-AUV/orca/releases/download/rfdetr-v3-data/",
+ "files": [
+  {"name": "sauvc_v3_labels.tar.gz", "kind": "labels", "size": 2154035, "sha256": "c44f2926165872e61c632e6ab1d21345e2acd4625b07fa58f9509e4954f497bc"},
+  {"name": "sauvc_v3_images_1of5.tar", "kind": "images", "size": 421150720, "sha256": "98dc1a9b451c7003bbb76a6f2d03a9730bd1f6c6ce8cd536bb48b3c153280427"},
+  {"name": "sauvc_v3_images_2of5.tar", "kind": "images", "size": 416225280, "sha256": "1c5fdb7e455e04adf4979b59949e16dc94389a9b1641075ad83ce40879ca5629"},
+  {"name": "sauvc_v3_images_3of5.tar", "kind": "images", "size": 415600640, "sha256": "1f341dc04e7d427c9b742e45b8cb24e263c9aef6fb6249258b4ab0501840eefc"},
+  {"name": "sauvc_v3_images_4of5.tar", "kind": "images", "size": 417945600, "sha256": "eb339890a976feb14dc20f7d109be54cf00092ecc0ed44b98134c6956973013d"},
+  {"name": "sauvc_v3_images_5of5.tar", "kind": "images", "size": 415846400, "sha256": "bc0e22dd90c636e1c3e4bde08f9219696c341a43f753757a6275b8f6d348b8a6"},
+  {"name": "checkpoint_1.ckpt", "kind": "checkpoint", "size": 539089572, "sha256": "ad289dbef14c681b3bdc899e3e55c9f9c279b3829a5f8183fa1eb02d95461b26", "as": "checkpoint_1.ckpt"},
+  {"name": "checkpoint_best_ema.pth", "kind": "checkpoint", "size": 134893393, "sha256": "061b254dc49d28949f8fcafa3e5429fb24baf6c7b14a7d3279d4068ddb1972b2", "as": "checkpoint_best_ema.pth"},
+  {"name": "metrics_epoch1-2.csv", "kind": "checkpoint", "size": 10382, "sha256": "17222f9520bbbd0dee1f91281d87b6904a6a74ee040095456f6e6ae28a6d8014", "as": "metrics_before_colab.csv"}
+ ]
+}

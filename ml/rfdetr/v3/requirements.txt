@@ -1,0 +1,4 @@
+rfdetr[train,augment]==1.12.0
+tensorboard
+pycocotools
+matplotlib
