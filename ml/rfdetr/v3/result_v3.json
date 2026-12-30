@@ -1,0 +1,5 @@
+{
+ "valid": {"gate": [95.7, 99.9], "qualification_gate": [88.0, 100.0], "orange_flare": [65.6, 96.5], "red_flare": [68.9, 90.5], "yellow_flare": [74.3, 98.1], "blue_flare": [73.2, 93.8], "red_drum": [74.9, 96.4], "blue_drum": [78.3, 96.4], "mean": [77.4, 96.4]},
+ "test": {"gate": [96.0, 99.8], "qualification_gate": [89.6, 98.6], "orange_flare": [75.7, 97.7], "red_flare": [65.4, 86.9], "yellow_flare": [67.3, 94.6], "blue_flare": [65.5, 89.7], "red_drum": [78.1, 99.9], "blue_drum": [78.7, 96.9], "mean": [77.0, 95.5]},
+ "testnored": {"gate": [95.8, 99.9], "qualification_gate": [87.4, 97.5], "orange_flare": [62.7, 83.3], "red_flare": [59.3, 79.9], "yellow_flare": [60.8, 88.1], "blue_flare": [69.8, 94.8], "red_drum": [77.4, 99.3], "blue_drum": [77.9, 96.8], "mean": [73.9, 92.5]}
+}

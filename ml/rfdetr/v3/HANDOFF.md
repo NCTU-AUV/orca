@@ -1,25 +1,29 @@
 # RF-DETR v3 訓練交接
 
-2026-12-30。訓練在 Colab 跑完 15 輪中的 2 輪後暫停，改在另一台電腦接著跑。照這份做就能從第 3 輪繼續，不用從頭來。
+2026-12-31。**15 輪已經跑完**：第 1～2 輪在 Colab，第 3～15 輪在桌機（AMD RX 9060 XT，8 小時 54 分）。還沒通過驗收，`fetch_weights.sh` 指定的還是 v2。要重跑或在別台電腦跑，照下面的步驟。
 
 ## 現在的狀態
 
 - 目標：v2 認不出我們自己的資格門，常把門的兩根柱子當成兩根橘色 flare。v3 用修正過的標籤，加上 6,000 張 Blender 合成圖重新訓練。
-- 已完成 2 / 15 輪。每輪結束時在驗證集（valid）上的分數：
+- 最終模型是第 15 輪，`checkpoint_best_total.pth` 的 sha256 是 `003530903233c26b3ffa8aefe67f9101b76f0c6cbc6b246f9f069cb6918ea477`。還沒放上 Release。
+- `evaluate.py` 的結果（AP50，完整的在 `result_v3.json`；每一輪的在 `result_epochs.csv`）：
 
-| | loss | AP50:95 | AP50 | 資格門 AP50:95 | 橘 flare AP50:95 |
-|---|---|---|---|---|---|
-| v2（舊模型） | | 44.9 | 66.4 | 61.7 | 23.9 |
-| 第 1 輪 | 4.43 | 72.6 | 96.5 | 74.7 | 53.0 |
-| 第 2 輪 | 3.71 | 73.9 | 96.5 | 78.1 | 59.1 |
+| | valid | v2 | test | v2 | testnored | v2 |
+|---|---|---|---|---|---|---|
+| 平均 | 96.4 | 66.4 | 95.5 | 72.7 | 92.5 | 73.6 |
+| 資格門 | 100.0 | 90.5 | 98.6 | 36.8 | 97.5 | 38.5 |
+| 橘 flare | 96.5 | 37.2 | 97.7 | 93.4 | **83.3** | 87.6 |
 
-- 還沒做：第 3～15 輪、訓練後的驗收、匯出到 Jetson。船上現在用的還是 v2。
+- 其他類別三組都比 v2 好。**沒過的一項**：`testnored` 的橘 flare。用船上的門檻 0.4 數 354 根：v3 找到 270 根、v2 找到 278 根；認成別的顏色 13 根、9 根；把別的東西誤報成橘 flare 8 次、29 次。要不要放寬這一項還沒決定。
+- `orin` 在 2026-12-30 晚上先裝了第 10 輪的模型來下水，還不是最終版。船上的 v2 備份在 `~/workspace/rfdetr-v2-backup/`。
+- 還沒做：用 2026-12-29 的錄影驗收、放上 Release、換掉 v2。
+- 轉 TensorRT（FP16）時，第 10 輪的模型第一次轉的引擎沒通過 `check_export.py`（示意圖 `flares-2024.jpg` 的分數差 0.057，上限 0.05），重轉一次就過。`up.sh` 會自己重轉一次。
 
 ## 需要的電腦
 
-- NVIDIA 顯示卡，建議顯示記憶體 16 GB 以上；12 GB 可以試（程式會自動用小一點的 batch）。只有 CPU 或 Mac 不建議，Mac M6 要跑 28 小時以上。
+- NVIDIA 顯示卡，建議顯示記憶體 16 GB 以上；12 GB 可以試（程式會自動用小一點的 batch）。AMD 顯示卡在 Linux 上可以用 ROCm 版的 PyTorch，見第 2 步。只有 CPU 或 Mac 不建議，Mac M6 要跑 28 小時以上。
 - 硬碟空間約 16 GB：資料約 7 GB（下載和解開時），15 輪的存檔約 9 GB。
-- Python 3.10 以上，建議 3.12。Linux 和 Windows 都可以。**這幾支程式目前只在 Mac 上實際試跑過，Linux 和 Windows 還沒試過**，所以正式訓練前一定要先跑第 4 步的小測試。訓練設定跟 Colab 上那次一樣。
+- Python 3.10 以上，建議 3.12。Linux 和 Windows 都可以。在 Linux 的 AMD 顯示卡上完整跑過，**NVIDIA 顯示卡和 Windows 還沒試過**，所以正式訓練前一定要先跑第 4 步的小測試。訓練設定跟 Colab 上那次一樣。
 
 剩下 13 輪要多久（含每輪的驗證）：
 
@@ -27,6 +31,7 @@
 |---|---|---|
 | L4（24 GB） | 約 6 小時 15 分 | Colab 上量的 |
 | T4（16 GB） | 約 19 小時 | 由量到的速度推算 |
+| RX 9060 XT（16 GB） | 8 小時 54 分 | 實際跑完的時間，batch 2 |
 | 其他 | 開始後看進度條的速度 | 沒量過 |
 
 ## 步驟
@@ -68,6 +73,17 @@ python -c "import torch; print(torch.cuda.is_available(), torch.__version__)"
 ```bash
 pip install --force-reinstall torch torchvision --index-url https://download.pytorch.org/whl/cu126
 ```
+
+AMD 顯示卡（Linux，在 RX 9060 XT 上試過）：先裝 ROCm 版的 torch，再裝其他的。
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm7.2
+pip install -r requirements.txt
+export HIP_VISIBLE_DEVICES=0                       # 有內顯時只用獨顯（這台的獨顯是 0）
+export TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1   # 不設的話慢約 2.5 倍，顯示記憶體多一倍
+```
+
+兩個變數每次開終端機都要設。用 batch 2：batch 4 在這張卡上反而慢（每秒約 5 張，batch 2 約 13 張）。`Triton linear-assignment support is unavailable` 的警告不影響結果。
 
 ### 3. 下載資料和存檔（約 2.8 GB）
 
@@ -159,6 +175,7 @@ python plot.py --watch
 | `train.py` | 訓練、接著訓練、小測試 |
 | `plot.py` | 進度圖 |
 | `evaluate.py`、`baseline_v2.json` | 算分數，跟 v2 比 |
+| `result_v3.json`、`result_epochs.csv` | 最終模型的分數、每一輪的 loss 和驗證分數（單位 %） |
 | `data/`、`runs/` | 下載的資料、訓練結果，不會進 git |
 
 已經有檔案在隨身碟時，用 `python get_data.py --from 資料夾` 就不用下載。
