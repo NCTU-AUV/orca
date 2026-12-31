@@ -11,7 +11,7 @@ import dataclasses
 import math
 import statistics
 
-from ..perception import FILL_LABEL
+from ..perception import BLOB_LABEL, FILL_LABEL
 from ..vehicle import Command, clamp, wrap
 from .base import Status, Task, _labels, finite_or, just_seen
 from .basic import Cruise
@@ -28,6 +28,8 @@ class FindDrum(Task):
       整張綠墊掃完都沒有 drum：失敗（不會去別的地方找）。
     - 都沒看到：轉回開始時的航向往前走 advance_s 秒再掃一輪，最多掃 rounds 輪。走的路上看到 drum 就成功，
       看到綠墊就停下來從掃描開始。
+    bottom_labels 有給：stop_camera 改看這些 label，而且前視優先，前視看得到 drum 時不理底部（drop_ball_color）。
+    outputs：find_yaw = 開始時的航向（跟綠墊的長邊垂直），後面要沿綠墊掃時用。
     綠墊只拿來帶路：成功的條件一定是看到 drum。沒有人發綠墊時只剩「轉頭、往前走再轉頭」，照樣能找。
 
     掃描的順序同 FindGate：0、+step、−step、+2·step … 到 ±max_angle，只在停住時看。drum 一看到就結束；
@@ -39,6 +41,7 @@ class FindDrum(Task):
     class Params:
         labels: list = dataclasses.field(default_factory=lambda: ['blue_drum'])
         mat_labels: list = dataclasses.field(default_factory=lambda: ['target_mat'])
+        bottom_labels: list = dataclasses.field(default_factory=list)   # 空的 = 同 labels，兩台相機一樣看
         camera: str = 'front'
         stop_camera: str = 'bottom'
         min_score: float = 0.5
@@ -60,6 +63,7 @@ class FindDrum(Task):
         see_s: float = 0.3              # 走的路上連續看到這麼久才停
         advance_s: float = 6.0          # 都沒看到時往前走幾秒
         rounds: int = 4                 # 最多掃幾輪
+        sweep_leg_s: float = 40.0       # 沿綠墊掃的單程上限（SweepMat 的 leg_timeout_s）
 
     @classmethod
     def check(cls, params):
@@ -69,6 +73,8 @@ class FindDrum(Task):
 
     def on_start(self, snap):
         self.yaw0 = self.hold.target_yaw
+        self.outputs = {'find_yaw': self.yaw0}
+        self.below_labels = _labels(self.p.bottom_labels or self.p.labels)
         self.round = 1
         self.scan(snap)
 
@@ -103,9 +109,9 @@ class FindDrum(Task):
                                       min_score=p.mat_min_score, stop_min_score=p.mat_min_score,
                                       max_age=p.max_age, surge=p.surge, blind_s=p.blind_s)
         elif phase == 'sweep':
-            self.sub = SweepMat(labels=p.labels, mat_labels=p.mat_labels, camera=p.stop_camera,
+            self.sub = SweepMat(labels=self.below_labels, mat_labels=p.mat_labels, camera=p.stop_camera,
                                 min_score=p.stop_min_score, mat_min_score=p.mat_min_score, max_age=p.max_age,
-                                sway=p.sweep_sway, initial_dir=0.0)
+                                sway=p.sweep_sway, initial_dir=0.0, leg_timeout_s=p.sweep_leg_s)
         elif phase == 'onto':
             self.sub = Cruise(seconds=p.onto_s, surge=p.onto_surge)
         elif phase == 'advance':
@@ -121,14 +127,14 @@ class FindDrum(Task):
     def look(self, snap):
         p = self.p
         for labels, camera, score, hits in ((p.labels, p.camera, p.min_score, self.drums),
-                                            (p.labels, p.stop_camera, p.stop_min_score, self.below),
+                                            (self.below_labels, p.stop_camera, p.stop_min_score, self.below),
                                             (p.mat_labels, p.camera, p.mat_min_score, self.mats)):
             s = snap.best(_labels(labels), camera, p.max_age, score)
             if s is not None and s.t >= self.t_phase:
                 hits.setdefault(s.frame, s)
         where = f'{self.k * p.step:+.0f}°（第 {self.round}/{p.rounds} 輪）'
         cmd = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
-        if len(self.below) >= p.min_hits:
+        if len(self.below) >= p.min_hits and not (p.bottom_labels and self.drums):
             return self.succeed(f'{p.stop_camera} 看到 {next(iter(self.below.values())).label}，就在下面', cmd)
         if len(self.drums) >= p.min_hits:
             ss = list(self.drums.values())
@@ -177,7 +183,7 @@ class FindDrum(Task):
         if self.phase == 'turn':
             err = wrap(snap.heading - self.yaw) if math.isfinite(snap.heading) else math.nan
             self.feedback = f'轉到 {self.yaw:+.0f}°（第 {self.round}/{p.rounds} 輪）'
-            below = snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
+            below = snap.best(self.below_labels, p.stop_camera, p.max_age, p.stop_min_score)
             if self.then == 'onto' and below is not None:
                 yaw = finite_or(snap.heading, self.yaw)
                 return self.succeed(f'到綠墊上方時 {p.stop_camera} 看到 {below.label}', dataclasses.replace(cmd, target_yaw=yaw))
@@ -191,8 +197,9 @@ class FindDrum(Task):
         what = {'mat': '開去綠墊', 'onto': '開到綠墊上', 'sweep': '在綠墊上掃', 'advance': f'往前走（第 {self.round}/{p.rounds} 輪）'}[self.phase]
         self.feedback = f'{what}：{self.sub.feedback}'
         if self.phase != 'sweep':
-            below = snap.best(_labels(p.labels), p.stop_camera, p.max_age, p.stop_min_score)
-            drum = below or snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score)
+            below = snap.best(self.below_labels, p.stop_camera, p.max_age, p.stop_min_score)
+            front = snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score)
+            drum = front or below if p.bottom_labels else below or front
             mat = self.phase == 'advance' and snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
             if self.held(bool(drum or mat), snap.now, p.see_s):
                 if drum:
@@ -327,7 +334,7 @@ class ApproachTarget(Task):
 
 def fill_label(label):
     """這種 drum 的顏色比例在 /detections/mat 叫什麼；沒有就是空字串（目前只有藍色）。"""
-    return FILL_LABEL if label == 'blue_drum' else ''
+    return FILL_LABEL if label in ('blue_drum', BLOB_LABEL) else ''
 
 
 class CenterOver(Task):
@@ -449,6 +456,9 @@ class SweepMat(Task):
     一旦看到目標持續 confirm_s 秒即停船成功，交棒給 CenterOver 精準對位。
     走到地毯邊緣（target_mat 消失 edge_lost_s 秒）或單程超時就反向，最多折返 max_reversals 次。
     離開地毯 off_mat_s 秒都沒再看到它就失敗。
+    yaw 有給：先停住轉到這個航向再掃（左右掃要沿著綠墊的長邊）。
+    lost_y 有給：綠墊是從畫面前緣或後緣不見的（最後看到時 |offset_y| > lost_y）→ 是前後偏掉，不是走到地毯的端點，
+    不折返、不橫移，往它那邊前進或後退，看到了再繼續掃；底部從來沒看過綠墊就直接失敗，不亂掃。
     """
 
     @dataclasses.dataclass
@@ -468,13 +478,25 @@ class SweepMat(Task):
         surge_deadband: float = 0.15
         edge_lost_s: float = 1.0        # target_mat 消失這麼久視為走到地毯邊緣
         reenter_s: float = 1.5          # 折返後至少過這麼久才允許再觸發邊緣折返
-        leg_timeout_s: float = 40.0     # 單程掃描上限（8 m 地毯在 sway 0.2 下約 20~30 s）
+        leg_timeout_s: float = 40.0     # 單程掃描上限。sway 0.2 約 0.15 m/s：40 秒橫移不完 8 m，掃整張要 70 秒以上
         max_reversals: int = 2
         off_mat_s: float = 12.0         # 離開綠墊這麼久都沒再看到：失敗，不要一直橫移（旁邊可能是池壁）
+        yaw: float = math.nan           # 掃之前先轉到這個航向 [deg]；NaN = 不轉
+        turn_tol: float = 5.0
+        turn_timeout: float = 8.0
+        lost_y: float = math.inf        # 最後看到綠墊時 |offset_y| 超過這個：從前後緣不見的；inf = 不分
 
     def on_start(self, snap):
         p = self.p
-        self.yaw = self.hold.target_yaw
+        self.turning = math.isfinite(p.yaw)
+        self.yaw = p.yaw if self.turning else self.hold.target_yaw
+        last = [s for s in (snap.last_seen.get(lbl) for lbl in _labels(p.mat_labels))
+                if s is not None and s.camera == p.camera]
+        self.mat_y = max(last, key=lambda s: s.t).offset_y if last else None    # 最後看到綠墊時它在前（負）還是後（正）
+        self.begin(snap)
+
+    def begin(self, snap):
+        p = self.p
         if p.initial_dir == 0.0:
             mat = snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
             self.dir = math.copysign(1.0, mat.offset_x) if (mat is not None and mat.offset_x != 0.0) else -1.0
@@ -502,6 +524,17 @@ class SweepMat(Task):
             return stop
 
         mat = snap.best(_labels(p.mat_labels), p.camera, p.max_age, p.mat_min_score)
+        if mat is not None:
+            self.mat_y = mat.offset_y
+        elif self.mat_y is None and math.isfinite(p.lost_y):
+            return self.fail(f'{p.camera} 還沒看過綠墊，不知道往哪裡掃', stop)
+        if self.turning:
+            err = wrap(snap.heading - self.yaw) if math.isfinite(snap.heading) else math.inf
+            self.feedback = f'掃之前先轉到 {self.yaw:+.0f}°'
+            if abs(err) > p.turn_tol and self.elapsed(snap) < p.turn_timeout:
+                return stop
+            self.turning = False
+            self.begin(snap)
         surge = 0.0
         if mat is not None:
             self.mat_lost_t = None
@@ -516,6 +549,9 @@ class SweepMat(Task):
 
         if self.mat_lost_t is not None and snap.now - self.mat_lost_t > p.off_mat_s:
             return self.fail(f'離開綠墊 {p.off_mat_s:g} 秒都沒再看到它', stop)
+        if mat is None and self.mat_y is not None and abs(self.mat_y) > p.lost_y:
+            self.feedback = f'{"前進" if self.mat_y < 0 else "後退"}回綠墊上（{snap.now - self.mat_lost_t:.1f} s）'
+            return Command(-math.copysign(p.surge_max, self.mat_y), 0.0, depth, self.yaw)
 
         hit_edge = (
             self.seen_mat_since_rev

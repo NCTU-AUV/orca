@@ -96,9 +96,12 @@ class _Frame:
 
 MAT_SOURCE = 'mat'          # /detections/mat：傳統 CV
 # 這個來源只收這些 label：桶子只認 /detections 的，那邊就算發了桶子也不能拿來對準、放球。
-# blue_fill：score 是藍色佔圓圈的比例、框是圓圈（圓心在畫面正中央，有大有小好幾個）；不是東西，不記進 last_seen
+# blue_fill：score 是藍色佔圓圈的比例、框是圓圈（圓心在 drum_cv.py 的 --aim-x、--aim-y，預設畫面正中央，有大有小好幾個）；
+# 不是東西，不記進 last_seen
+# blue_blob：底部畫面裡通過形狀、綠墊檢查的藍色塊（藍桶），框是它的外接框。名稱跟 blue_drum 分開，只有 drop_ball_color 用
 FILL_LABEL = 'blue_fill'
-MAT_LABELS = ('target_mat', FILL_LABEL)
+BLOB_LABEL = 'blue_blob'
+MAT_LABELS = ('target_mat', FILL_LABEL, BLOB_LABEL)
 
 
 class Perception:

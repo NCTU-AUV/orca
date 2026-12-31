@@ -24,6 +24,7 @@ from py_trees.common import Status as BtStatus
 from ..tasks.avoid import Dodge, gate_lateral, needs_dodge, obstacles, to_ab
 from ..tasks.base import Status as TaskStatus
 from ..tasks.base import _labels
+from ..perception import BLOB_LABEL
 from ..tasks.drum import fill_label
 from ..vehicle import Command
 
@@ -155,7 +156,7 @@ class WaitReady(Leaf):
         fills = [fill_label(x) for x in _labels(p['labels']) if fill_label(x)] if p['fill_min'] > 0 else []
         if fills and not snap.sightings(fills, 'bottom', 2.0):
             out.append('收不到底部的藍色比例（/detections/mat；tools/cv/drum_cv.py --headless --mat-only 在跑嗎？'
-                       '不用顏色確認就加 -p fill_min=0）')
+                       + ('）' if BLOB_LABEL in _labels(p['labels']) else '不用顏色確認就加 -p fill_min=0）'))
         if p['dropper'] and snap.dropper_holding is not True:
             out.append('放球機構沒回報吸住（/ball_dropper/holding；ball_dropper 在跑嗎？球裝好了嗎？）'
                        if snap.dropper_holding is None else '放球機構是放開的（球裝好、吸住了嗎？）')

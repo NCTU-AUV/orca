@@ -107,6 +107,7 @@ class AlignTo(Task):
     find_timeout 秒都沒看到：失敗（不會自己轉頭找）。
     give_up_s 秒還沒對準：最近 stable_s 秒內有看到就照樣算成功（往下走），沒有就失敗。
     stop_camera 有給：這台相機（底部）已經看到目標就直接成功、不轉（已經在目標上方，前視看不到它）。
+    bottom_labels 有給：stop_camera 改看這些 label，而且前視還看得到目標時不理它（drop_ball_color）。
     track_min_score ≥ 0：開始時的目標航向（前一步 Search 掃到的方位）就是鎖定的方位，分數在
     track_min_score～min_score 之間的框，只收目前目標航向 ± track_gate 度內的（base.tracked）。
     """
@@ -130,6 +131,7 @@ class AlignTo(Task):
         give_up_s: float = 40.0
         stop_camera: str = ''           # 這台相機看到目標就不用對準了；空字串 = 不看
         stop_min_score: float = 0.35
+        bottom_labels: list = dataclasses.field(default_factory=list)   # 空的 = 同 labels
 
     def on_start(self, snap):
         self.target = self.hold.target_yaw
@@ -144,8 +146,9 @@ class AlignTo(Task):
 
     def step(self, snap):
         p = self.p
-        if p.stop_camera:
-            below = just_seen(snap, _labels(p.labels), p.stop_camera, p.stop_min_score)
+        front = p.bottom_labels and snap.best(_labels(p.labels), p.camera, p.max_age, p.min_score) is not None
+        if p.stop_camera and not front:
+            below = just_seen(snap, _labels(p.bottom_labels or p.labels), p.stop_camera, p.stop_min_score)
             if below is not None:
                 return self.succeed(f'{p.stop_camera} 已經看到 {below.label}，不用轉',
                                     Command(0.0, 0.0, self.hold.target_depth, self.hold.target_yaw))

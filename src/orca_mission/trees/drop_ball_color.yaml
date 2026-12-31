@@ -1,0 +1,154 @@
+# 投球，底部只認藍色（行為樹）。流程圖：drop_ball_color.md（render_tree 產生）
+# 前視看得到桶子時只看前視（RF-DETR），底部看到什麼都不理；前視看不到了，才換底部相機作主。
+# 底部不用模型：藍色塊（blue_blob）的中心決定往哪移，圓圈裡藍色的比例（blue_fill）決定能不能放。兩個都來自
+# tools/cv/drum_cv.py --mat-only（模擬、Jetson 的 mat_detector 服務），沒有它不會開始。只投得了藍桶。
+#
+#   下潛 → 找桶子（前視）→ 轉向對準（前視）→ 開過去（前視；看不到了鎖住航向直走，換底部）→ 停到正上方（底部）→ 放球
+#   開過綠墊了底部還沒看到藍色（前視把紅桶認成藍桶）：轉回開始的航向，沿綠墊左右掃
+#   對準時跟丟、或 60 秒沒停好：再沿綠墊掃一次，只重試一次。還是不行就不放球，結束、上浮
+#
+#   ros2 run orca_mission mission drop_ball_color                    # 實機（會列檢查清單、等 Enter）
+#   ros2 run orca_mission mission drop_ball_color --no-checklist     # 模擬
+#   ros2 run orca_mission mission drop_ball_color -p confirm_drop=true   # 有 ball_dropper 回報時
+#
+# 跟 drop_ball 的差別：drop_ball 兩台相機都用 RF-DETR、底部一看到就停、沒對準就結束，也能投紅桶。
+# 出發時船頭要大致垂直綠墊的長邊：沿綠墊掃時照這個航向左右平移。
+name: drop_ball_color
+description: >
+  歸零（浮在水面）→ 解鎖 → 下潛 → 前視找藍桶（只看到綠墊就先開過去）→ 轉向對準 → 開過去，船頭跟著桶子，
+  前視看不到之後鎖住航向直走、換底部相機看藍色塊（沒看到就沿綠墊掃）→ 停到正上方、船停住 → 放球 → 上鎖。
+
+vars:
+  depth: 0.5            # 投球深度 [m]。2 m 深的池子桶口在 1.7 m，相機離桶口約 1 m。太深桶子會填滿底部畫面、看不到周圍的綠墊
+  front_labels: [blue_drum]   # 前視找的桶子；底部一律只認藍色。測「前視認錯」用 [red_drum]，測「前視看不到桶子」用 [none]
+  min_score: 0.5        # 前視的桶子
+  bottom_min_score: 0.35  # 底部的藍色塊。通過檢查才會發、分數一定 ≥ 0.4，等於不篩；要更嚴改 drum_cv.py 的 blob_* 參數
+  mat_min_score: 0.5
+  find_step: 30.0       # 找的時候每次多轉幾度、左右最多轉到幾度、最多掃幾輪；每輪都沒看到就往前走 find_advance_s 秒
+  find_angle: 90.0
+  find_rounds: 4
+  find_advance_s: 6.0
+  find_surge: 0.25
+  align_tol: 3.0        # [deg]
+  surge_far: 0.25       # 前視看得到時的前進推力（約 0.22 m/s）
+  surge: 0.2            # 前視看不到之後（約 0.16 m/s）
+  blind_s: 25.0         # 前視看不到之後最多再直走幾秒（約 3.5 m；桶子從前視下緣出去時大約還有 2～2.5 m）
+  sweep_sway: 0.25      # 沿綠墊左右掃的推力（約 0.2 m/s）
+  sweep_leg_s: 75.0     # 單程最多掃幾秒：8 m 的綠墊約 45 秒，留一點給水流。太短會在綠墊中間折返，另一頭永遠掃不到
+  aim_x: 0.0            # 電磁鐵正下方在底部畫面的位置（畫面中央 0、右緣／下緣 +1），裝好後在岸上量。
+  aim_y: 0.0            # mat_detector 的 --aim-x、--aim-y 要一起改，不一樣時不會放球
+  center_tol: 0.08      # 中心誤差 [桶子直徑]，0.08 × 60 cm ≈ 5 cm，船也停住、滿 2 秒就放
+  fill_min: 0.8         # 圓圈（圓心在 aim、直徑是桶子的 3/4）裡藍色至少佔多少才准放；0.8 相當於中心偏約 16 cm
+  fill_s: 5.0           # 比例連續夠了這麼久，還沒到 center_tol 也放（有水流時會一直差幾公分）；0 = 一定要到 center_tol
+  still: 0.005          # 到了 center_tol 時，船相對桶子的速度也要低於這個 [m/s] 才放：球會帶著這個速度落下去、在桶裡滾
+  still_fill: 0.015     # fill_s 那 5 秒裡的速度上限 [m/s]
+  confirm_drop: false   # true：開始前等 /ball_dropper/holding 回報吸住、放球要確認放開（要有 ball_dropper）
+  ready_timeout: 60
+
+root:
+  type: Sequence
+  name: 投球（底部認藍色）
+  children:
+    - type: WaitReady
+      name: 等就緒
+      cameras: [front, bottom]
+      detections: true
+      dropper: $confirm_drop
+      fill_min: $fill_min
+      labels: [blue_blob]
+      timeout: $ready_timeout
+
+    - type: Confirm
+      name: 檢查清單
+      checklist:
+        - 球裝在電磁鐵上、吸住了
+        - 船浮在水面、靜止，船頭大致朝向綠墊、垂直它的長邊（一開始看不到桶子沒關係）
+        - 繩子綁好，kill switch 在手邊
+        - QGC 的 joystick 關閉
+
+    - {type: Zero, name: 歸零}
+    - {type: Arm, name: 解鎖, depth: $depth}
+
+    - type: Sequence
+      name: 下水之後
+      timeout: 540      # 從解鎖後算，整段的上限
+      children:
+        - type: Dive
+          name: 下潛
+          depth: $depth
+          tol: 0.05
+          stable_s: 2.0
+          timeout: 60
+
+        - type: FindDrum
+          name: 找桶子（前視）
+          labels: $front_labels
+          bottom_labels: [blue_blob]
+          min_score: $min_score
+          stop_min_score: $bottom_min_score
+          mat_min_score: $mat_min_score
+          step: $find_step
+          max_angle: $find_angle
+          rounds: $find_rounds
+          advance_s: $find_advance_s
+          surge: $find_surge
+          sweep_sway: $sweep_sway
+          sweep_leg_s: $sweep_leg_s
+
+        - type: AlignTo
+          name: 轉向對準（前視）
+          labels: $front_labels
+          min_score: $min_score
+          tol: $align_tol
+          stop_camera: bottom           # 在綠墊上掃到的：桶子已經在下面，不用轉
+          bottom_labels: [blue_blob]
+          stop_min_score: $bottom_min_score
+
+        - type: Selector
+          name: 到桶子上方
+          children:
+            - type: ApproachDrum
+              name: 開過去（前視 → 底部）
+              labels: $front_labels
+              min_score: $min_score
+              bottom_min_score: $bottom_min_score
+              mat_min_score: $mat_min_score
+              surge_far: $surge_far
+              surge: $surge
+              blind_s: $blind_s
+              timeout: 90
+            - &sweep                    # 到了但底部沒有藍桶：轉正，沿綠墊左右掃
+              type: SweepMat
+              name: 沿綠墊掃（底部）
+              labels: [blue_blob]
+              min_score: $bottom_min_score
+              mat_min_score: $mat_min_score
+              sway: $sweep_sway
+              initial_dir: 0.0
+              leg_timeout_s: $sweep_leg_s
+              max_reversals: 1          # 先掃到近的那一頭，再一路掃到另一頭，就掃過整張了
+              yaw: '@find_yaw'
+              lost_y: 0.5
+              timeout: 180
+
+        - type: Selector
+          name: 停到桶子正上方
+          children:
+            - &center
+              type: CenterBlue
+              name: 對準（底部）
+              min_score: $bottom_min_score
+              aim_x: $aim_x
+              aim_y: $aim_y
+              tol: $center_tol
+              fill_min: $fill_min
+              fill_s: $fill_s
+              still: $still
+              still_fill: $still_fill
+            - type: Sequence
+              name: 再試一次
+              children: [*sweep, *center]
+
+        - {type: DropBall, name: 放球, wait_s: 3.0, confirm: $confirm_drop}
+        - {type: Hold, name: 停, seconds: 2.0}
+        - {type: Finish, name: 上鎖}

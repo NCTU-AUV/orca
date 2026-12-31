@@ -61,7 +61,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 |---|---|
 | `--seed <數字>`／`--seed random` | 隨機佈局（門、flare 的位置、藍 drum 與 pinger 在哪、flare 順序）。同一個數字佈局一樣；`random` 隨機挑一個並印出來 |
 | `--start drop` | 從投完球的位置出發：藍 drum 正上方的水面，球已經拿掉，當作導航已經完成（一開始就發 `/comms/flare_order`）。給 `flare_hit` |
-| `--start drum` | 從投球前的位置出發：藍 drum 前方 4 m 的水面、船頭正對 drum，球還吸在船上，導航一樣當作已經完成。給 `drop_ball` |
+| `--start drum` | 從投球前的位置出發：藍 drum 前方 4 m 的水面、船頭正對 drum，球還吸在船上，導航一樣當作已經完成。給 `drop_ball`、`drop_ball_color` |
 | `--start before_drop` | 同 `drum`，但在更後面：綠墊前方 5.5 m。給 `drop_ball_mat`，也可以拿來跟 `drop_ball` 比較 |
 | `--start flare` | 離一支紅黃藍 flare 1.8 m 的水面，flare 在正左或正右方固定佈局是黃的，在正右方，球已經拿掉，導航當作已經完成。給 `flare_single`。有些隨機佈局沒有適合的位置，會請你換 seed |
 
@@ -111,6 +111,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `smoke_test` | 動作測試：下潛 → 右轉 90° → 往前 → 轉回 0° → 浮上 → 上鎖 | `--world pool`，不需要相機 |
 | `qual_video` | 資格影片：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等 kill switch。距離用推算位置 | 資格賽（預設），不需要相機 |
 | `drop_ball` | 投球：找藍 drum（轉頭、靠綠墊帶路）→ 前視轉頭對準 → 開過去，船頭跟著 drum，前視看不到才鎖住航向 → 底部相機看到 → 停在正上方 → 放球（`-p fill_min=0.8`：放球前再確認中央是藍色，預設關閉）。綠墊和藍色比例由 `mat_detector` 服務（`drum_cv.py --mat-only`）發到 `/detections/mat`，`mission.sh` 會一起開 | `--start drum` |
+| `drop_ball_color` | 投球，底部只認藍色、不用模型：前視看得到桶子時只看前視，看不到了才換底部相機；船停住才放球；認錯桶、跟丟時沿綠墊掃。`-p front_labels=[red_drum]` 試前視認錯桶，`-p front_labels=[none]` 試前視看不到桶子 | `--start drum` |
 | `drop_ball_mat` | 投球：前視先對準綠墊、走到上方，再左右平移用底部相機找 drum。給傳統 CV（`tools/cv/drum_cv.py`）用的，RF-DETR 沒有綠墊（`target_mat`）這一類 | `--start before_drop`。要另開終端機跑 `drum_cv.py`（用法見它的檔頭）。`mission.sh` 會起 RF-DETR，兩個預設都發到 `/detections`、會混在一起，要停掉 `object_detector` |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `--world final`（只有它有球） |
 | `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare。撞法跟 `flare_single` 一樣（往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒，不估距離），但只撞這次決定的顏色，橘色擋在前面就停下來 | `--start drop`。2026-12-30 固定佈局和 `--seed 1`～`8` 各跑一次（seed 7 重跑過）：6 組三支都撞到，其中 5 組順序正確，250～500 秒。seed 3、5、8 各有一支沒撞到卻記成撞過，見 [notes.md](notes.md) |

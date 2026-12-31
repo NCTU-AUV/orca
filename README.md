@@ -73,6 +73,7 @@ deploy/mission.sh gate_pass_yaw --delay 90   # 過門，下潛後先轉頭找門
 deploy/mission.sh gate_pass -p depth=0.5     # -p 覆寫任務的參數，可以寫很多次
 deploy/mission.sh qual_video             # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
 deploy/mission.sh drop_ball              # 投球：轉頭找藍 drum（看不到就往前走再找），對準後直接開過去放球
+deploy/mission.sh drop_ball_color        # 投球，底部只認藍色：前視看不到桶子之後才換底部相機，船停住才放
 deploy/mission.sh drop_test              # 水下放球測試：下潛、停、放球，不用相機
 deploy/mission.sh flare_hit              # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
 deploy/mission.sh flare_single           # 撞柱測試，只撞一支：離 flare 約 2 m（認得到柱子的距離內）出發，轉頭找、往前走並轉 yaw 把柱子放在畫面中間，離開畫面後再往前 6 秒（-p ram_s=…）；不管顏色，橘色也撞，-p flare=red_flare 只撞紅的
@@ -87,7 +88,7 @@ deploy/mission.sh sim smoke_test --world pool      # 動作測試，空池
 
 **中止**：Ctrl-C，或另一個終端機跑 `deploy/stop.sh`。兩種都會上鎖，船浮上來。真船拔掉網路線之後兩種都沒用，任務會繼續跑，只能靠任務的逾時和 kill switch（拿掉磁鐵）。任務結束、逾時、出錯都會自己上鎖。
 
-- 投球（`drop_ball`、`drop_test`）預設不等放球機構回報：放球時在 `/ball_dropper/command` 發 `false`，發完就當成放了。有 `ball_dropper` 回報時加 `-p confirm_drop=true`，開始前會等它回報吸住、放球後確認放開。
+- 投球（`drop_ball`、`drop_ball_color`、`drop_test`）預設不等放球機構回報：放球時在 `/ball_dropper/command` 發 `false`，發完就當成放了。有 `ball_dropper` 回報時加 `-p confirm_drop=true`，開始前會等它回報吸住、放球後確認放開。
 - 撞柱的搜尋路線、範圍（`legs_first`、`arena_origin`、`arena_bounds`）照決賽場地寫的。在自己的水池單獨跑要改，例如 `-p arena_origin=[0,0] -p arena_bounds=[-2,2,-0.5,7] -p "legs_first=[[0,5],[90,4],[-90,8]]"`（船頭朝 +y、右舷 +x，單位 m）；池深不是 2 m 時，還要改 [orca.yaml](src/orca_mission/config/orca.yaml) 的 `odometry.floor`，深度用 `-p depth=…` 調。見 [flare_hit.yaml](src/orca_mission/trees/flare_hit.yaml)。
 - 拍影片的距離是推算的，實機還沒校正，下水量過再調 `-p out_m=… -p back_m=…`。按完 kill switch 先 `deploy/stop.sh`，再把 kill switch 恢復。
 

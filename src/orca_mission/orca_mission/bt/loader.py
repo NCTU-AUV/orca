@@ -17,7 +17,7 @@
   見 bt/behaviours.py）→ child
 - 任務層節點：WaitReady、Confirm、Zero、Arm、Finish、Seen、DropBall、WaitOrder、PickFlare、MarkHit（bt/behaviours.py）
 - 執行器：Hold、Dive、TurnTo、Cruise、CruiseDistance、AlignTo、CenterGate、ApproachGate、FindDrum、ApproachTarget、SweepMat、
-  CenterOver、ScanFor、Search、ApproachFlare、GoToPoint（tasks/）
+  CenterOver、ApproachDrum、CenterBlue、ScanFor、Search、ApproachFlare、GoToPoint（tasks/）
 任何節點都可以加：
 - name：顯示的名字（預設是 type）
 - timeout: 秒 → 外面包一層 Timeout；retry: 次數 → 再外面包一層 Retry（每次嘗試各自計時）
@@ -41,7 +41,7 @@ COMPOSITES = ('Sequence', 'Selector', 'Parallel')
 DECORATORS = {'Timeout': ('seconds',), 'Retry': ('times',), 'Inverter': (), 'ForceSuccess': (), 'AvoidObstacle': ()}
 OPTIONAL = {'AvoidObstacle': AvoidObstacle.PARAMS}     # 裝飾節點可以不給的參數 → 預設值
 COMMON = ('type', 'name', 'timeout', 'retry')
-LABEL_PARAMS = ('labels', 'mat_labels', 'track_skip', 'avoid', 'ignore', 'gate_labels')    # 可以只寫一個 label（字串），不用列表
+LABEL_PARAMS = ('labels', 'mat_labels', 'bottom_labels', 'track_skip', 'avoid', 'ignore', 'gate_labels')    # 可以只寫一個 label（字串），不用列表
 
 
 class TreeError(ValueError):
