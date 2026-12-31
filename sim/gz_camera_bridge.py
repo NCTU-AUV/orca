@@ -8,6 +8,7 @@
 
 池邊那台（sim/models/poolside_cam）是給人在 Foxglove 看的，實機沒有，任務、偵測不要用。它在水面上，不做水下效果；
 只發 JPEG，recorder 會一起錄。JPEG 品質：環境變數 POOLSIDE_JPEG_QUALITY（80）。
+關掉（Gazebo 就不算這台的圖）：環境變數 POOLSIDE=0，執行中 ros2 param set /sim_cameras poolside false
 
 影像 sensor_msgs/Image（rgb8）；camera_info 是針孔、無畸變，內參由視角算。
 frame_id 跟 src/orca_mission/config/orca.yaml 一致：偵測靠它分辨是哪一台相機。
@@ -97,12 +98,10 @@ class CameraBridge(Node):
             self.cams.append(cam)
             self.get_logger().info(f'{name}: {gz_topic} → {img_topic}、{info_topic}')
 
-        self.poolside_n = 0
-        if cv2 is not None:
-            self.poolside_pub = self.create_publisher(CompressedImage, POOLSIDE_ROS, 1)
-            if not self.gz.subscribe(GzImage, POOLSIDE_GZ, self.on_gz_poolside):
-                raise RuntimeError(f'訂閱 gz topic {POOLSIDE_GZ} 失敗')
-            self.get_logger().info(f'poolside: {POOLSIDE_GZ} → {POOLSIDE_ROS}')
+        self.poolside_n, self.poolside_on = 0, False
+        self.poolside_pub = self.create_publisher(CompressedImage, POOLSIDE_ROS, 1)
+        self.declare_parameter('poolside', os.environ.get('POOLSIDE', '1') != '0')
+        self.set_poolside(self.get_parameter('poolside').value)
 
         if UNDERWATER_ERROR is not None:
             self.get_logger().error(f'水下效果不能用（{UNDERWATER_ERROR}）：orca-sim image 太舊，'
@@ -127,6 +126,17 @@ class CameraBridge(Node):
                 cam['depth_sub'] = True
         self.get_logger().info(f'水下效果：{"開" if enabled else "關"}' + (f'，強度 {strength:g}' if enabled else ''))
 
+    def set_poolside(self, on):
+        if on == self.poolside_on or cv2 is None:
+            return
+        if on:
+            if not self.gz.subscribe(GzImage, POOLSIDE_GZ, self.on_gz_poolside):
+                raise RuntimeError(f'訂閱 gz topic {POOLSIDE_GZ} 失敗')
+        else:
+            self.gz.unsubscribe(POOLSIDE_GZ)        # 沒人訂閱，Gazebo 就不算圖
+        self.poolside_on = on
+        self.get_logger().info(f'池邊相機：{f"{POOLSIDE_GZ} → {POOLSIDE_ROS}" if on else "關"}')
+
     def on_params(self, params):
         uw = self.cams[0]['uw']
         enabled, strength = uw.enabled, uw.strength
@@ -137,6 +147,8 @@ class CameraBridge(Node):
                 if p.value < 0:
                     return SetParametersResult(successful=False, reason='underwater_strength 不能是負的')
                 strength = float(p.value)
+            elif p.name == 'poolside':
+                self.set_poolside(bool(p.value))
         self.set_underwater(enabled, strength)
         return SetParametersResult(successful=True)
 

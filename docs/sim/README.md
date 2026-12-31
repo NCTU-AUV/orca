@@ -248,7 +248,7 @@ RUN=名稱 tools/sim_detect/detect_sweep.sh                # 結果資料夾的�
 docker compose run --rm gui_tools ros2 launch foxglove_bridge foxglove_bridge_launch.xml address:=127.0.0.1 port:=8765
 ```
 
-機位在世界檔 `model://poolside_cam` 的 `<pose>`（arena 座標，pitch 正的往下看），視角、解析度在 `sim/models/poolside_cam/model.sdf`。
+機位在世界檔 `model://poolside_cam` 的 `<pose>`（arena 座標，pitch 正的往下看），視角、解析度在 `sim/models/poolside_cam/model.sdf`。不想要的話，執行中可以關：`docker compose exec fc_adapter bash -ic 'ros2 param set /sim_cameras poolside false'`（2026-12-31 實測開、關時前視都是約 13 fps，不影響船上的相機）。
 
 | 分頁 | 內容 |
 |---|---|

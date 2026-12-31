@@ -167,6 +167,7 @@ services:
       GZ_PARTITION: orca_sim
       UNDERWATER: ${UNDERWATER:-1}
       UNDERWATER_STRENGTH: ${UNDERWATER_STRENGTH:-1.0}
+      POOLSIDE: ${POOLSIDE:-1}       # 0 = 不要池邊相機
       FASTRTPS_DEFAULT_PROFILES_FILE: /orca/docker/fastdds-shm.xml   # 共享記憶體加大，影像才不會掉幀（理由見該檔）
     volumes:
       - ../../sim:/sim:ro
