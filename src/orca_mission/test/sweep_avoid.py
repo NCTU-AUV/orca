@@ -1,8 +1,8 @@
 """閃橘色 flare 的佈局掃描（不是 pytest，手動跑）：315 組佈局，印過門數、離 flare 最近的距離。
 
-    cd src/orca_mission && python3 test/sweep_avoid.py --fx 806 --speed 0.75 --pass-s 32 --jobs 8
+    cd src/orca_mission && python3 test/sweep_avoid.py --fx 806 --speed 0.85 --pass-s 15 --jobs 8
 
-門在船前 10.8 m，flare 在船前 2.8～6.8 m（離門至少 4 m，規則範圍）。推力 0.2 → 0.156 m/s × speed。
+門在船前 10.8 m，flare 在船前 2.8～6.8 m（離門至少 4 m，規則範圍）。推力 0.3 → 0.30 m/s × speed（2026-12-12 實機水下的 DVL）。
 --fx：606 是 D435i 空氣中，806 是水下（× 1.33）。有 1 px 框邊雜訊、10% 掉幀，框會被畫面邊緣切掉。
 """
 import argparse
@@ -54,7 +54,7 @@ class SweepWorld(FlareWorld):
 def setup(a):
     global ARGS, SPEC
     ARGS = a
-    harness.FX, harness.SPEED = a.fx, 0.78 * a.speed
+    harness.FX, harness.SPEED = a.fx, 1.0 * a.speed
     SPEC = read(TREE, {'avoid_pass_s': a.pass_s} if a.pass_s else None)
 
 
@@ -62,7 +62,7 @@ def run(layout):
     """一組佈局 → (過門了嗎, 離 flare 最近幾公尺, 花幾秒, 繞幾次)。亂數種子跟著佈局，每次跑結果一樣。"""
     a, (gy, ox, rel) = ARGS, layout
     w = SweepWorld((10.8, gy), (ox, gy + rel), random.Random(f'{gy},{ox},{rel}'), a)
-    h = Harness(w, SPEC, odom=OdomConfig(speed_surge=0.78, speed_sway=0.78, deadband=0.0, tau=1.5))
+    h = Harness(w, SPEC, odom=OdomConfig(speed_surge=1.0, speed_sway=1.0, deadband=0.0, tau=1.5))
     h.perception.on_camera_info('front', 640, 480, np.array([606, 0, 320, 0, 606, 240, 0, 0, 1.0]))
     if a.hide_gate:
         step = w.step

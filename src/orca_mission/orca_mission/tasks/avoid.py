@@ -10,7 +10,7 @@ Dodge 的三個階段：
   1. 讓開：往 side 橫移，直到 flare 在旁邊 ≥ lane_min 個寬。框寬 ≥ near_width（近）時不前進，只橫移。
   2. 前進：空間夠了就直走，直到 flare 從側邊離開畫面。
   3. 經過：flare 從側邊離開畫面時還在前方 3 m 多（水下視角），之後固定再直走 pass_s 秒就算閃過了，
-     不管看不看得到門、不估還差多遠。所以 pass_s 要照實際船速訂：約 5 m ÷ 船速。
+     不管看不看得到門、不估還差多遠。所以 pass_s 要照實際船速訂：約 4.5 m ÷ 船速。
      途中又看到 flare：回到 1、2 照畫面走，之後重新計時。
 繞完回到門中線靠 CenterGate；outputs['gate_bearing'] 告訴它看不到門時往哪邊找（gate_now）。
 """
@@ -113,11 +113,11 @@ class Dodge(Task):
         slow_lane: float = 2.0                  # 還差這麼多個寬以內就用 sway_slow，減少滑過頭
         sway_slow: float = 0.15                 # 要比 T200 死區大
         near_width: float = 0.045               # 框到這麼寬、空間還不夠：不前進
-        surge: float = 0.2
+        surge: float = 0.3                      # 實機水下定深 0.30 m/s（2026-12-12 的 DVL）
         sway: float = 0.3
         lost_s: float = 0.7                     # 這麼久沒看到才算看不到
         sway_s: float = 7.0                     # 空間還不夠就跟丟：往外橫移累計到這麼多秒
-        pass_s: float = 32.0                    # flare 離開畫面後固定再直走幾秒（約 5 m；改 surge 要跟著改）
+        pass_s: float = 15.0                    # flare 離開畫面後固定再直走幾秒（約 4.5 m；改 surge 要跟著改）
         timeout: float = 90.0
         labels: list = dataclasses.field(default_factory=lambda: ['orange_flare'])
         gate_labels: list = dataclasses.field(default_factory=lambda: list(GATE_LABELS))

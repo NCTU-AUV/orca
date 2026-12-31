@@ -16,9 +16,10 @@ from orca_mission.bt.loader import TreeError, read
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
 GATE_PASS = os.path.join(TREES, 'gate_pass_yaw.yaml')
-# 固定秒數要照船速、視角訂。這個平面模型 surge 0.2 是 0.2 m/s（實機約 0.16），視角比水下寬（flare 在前方約 2.2 m 才離開畫面，
-# 水下約 3.3 m），樹裡的 32 秒會走到門邊。這裡用 (2.2 + 1.4) m ÷ 0.2 m/s；樹的預設值用 sweep_avoid.py 照水下視角、實機船速掃
-PASS_S = 18.0
+# 固定秒數要照船速、視角訂。這個平面模型的視角比水下寬（flare 在前方約 2.2 m 才離開畫面，水下約 3.3 m），
+# 樹裡的 15 秒會走到門邊。這裡用 (2.2 + 1.4) m ÷ 0.3 m/s（繞的時候 surge 0.3），
+# 再扣停下來的滑行（10～11.5 秒都過，12 秒會停得離門太近）；樹的預設值用 sweep_avoid.py 照水下視角、實機船速掃
+PASS_S = 11.0
 
 
 class GateOrangeWorld(FlareWorld):

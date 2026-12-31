@@ -505,7 +505,7 @@ class AvoidObstacle(py_trees.decorators.Decorator):
     """
     PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
               'min_score': 0.5, 'max_age': 0.5, 'see_width': 0.018, 'min_hits': 3, 'lane_min': 8.0, 'near_width': 0.045,
-              'sway_s': 7.0, 'pass_s': 32.0, 'prefer': 'right', 'surge': 0.2, 'sway': 0.3, 'gate_ratio': 10.0,
+              'sway_s': 7.0, 'pass_s': 15.0, 'prefer': 'right', 'surge': 0.3, 'sway': 0.3, 'gate_ratio': 10.0,
               'max_dodges': 2}
 
     def __init__(self, name, child, ctx, **params):

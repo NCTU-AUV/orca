@@ -20,7 +20,8 @@
 | `avoid_see_width` | `0.018` |
 | `avoid_lane_min` | `8` |
 | `avoid_near_width` | `0.045` |
-| `avoid_pass_s` | `32` |
+| `avoid_surge` | `0.3` |
+| `avoid_pass_s` | `15` |
 
 ```mermaid
 flowchart TD

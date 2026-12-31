@@ -41,7 +41,8 @@ vars:
   avoid_see_width: 0.018    # 框至少這麼寬才判斷擋不擋路（太遠時框只有幾個像素，比例不準）
   avoid_lane_min: 8.0       # flare 要在旁邊幾個 flare 寬（8 × 15 cm = 1.2 m）才往前過
   avoid_near_width: 0.045   # 框到這麼寬、旁邊空間還不夠：停止前進，只橫移
-  avoid_pass_s: 32.0        # flare 離開畫面後固定再直走幾秒：約 5 m ÷ 船速（surge 0.2 約 0.16 m/s）。改 surge 要跟著改
+  avoid_surge: 0.3          # 繞 flare 時的前進推力（實機水下定深 0.30 m/s，2026-12-12 的 DVL）
+  avoid_pass_s: 15.0        # flare 離開畫面後固定再直走幾秒（約 4.5 m）。改 avoid_surge 要跟著改
 
 root:
   type: Sequence
@@ -105,7 +106,7 @@ root:
                     lane_min: $avoid_lane_min
                     near_width: $avoid_near_width
                     pass_s: $avoid_pass_s
-                    surge: $surge
+                    surge: $avoid_surge
                     child:
                       type: Cruise
                       name: 往前走
@@ -129,7 +130,7 @@ root:
           lane_min: $avoid_lane_min
           near_width: $avoid_near_width
           pass_s: $avoid_pass_s
-          surge: $surge
+          surge: $avoid_surge
           child:
             type: Sequence
             name: 對準、接近門
