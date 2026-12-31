@@ -138,6 +138,20 @@ def fingerprint():
     return sorted((p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in [*out, os.path.realpath(__file__)])
 
 
+def close_on_exec():
+    """讓開著的檔案在 execv 時關掉。
+
+    Fast DDS 開的不會自己關，它在 /dev/shm 的鎖會留給重新載入後的程式：那個埠沒人在用卻一直鎖著，
+    之後每個新開的 ROS 程式都會印 Failed init_port fastrtps_portXXXX: open_and_lock_file failed。
+    """
+    for fd in map(int, os.listdir('/proc/self/fd')):
+        if fd > 2:
+            try:
+                os.set_inheritable(fd, False)
+            except OSError:      # 列完之後剛好關掉的
+                pass
+
+
 def serve():
     import rclpy
     from mavros_msgs.msg import ManualControl, State
@@ -262,6 +276,7 @@ def serve():
             cmd = request.get('cmd')
             if cmd in ('task', 'checklist') and fingerprint() != loaded:
                 print('程式改過了，重新載入', flush=True)
+                close_on_exec()
                 os.execv(sys.executable, [sys.executable, *sys.argv])       # 問的人沒收到回答，會再問一次
             try:
                 if cmd == 'show':
