@@ -148,7 +148,7 @@ def build_world(src):
     def label(m):
         block = m.group(0)
         kind = re.search(r'<uri>model://([^<]+)</uri>', block).group(1).strip('/')
-        if kind in ('pool_2027', 'pool', 'water'):
+        if kind in ('pool_2027', 'pool', 'water', 'poolside_cam'):
             return block
         name = re.search(r'<name>([^<]+)</name>', block)
         name = name.group(1) if name else re.search(r'<model\s+name="([^"]+)"',
