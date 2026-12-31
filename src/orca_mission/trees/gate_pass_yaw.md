@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 gate_pass_yaw.yaml 產生，不要手改 -->
 
-歸零（浮在水面，船頭垂直門面）→ 解鎖 → 下潛 → 原地轉 yaw 找門（0、±find_step… 到 ±find_angle 度），記下門的方位 → 轉回歸零時的航向、鎖住 →（看到橘色 flare 擋路就規劃路徑繞過）→ 用 sway 往門那邊平移， 讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 上浮（上鎖）。 找不到門：轉回歸零航向、往前走 find_advance_s 秒再找，最多 find_rounds 輪。
+歸零（浮在水面，船頭垂直門面）→ 解鎖 → 下潛 → 原地轉 yaw 找門（0、±find_step… 到 ±find_angle 度），記下門的方位 → 轉回歸零時的航向、鎖住 →（看到橘色 flare 擋路就往旁邊讓開、直走過去）→ 用 sway 往門那邊平移， 讓門中心落在船頭正前方（偏離 ≤ 門寬 × center_tol）→ 前進、左右只用 sway 修 → 門框再寬都不停，直到完全看不到門 → 盲走 pass_s 秒 → 停 → 上浮（上鎖）。 找不到門：轉回歸零航向、往前走 find_advance_s 秒再找，最多 find_rounds 輪。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -17,10 +17,10 @@
 | `find_rounds` | `3` |
 | `center_tol` | `0.1` |
 | `ready_timeout` | `60` |
-| `avoid_see_dist` | `8` |
-| `avoid_clearance` | `1.2` |
-| `avoid_pass_len` | `0.8` |
-| `avoid_merge` | `1` |
+| `avoid_see_width` | `0.018` |
+| `avoid_lane_min` | `8` |
+| `avoid_near_width` | `0.045` |
+| `avoid_pass_s` | `32` |
 
 ```mermaid
 flowchart TD
