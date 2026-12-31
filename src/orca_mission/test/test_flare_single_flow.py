@@ -111,7 +111,7 @@ def test_works_without_distance(monkeypatch):
 
 @pytest.mark.parametrize('label', ['orange_flare', 'yellow_flare'])
 def test_orange_is_rammed_too(label):
-    """不判斷顏色、不量高度：橘色 flare（不管認成橘色還是黃色）也撞。"""
+    """不判斷顏色：橘色 flare（不管認成橘色還是黃色）也撞。"""
     w = FlareWorld({}, orange_xy=(3.0, 0.3), orange_as=label, near=1.0)
     h = run(w)
     assert h.status == Status.SUCCESS and w.orange_hit, h.logs
@@ -140,7 +140,7 @@ def test_label_flickering_between_colours():
 
 @pytest.mark.parametrize('xy', [(2.0, 0.2), (2.8, 0.3)])
 def test_shallow_pool_only_needs_depth(xy):
-    """0.84 m 的池子：只要改 depth，不會因為池深設定（2 m）把柱子當成太高。"""
+    """0.84 m 的池子：只要改 depth，池深設定（2 m）不用改。"""
     w = FlareWorld({'red_flare': xy}, floor=0.84, near=1.0)
     h = run(w, depth=0.25)
     assert h.status == Status.SUCCESS and w.drops == ['red_flare'], h.logs

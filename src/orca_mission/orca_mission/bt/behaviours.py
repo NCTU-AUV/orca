@@ -528,7 +528,7 @@ class AvoidObstacle(py_trees.decorators.Decorator):
         c, p, snap = runner.loc.cfg, self.p, self.ctx.snapshot()
         yaw = runner.target.target_yaw
         found = obstacles(snap, p['labels'], p['camera'], p['min_score'], p['max_age'], p['see_dist'],
-                          c.floor, c.cam_offset, c.pole_max, float(p['near_guess']))
+                          c.floor, c.cam_offset, float(p['near_guess']))
         if not found:
             return None
         g = gate_lateral(snap, yaw, p['gate_labels'], p['camera'], p['min_score'], p['max_age'], p['gate_width'])

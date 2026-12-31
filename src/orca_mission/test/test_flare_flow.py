@@ -18,7 +18,7 @@ from orca_mission.localizer import OdomConfig
 from orca_mission.perception import Sighting
 from orca_mission.snapshot import Snapshot
 from orca_mission.task_runner import Mode
-from orca_mission.tasks.flare import flare_distance, pole_height
+from orca_mission.tasks.flare import flare_distance
 
 TREE = os.path.join(os.path.dirname(__file__), '..', 'trees', 'flare_hit.yaml')
 
@@ -53,44 +53,50 @@ def test_default_order_when_none_received():
 
 
 def test_no_backing_off_between_flares():
-    """盲衝完直接找下一支：整趟沒有往後的推力，每次盲衝後面接的都是找（最後一支後面是停）。"""
+    """撞完直接找下一支：整趟沒有往後的推力，每次撞完後面接的都是找（最後一支後面是停）。"""
     w = FlareWorld(LAYOUT)
     h = run(w, order='R-B-Y')
     assert min(c.surge for _, _, c in h.trace) >= 0.0
     order = h.task_order()
-    after = [order[i + 1] for i, name in enumerate(order[:-1]) if name == 'Cruise' and order[i - 1] == 'ApproachFlare']
-    assert after == ['Search', 'Search', 'Hold'], order
+    assert [order[i + 1] for i, name in enumerate(order) if name == 'ChaseFlare'] == ['Search', 'Search', 'Hold'], order
 
 
-def hit_part(tree):
-    """樹裡「轉向對準 → 接近 → 盲衝 → 記成撞過」這幾步，-p 的變數都換成值。"""
+def nodes(tree, kind):
+    """樹裡所有 type 是 kind 的節點（不含名稱），-p 的變數都換成值。"""
     found = []
 
     def walk(node):
-        kids = node.get('children', []) + ([node['child']] if 'child' in node else [])
-        kinds = [k['type'] for k in kids]
-        if 'AlignTo' in kinds:
-            i = kinds.index('AlignTo')
-            found.append([{k: v for k, v in n.items() if k != 'name'} for n in kids[i:i + 4]])
-        for k in kids:
+        if node['type'] == kind:
+            found.append({k: v for k, v in node.items() if k not in ('name', 'type')})
+        for k in node.get('children', []) + ([node['child']] if 'child' in node else []):
             walk(k)
     walk(read(os.path.join(os.path.dirname(TREE), tree))['root'])
     return found
 
 
-def test_hits_every_flare_the_same_way():
-    """每一支都用同樣的步驟、同樣的數值撞。"""
-    full = hit_part('flare_hit.yaml')
-    assert [n['type'] for n in full[0]] == ['AlignTo', 'ApproachFlare', 'Cruise', 'MarkHit']
-    assert len(full) == 8 and all(part == full[0] for part in full)     # 三支＋補撞，各有「再找一次」
+def test_hits_every_flare_the_same_way_as_flare_single():
+    """每一支的撞法、數值都跟 flare_single 一樣。只差在：只跟決定的那個顏色、黃的不放寬分數、避開橘色。"""
+    full, (single,) = nodes('flare_hit.yaml', 'ChaseFlare'), nodes('flare_single.yaml', 'ChaseFlare')
+    assert len(full) == 8 and all(n == full[0] for n in full)     # 三支＋補撞，各有「再找一次」
+    differ = {k for k in {*full[0], *single} if full[0].get(k) != single.get(k)}
+    assert differ == {'labels', 'track_skip', 'avoid', 'find_timeout'}, differ
+    assert full[0]['labels'] == '@flare_target' and full[0]['avoid'] == ['orange_flare']
 
 
-def test_goes_straight_at_every_flare_until_unseen():
-    """三支都接近到看不見（1 m 內偵測不到）才盲衝，照順序撞完。"""
+def test_keeps_going_until_flares_leave_the_view():
+    """1 m 內偵測不到：柱子離開畫面後照樣往前撞到，三支照順序撞完。撞的時候只轉 yaw、不平移。"""
     w = FlareWorld(LAYOUT, near=1.0)
     h = run(w, order='R-B-Y')
     assert w.drops == ['red_flare', 'blue_flare', 'yellow_flare'], (w.drops, h.logs)
-    assert sum('看不見了' in line for line in h.logs) == 3, h.logs
+    assert sum('柱子離開畫面後' in line for line in h.logs) == 3, h.logs
+    assert all(c.sway == 0.0 for c in h.cmds('ChaseFlare'))
+
+
+def test_other_colours_are_not_chased():
+    """紅的在往藍的方向旁邊、更近：撞藍的時候不會轉去追紅的，照順序撞。"""
+    w = FlareWorld({'blue_flare': (-5.0, 0.0), 'red_flare': (-3.0, 1.2), 'yellow_flare': (-5.0, -3.0)}, near=1.0)
+    h = run(w, order='B-R-Y')
+    assert w.drops == ['blue_flare', 'red_flare', 'yellow_flare'], (w.drops, h.logs)
 
 
 def test_late_order_overrides_default():
@@ -119,19 +125,10 @@ def test_garbled_order_falls_back_to_default():
     assert any('看不懂' in line for line in h.logs), h.logs
 
 
-def test_orange_seen_as_yellow_is_never_rammed():
-    """橘色 flare 被認成 yellow_flare、而且比真的黃 flare 近（在旁邊）：用估出來的實際高度（1.5 m）排除，
-    掃描挑真的黃 flare，照順序撞完，不會碰到橘色。"""
-    w = FlareWorld(LAYOUT, orange_xy=(-1.0, 4.0), orange_as='yellow_flare')
-    h = run(w, order='Y-R-B')
-    assert not w.orange_hit, h.logs
-    assert w.drops == ['yellow_flare', 'red_flare', 'blue_flare'], (w.drops, h.logs)
-
-
 def test_orange_in_the_way_is_not_rammed():
-    """被認成黃的橘色 flare 擋在往黃 flare 的路上：ApproachFlare 不往前衝、失敗，黃的跳過（之後補撞），
+    """橘色 flare 擋在往黃 flare 的路上：ChaseFlare 停下來、失敗，黃的跳過（之後補撞），
     整趟都沒碰到橘色。（還不會繞過去）"""
-    w = FlareWorld(LAYOUT, orange_xy=(-3.0, 2.0), orange_as='yellow_flare')
+    w = FlareWorld(LAYOUT, orange_xy=(-3.0, 2.0))
     h = run(w, order='Y-R-B')
     assert not w.orange_hit, h.logs
     assert any('擋在前面' in line for line in h.logs), h.logs
@@ -222,7 +219,7 @@ def test_hit_flare_lying_ahead_does_not_block():
                     offset_y=0.6, bearing=2.0, elevation=-20, width=0.01, height=0.3, heading=0, abs_bearing=2.0,
                     elev_top=-5.0, elev_bottom=-21.0, clip_top=False, clip_bottom=True)
     snap = Snapshot(now=10.0, depth=1.0, heading=0.0, frames={'front': (1, 10.0, (blue,))})
-    pool = dict(floor=2.0, cam_offset=0.2, pole_max=1.15)       # 平常由 TaskRunner.start() 填
+    pool = dict(floor=2.0, cam_offset=0.2)       # 平常由 TaskRunner.start() 填
     kind, s = Search(labels=['yellow_flare'], **pool).ahead(snap)
     assert kind == 'block' and s.label == 'blue_flare'
     assert Search(labels=['yellow_flare'], ignore=['blue_flare'], **pool).ahead(snap) is None
@@ -313,16 +310,3 @@ def test_flare_distance(cam, dist):
         assert cut == pytest.approx(dist)
     else:
         assert math.isnan(cut)                 # 相機不在頂端上方：只剩被切到的下緣，估不出來
-
-
-@pytest.mark.parametrize('size', [0.8, 1.5])
-@pytest.mark.parametrize('dist', [2.0, 5.0])
-def test_pole_height(size, dist):
-    """相機深 1.3 m、池深 2 m：從框的上下緣仰角估回實際高度；仰角同比例放大（水下折射）結果不變。"""
-    cam, floor = 1.3, 2.0
-    top = math.degrees(math.atan((cam - (floor - size)) / dist))
-    bottom = math.degrees(math.atan(-(floor - cam) / dist))
-    assert pole_height(sighting(top, bottom), cam, floor) == pytest.approx(size, abs=1e-6)
-    scale = lambda a: math.degrees(math.atan(1.33 * math.tan(math.radians(a))))    # noqa: E731
-    assert pole_height(sighting(scale(top), scale(bottom)), cam, floor) == pytest.approx(size, abs=1e-6)
-    assert math.isnan(pole_height(sighting(top, bottom, clip_bottom=True), cam, floor))

@@ -99,10 +99,10 @@ def test_ignores_orange_flare_off_path():
     assert not w.orange_hit
 
 
-def test_dodges_orange_mislabelled_as_yellow():
-    """橘色被認成 yellow_flare（模擬裡常見）：估出來的實際高度 > pole_max，一樣當障礙物繞。"""
+def test_orange_mislabelled_as_yellow_is_not_an_obstacle():
+    """只看模型給的 label：橘色被認成 yellow_flare 時不當障礙物（不用框的幾何量高度猜顏色）。"""
     h, w = run((5.0, 0.2), orange_as='yellow_flare')
-    assert_dodged(h, w, -1)
+    assert 'Dodge' not in h.task_order()
 
 
 def test_without_avoidance_it_hits():

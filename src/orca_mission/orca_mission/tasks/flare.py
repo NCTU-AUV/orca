@@ -1,10 +1,10 @@
 """撞柱（Communication & Localization）用的執行器：找 flare（ScanFor、Search）、接近 flare（ApproachFlare、ChaseFlare）。
 
 行為樹（trees/flare_hit.yaml），每一支：
-  PickFlare（任務層，決定顏色）→ Search（原地掃一圈，沒看到就照 legs 走一段再掃）→ AlignTo
-  → ApproachFlare（until_lost：接近到看不見）→ Cruise（盲衝）→ MarkHit，接著找下一支。深度全程固定（行為樹的 depth）
-只撞一支的測試（trees/flare_single.yaml）：ScanFor 找到 → ChaseFlare（往前走、轉 yaw 把柱子放在畫面正中間，
-離開畫面後再往前幾秒），不看距離，也不管顏色：看到柱子（包括橘色）就撞
+  PickFlare（任務層，決定顏色）→ Search（原地掃一圈，沒看到就照 legs 走一段再掃）
+  → ChaseFlare（往前走、轉 yaw 把柱子放在畫面正中間，離開畫面後再往前幾秒，不看距離）→ MarkHit，接著找下一支。
+  深度全程固定（行為樹的 depth）
+只撞一支的測試（trees/flare_single.yaml）：ScanFor 找到 → ChaseFlare，撞法一樣，但不管顏色：看到柱子（包括橘色）就撞
 
 距離：flare 立在池底、高度已知，用框下緣（池底）或上緣（頂端）的俯角和相機深度估（flare_distance）。
 桿子只有 1.6 cm 粗，框寬不可靠；框高在相機比 flare 頂端高時會先變大再變小（下半截出畫面），也不能當遠近。
@@ -12,12 +12,9 @@
 偵測距離（2026-12-03 模擬 detect_sweep，水下效果開）：紅 flare 連續偵測到約 4 m，黃、藍約 6 m，
 橘色約 8 m。所以從遠處原地掃一圈常常什麼都看不到，要走一段再掃（Search 的 legs）。
 
-橘色 flare 常被認成 yellow_flare（同一次 sweep 29 次），撞到橘色會立即 abort。flare 都立在池底，
-所以用框的上下緣仰角估實際高度（pole_height）：橘色 1.5 m、紅黃藍 0.8 m，超過 pole_max 的不當成目標，
-接近時還當成障礙物。估法：下緣在池底 → 距離 d = (池深 − 相機深度) / tan(下緣俯角)，
-高度 = (池深 − 相機深度) × (1 − tan(上緣仰角) / tan(下緣仰角))。只用兩個 tan 的比值，
-水下折射（平面視窗大致把 tan 等比例放大）大致抵銷。框碰到畫面上下緣、或下緣不在水平線以下時估不出來，不過濾。
-池深（floor）、相機深度的補償（cam_offset）、pole_max 只在 config/orca.yaml 的 odometry 設：執行器的參數
+橘色 flare（撞到會立即 abort）只看偵測模型給的 label（orange_flare），不用框的幾何量高度來猜：
+模型把橘色認成 yellow_flare 時（2026-12-03 模擬同一次 sweep 29 次）就當成黃的，要靠模型改善。
+池深（floor）、相機深度的補償（cam_offset）只在 config/orca.yaml 的 odometry 設：執行器的參數
 沒給（None）時由 TaskRunner.start() 填那一份，跟 flare 地圖一致。
 """
 import dataclasses
@@ -29,16 +26,6 @@ from .base import Status, Task, _labels, is_number, tracked
 from .basic import Cruise, TurnTo
 
 FLARE_LABELS = ['red_flare', 'yellow_flare', 'blue_flare']
-
-
-def pole_height(s, cam_depth, floor):
-    """立在池底的東西的實際高度 [m]；估不出來時 NaN（框被切到、下緣不在水平線以下、深度不明）。"""
-    if s.clipped or not (math.isfinite(cam_depth) and math.isfinite(s.elev_bottom)) or s.elev_bottom > -1.0:
-        return math.nan
-    below = floor - cam_depth
-    if below <= 0.05:
-        return math.nan
-    return below * (1.0 - math.tan(math.radians(s.elev_top)) / math.tan(math.radians(s.elev_bottom)))
 
 
 def flare_distance(s, cam_depth, floor, size=0.8):
@@ -56,18 +43,10 @@ def flare_distance(s, cam_depth, floor, size=0.8):
     return math.nan
 
 
-def too_tall(s, snap, floor, pole_max, cam_offset=0.0):
-    h = pole_height(s, snap.depth + cam_offset, floor)
-    return math.isfinite(h) and h > pole_max
-
-
 def blocking(snap, target, p):
-    """前進方向上比目標近的障礙物（橘色 flare，或太高、其實是橘色的目標 label），沒有就 None。
-    p：ApproachFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
-    others = snap.sightings(_labels(p.avoid) + _labels(p.labels), p.camera, p.max_age, p.min_score)
-    for a in others:
-        if a.label in _labels(p.labels) and not too_tall(a, snap, p.floor, p.pole_max, p.cam_offset):
-            continue
+    """前進方向上比目標近的障礙物（avoid 的 label，例如橘色 flare），沒有就 None。
+    p：ApproachFlare 或 ChaseFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
+    for a in snap.sightings(_labels(p.avoid), p.camera, p.max_age, p.min_score):
         closer = a.height / p.avoid_size > target.height / p.target_size
         if abs(a.bearing) <= p.avoid_bearing and closer:
             return a
@@ -81,7 +60,6 @@ class ScanFor(Task):
     細的 flare 轉動時也容易糊掉。
     一次停留中某個 label 出現 ≥ min_hits 幀才算看到，記下它的絕對方位（中位數）與框高。
     同一個 label 在相鄰兩次停留都看到時，留畫面上比較靠中央的那次（方位比較準）。
-    估出來的實際高度超過 pole_max 的（橘色 flare 被認成黃的）不算。
 
     - labels 只有一個：看到就停，不用轉完。
     - labels 有好幾個（沒有順序，最近的先撞）：轉完 sweep 度，挑最近的（flare_distance）。
@@ -105,9 +83,8 @@ class ScanFor(Task):
         min_hits: int = 3               # 一次停留至少看到幾幀才算
         stop_on_seen: bool = False      # labels 有好幾個時，看到任何一個就停，不轉完一圈
         turn_timeout: float = 8.0       # 一步轉這麼久還沒轉到：不等了，照樣在這裡看
-        # 這三個不給就用 config/orca.yaml 的 odometry（見檔頭）
-        floor: float = None             # 池深 [m]（估 flare 的實際高度用）
-        pole_max: float = None          # 實際高度超過這個 [m] 的不算（橘色 1.5 m、紅黃藍 0.8 m）
+        # 這兩個不給就用 config/orca.yaml 的 odometry（見檔頭）
+        floor: float = None             # 池深 [m]（估 flare 的距離、挑最近的用；0 = 不估，比框高）
         cam_offset: float = None        # 相機的實際深度 = 深度讀數 + 這個 [m]（歸零時船浮在水面，相機已經在水面下；
                                         # 模擬的船原點浮在 0.21 m）
 
@@ -117,7 +94,6 @@ class ScanFor(Task):
         self.n = max(1, math.ceil(self.p.sweep / self.p.step - 1e-9))
         self.phase, self.t_phase = 'turn', snap.now
         self.found = {}                 # label → dict(abs_bearing, height, off, hits)
-        self.rejected = 0               # 太高、不算的幀數
 
     def target(self):
         return wrap(self.yaw0 + self.k * self.p.step)
@@ -139,9 +115,6 @@ class ScanFor(Task):
         # dwell：收這段時間拍到的偵測（每一幀只收一次）
         for s in snap.sightings(labels, p.camera, p.max_age, p.min_score):
             if s.t < self.t_phase or not math.isfinite(s.abs_bearing) or s.frame in self.hits.get(s.label, {}):
-                continue
-            if too_tall(s, snap, p.floor, p.pole_max, p.cam_offset):
-                self.rejected += 1
                 continue
             self.hits.setdefault(s.label, {})[s.frame] = s
         seen = ', '.join(f'{lbl} {len(v)}' for lbl, v in self.hits.items()) or '沒看到'
@@ -168,8 +141,7 @@ class ScanFor(Task):
         if self.k >= self.n:
             if self.found:
                 return self.pick(depth)
-            extra = f'（{self.rejected} 幀太高、當成橘色 flare）' if self.rejected else ''
-            return self.fail(f'轉了 {p.sweep:g}° 沒看到 {"/".join(labels)}{extra}', cmd)
+            return self.fail(f'轉了 {p.sweep:g}° 沒看到 {"/".join(labels)}', cmd)
         return Command(0.0, 0.0, depth, self.target())
 
     def pick(self, depth):
@@ -262,7 +234,7 @@ class Search(Task):
 
     走的時候（legs、往地圖上的點）一直看：
     - 看到目標持續 see_s 秒：停下來原地掃（掃到就成功）。
-    - 前方 ± block_bearing 度內、估約 block_dist 公尺內有別的 flare 或橘色 flare（含被認成紅黃藍、太高的）：
+    - 前方 ± block_bearing 度內、估約 block_dist 公尺內有別的 flare 或橘色 flare：
       停下來原地掃，不撞它（深度固定時船身跟 flare 一樣高；照順序時順手撞掉別支會丟掉 60 分；橘色碰到就 abort）。
       ignore 裡的（已經撞過的，行為樹給 '@flares_hit'）不擋：撞倒的 flare 躺在旁邊還認得出來，
       2026-12-03 模擬撞完藍的之後一直被它擋住、走不回黃的那邊。
@@ -281,8 +253,7 @@ class Search(Task):
         step: float = 45.0
         dwell_s: float = 1.0
         min_hits: int = 3
-        floor: float = None             # 這三個同 ScanFor：不給就用 config/orca.yaml 的
-        pole_max: float = None
+        floor: float = None             # 這兩個同 ScanFor：不給就用 config/orca.yaml 的
         cam_offset: float = None
         see_s: float = 0.3              # 走的時候看到目標多久就停下來掃
         block_bearing: float = 20.0     # 走的時候前方這個角度內 [deg]
@@ -353,8 +324,7 @@ class Search(Task):
     def scan(self):
         p = self.p
         return ScanFor(labels=p.labels, camera=p.camera, min_score=p.min_score, step=p.step,
-                       dwell_s=p.dwell_s, min_hits=p.min_hits, floor=p.floor, pole_max=p.pole_max,
-                       cam_offset=p.cam_offset)
+                       dwell_s=p.dwell_s, min_hits=p.min_hits, floor=p.floor, cam_offset=p.cam_offset)
 
     def start_sub(self, snap, task, hold):
         self.sub = task
@@ -369,11 +339,11 @@ class Search(Task):
         found = None
         ignore = set(_labels(p.ignore))
         for s in snap.sightings(FLARE_LABELS + ['orange_flare'], p.camera, 0.5, p.min_score):
-            tall = s.label == 'orange_flare' or too_tall(s, snap, p.floor, p.pole_max, p.cam_offset)
-            if s.label in targets and not tall:
+            orange = s.label == 'orange_flare'
+            if s.label in targets and not orange:
                 found = found or ('target', s)
                 continue
-            if s.label in ignore and not tall:
+            if s.label in ignore and not orange:
                 continue
             d = flare_distance(s, cam, p.floor)
             near = d <= p.block_dist if math.isfinite(d) else s.clip_bottom
@@ -449,7 +419,7 @@ class ApproachFlare(Task):
     這樣衝的（估約 2.1～2.3 m），沒有確認目標還在前面。改成停下來等之後，同一天 seed 8 在 2～3 m
     偵測時有時無，每掉一幀就停、surge 從 0 重新 ramp，surge 一直在 0.01～0.06（推進器死區）不動，
     90 秒逾時，所以加了 lost_grace_s。
-    until_lost（flare_hit 用這個）：不看 near_dist，看得到就一直往前，直到連續
+    until_lost：不看 near_dist，看得到就一直往前，直到連續
     lost_grace_s 秒看不見才成功（接著盲衝）。只有上一次估的 ≤ lost_near_dist、或最後一幀的下半截已經出畫面，
     才算「太近所以看不見」；還遠就看不見的是偵測不穩，照上面的跟丟處理（停下來等，等不到就失敗，不衝）。
     until_lost 時，離柱子 straight_dist 以內連續 near_s 秒之後就不再平移，照鎖住的航向直直往前。約 2 m 內下半截
@@ -460,8 +430,8 @@ class ApproachFlare(Task):
     track_skip 裡的 label 除外。
     一開始 find_timeout 秒都沒看到：失敗。
 
-    障礙物（碰到就 abort 的橘色 flare）：avoid 的 label，或估出來實際高度 > pole_max 的目標 label
-    （橘色被認成黃的），在前進方向 ± avoid_bearing 度內、而且比目標近（框高 / 實際高度比較大）：停下來、失敗。
+    障礙物（碰到就 abort 的橘色 flare）：avoid 的 label，在前進方向 ± avoid_bearing 度內、
+    而且比目標近（框高 / 實際高度比較大）：停下來、失敗。
     """
 
     @dataclasses.dataclass
@@ -490,8 +460,7 @@ class ApproachFlare(Task):
         track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         find_timeout: float = 10.0
         target_size: float = 0.8        # 目標的實際高度 [m]
-        floor: float = None             # 這三個同 ScanFor：不給就用 config/orca.yaml 的
-        pole_max: float = None
+        floor: float = None             # 這兩個同 ScanFor：不給就用 config/orca.yaml 的
         cam_offset: float = None
         avoid: list = dataclasses.field(default_factory=lambda: ['orange_flare'])
         avoid_size: float = 1.5
@@ -513,7 +482,6 @@ class ApproachFlare(Task):
         stop = Command(0.0, 0.0, depth, self.yaw)
         labels = _labels(p.labels)
         s = tracked(snap, labels, p.camera, p.max_age, p.min_score, p.track_min_score, p.track_gate, self.yaw,
-                    keep=lambda s: not too_tall(s, snap, p.floor, p.pole_max, p.cam_offset),
                     skip=_labels(p.track_skip))
         if s is None:
             self.held(False, snap.now, 0)
@@ -591,10 +559,13 @@ class ChaseFlare(Task):
     因為不知道距離，離柱子還很遠就再也看不見時，一樣走完 after_s 秒算成功，不一定撞到。
     開始後 find_timeout 秒都沒看到：失敗（這段時間停在原地）。
 
-    不判斷顏色：labels 裡的都當成同一種柱子，不量高度、不閃橘色 flare（比賽碰到橘色會 abort，所以只給單獨測試用）。
-    同一支柱子的 label 跳來跳去也照樣跟。畫面裡有好幾支時，跟方位離現在的目標航向最近的那支；開始跟之後，
+    不判斷顏色：labels 裡的都當成同一種柱子。同一支柱子的 label 跳來跳去也照樣跟。要撞特定的一支就只給那一個 label
+    （flare_hit）；flare_single 給全部，包括橘色。畫面裡有好幾支時，跟方位離現在的目標航向最近的那支；開始跟之後，
     差超過 follow_gate 度的是別支，不跟（撞完之後看到遠處的另一支，不會轉過去）。
-    track_min_score、track_gate：分數只有 track_min_score～min_score 的，離目標航向 track_gate 度以內才收。
+    track_min_score、track_gate：分數只有 track_min_score～min_score 的，離目標航向 track_gate 度以內才收；
+    track_skip 裡的 label 不放寬。
+    avoid：碰到會 abort 的障礙物（flare_hit 給橘色 flare）。看得到柱子時，它在前方 ± avoid_bearing 度內、而且比柱子近
+    （blocking，比框高）：停下來、失敗。預設不避開。
     """
 
     @dataclasses.dataclass
@@ -608,8 +579,13 @@ class ChaseFlare(Task):
         after_s: float = 3.0            # 柱子離開畫面後再往前幾秒（小於 max_age 時等於 max_age）
         track_min_score: float = -1.0
         track_gate: float = 5.0
+        track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         follow_gate: float = 20.0       # 開始跟之後，方位離目標航向超過這個 [deg] 的當成別支柱子
         find_timeout: float = 10.0
+        avoid: list = dataclasses.field(default_factory=list)        # 擋在前面就停下來的 label
+        avoid_size: float = 1.5         # avoid、目標的實際高度 [m]，只用來比誰近
+        target_size: float = 0.8
+        avoid_bearing: float = 15.0
 
     @classmethod
     def check(cls, params):
@@ -625,10 +601,13 @@ class ChaseFlare(Task):
         """這一幀要跟的柱子：離目標航向最近的那支，沒有就 None。"""
         p = self.p
         lo = p.min_score if p.track_min_score < 0 else min(p.track_min_score, p.min_score)
+        strict = _labels(p.track_skip)
         found = []
         for s in snap.sightings(_labels(p.labels), p.camera, p.max_age, lo):
             off = abs(wrap(s.abs_bearing - self.yaw)) if math.isfinite(s.abs_bearing) else abs(s.bearing)
-            if s.score < p.min_score and off > p.track_gate or self.seen is not None and off > p.follow_gate:
+            if s.score < p.min_score and (off > p.track_gate or s.label in strict):
+                continue
+            if self.seen is not None and off > p.follow_gate:
                 continue
             found.append((off, s))
         return min(found, key=lambda f: f[0])[1] if found else None
@@ -643,6 +622,10 @@ class ChaseFlare(Task):
             if math.isfinite(s.abs_bearing):
                 self.yaw = s.abs_bearing
             self.feedback = f'{s.label} 在畫面 {s.bearing:+.1f}°（{s.score:.2f}），目標航向 {self.yaw:+.1f}°'
+            blocker = blocking(snap, s, p)
+            if blocker is not None:
+                return self.fail(f'{blocker.label} 擋在前面（方位 {blocker.bearing:+.1f}°、框高 {blocker.height:.2f}）',
+                                 Command(0.0, 0.0, depth, self.yaw))
         elif self.seen is None:
             self.feedback = f'找 {"/".join(_labels(p.labels))}（{self.elapsed(snap):.1f} s 沒看到）'
             stop = Command(0.0, 0.0, depth, self.yaw)

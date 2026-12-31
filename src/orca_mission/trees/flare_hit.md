@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 flare_hit.yaml 產生，不要手改 -->
 
-歸零（浮在 drum 正上方的水面）→ 解鎖 → 下潛 → 等水下通訊的 flare 順序（3 秒沒收到就用預設的）→ 三支各自：決定顏色 → 原地掃一圈找它（沒看到就照 legs 走一段再掃）→ 轉向對準 → 接近到看不見 → 盲衝過去 → 記成撞過 → 接著找下一支 → 補撞跳過的 → 上鎖。深度全程固定。
+歸零（浮在 drum 正上方的水面）→ 解鎖 → 下潛 → 等水下通訊的 flare 順序（3 秒沒收到就用預設的）→ 三支各自：決定顏色 → 原地掃一圈找它（沒看到就照 legs 走一段再掃）→ 往前走，同時轉 yaw 把柱子放在 畫面正中間 → 柱子離開畫面後再往前 ram_s 秒 → 記成撞過 → 接著找下一支 → 補撞跳過的 → 上鎖。深度全程固定。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -19,13 +19,8 @@
 | `arena_origin` | `28.1/22.9` |
 | `arena_bounds` | `22.5/48/13/23` |
 | `search_timeout` | `200` |
-| `align_tol` | `3` |
 | `surge` | `0.2` |
-| `straight_dist` | `1.5` |
-| `lost_s` | `1` |
-| `lost_near_dist` | `2.5` |
-| `ram_surge` | `0.3` |
-| `ram_s` | `7` |
+| `ram_s` | `6` |
 | `ready_timeout` | `60` |
 
 ```mermaid
@@ -61,168 +56,136 @@ flowchart TD
   n12 -->|2| n14
   n15(["<b>找（Search）</b><br/>labels = @flare_target<br/>legs = (180, 12) (90, 15) (90, 15) (-90, 45) (-90, 15)<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
   n14 --> n15
-  n16["? 撞（跟丟就原地再掃一次）"]:::sel
+  n16["? 撞（沒撞成就原地再掃一次）"]:::sel
   n12 -->|3| n16
   n17["→ 撞"]:::seq
   n16 -->|1| n17
-  n18(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
+  n18{{"⏱ 90 s"}}:::dec
   n17 -->|1| n18
-  n19{{"⏱ 90 s"}}:::dec
-  n17 -->|2| n19
-  n20(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n19 --> n20
-  n21(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n17 -->|3| n21
-  n22["<b>記成撞過（MarkHit）</b>"]:::mission
-  n17 -->|4| n22
-  n23["→ 再找一次、撞"]:::seq
-  n16 -->|2| n23
-  n24{{"⏱ 120 s"}}:::dec
-  n23 -->|1| n24
-  n25(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
-  n24 --> n25
-  n26["→ 撞"]:::seq
-  n23 -->|2| n26
-  n27(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
-  n26 -->|1| n27
-  n28{{"⏱ 90 s"}}:::dec
-  n26 -->|2| n28
-  n29(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
+  n19(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
+  n18 --> n19
+  n20["<b>記成撞過（MarkHit）</b>"]:::mission
+  n17 -->|2| n20
+  n21["→ 再找一次、撞"]:::seq
+  n16 -->|2| n21
+  n22{{"⏱ 120 s"}}:::dec
+  n21 -->|1| n22
+  n23(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n22 --> n23
+  n24["→ 撞"]:::seq
+  n21 -->|2| n24
+  n25{{"⏱ 90 s"}}:::dec
+  n24 -->|1| n25
+  n26(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
+  n25 --> n26
+  n27["<b>記成撞過（MarkHit）</b>"]:::mission
+  n24 -->|2| n27
+  n28{{"✓ 失敗也算成功"}}:::dec
+  n7 -->|4| n28
+  n29["→ 第 2 支"]:::seq
   n28 --> n29
-  n30(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n26 -->|3| n30
-  n31["<b>記成撞過（MarkHit）</b>"]:::mission
-  n26 -->|4| n31
-  n32{{"✓ 失敗也算成功"}}:::dec
-  n7 -->|4| n32
-  n33["→ 第 2 支"]:::seq
-  n32 --> n33
-  n34["<b>決定第 2 支（PickFlare）</b><br/>slot = 2"]:::mission
+  n30["<b>決定第 2 支（PickFlare）</b><br/>slot = 2"]:::mission
+  n29 -->|1| n30
+  n31{{"⏱ 200 s"}}:::dec
+  n29 -->|2| n31
+  n32(["<b>找（Search）</b><br/>labels = @flare_target<br/>legs = (90, 15) (90, 15) (-90, 45) (-90, 15)<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n31 --> n32
+  n33["? 撞（沒撞成就原地再掃一次）"]:::sel
+  n29 -->|3| n33
+  n34["→ 撞"]:::seq
   n33 -->|1| n34
-  n35{{"⏱ 200 s"}}:::dec
-  n33 -->|2| n35
-  n36(["<b>找（Search）</b><br/>labels = @flare_target<br/>legs = (90, 15) (90, 15) (-90, 45) (-90, 15)<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n35{{"⏱ 90 s"}}:::dec
+  n34 -->|1| n35
+  n36(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
   n35 --> n36
-  n37["? 撞（跟丟就原地再掃一次）"]:::sel
-  n33 -->|3| n37
-  n38["→ 撞"]:::seq
-  n37 -->|1| n38
-  n39(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
+  n37["<b>記成撞過（MarkHit）</b>"]:::mission
+  n34 -->|2| n37
+  n38["→ 再找一次、撞"]:::seq
+  n33 -->|2| n38
+  n39{{"⏱ 120 s"}}:::dec
   n38 -->|1| n39
-  n40{{"⏱ 90 s"}}:::dec
-  n38 -->|2| n40
-  n41(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n40 --> n41
-  n42(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n38 -->|3| n42
-  n43["<b>記成撞過（MarkHit）</b>"]:::mission
-  n38 -->|4| n43
-  n44["→ 再找一次、撞"]:::seq
-  n37 -->|2| n44
-  n45{{"⏱ 120 s"}}:::dec
-  n44 -->|1| n45
-  n46(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n40(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n39 --> n40
+  n41["→ 撞"]:::seq
+  n38 -->|2| n41
+  n42{{"⏱ 90 s"}}:::dec
+  n41 -->|1| n42
+  n43(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
+  n42 --> n43
+  n44["<b>記成撞過（MarkHit）</b>"]:::mission
+  n41 -->|2| n44
+  n45{{"✓ 失敗也算成功"}}:::dec
+  n7 -->|5| n45
+  n46["→ 第 3 支"]:::seq
   n45 --> n46
-  n47["→ 撞"]:::seq
-  n44 -->|2| n47
-  n48(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
-  n47 -->|1| n48
-  n49{{"⏱ 90 s"}}:::dec
-  n47 -->|2| n49
-  n50(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n49 --> n50
-  n51(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n47 -->|3| n51
-  n52["<b>記成撞過（MarkHit）</b>"]:::mission
-  n47 -->|4| n52
-  n53{{"✓ 失敗也算成功"}}:::dec
-  n7 -->|5| n53
-  n54["→ 第 3 支"]:::seq
-  n53 --> n54
-  n55["<b>決定第 3 支（PickFlare）</b><br/>slot = 3"]:::mission
-  n54 -->|1| n55
-  n56{{"⏱ 200 s"}}:::dec
-  n54 -->|2| n56
-  n57(["<b>找（Search）</b><br/>labels = @flare_target<br/>legs = (90, 15) (90, 15) (-90, 45) (-90, 15)<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n47["<b>決定第 3 支（PickFlare）</b><br/>slot = 3"]:::mission
+  n46 -->|1| n47
+  n48{{"⏱ 200 s"}}:::dec
+  n46 -->|2| n48
+  n49(["<b>找（Search）</b><br/>labels = @flare_target<br/>legs = (90, 15) (90, 15) (-90, 45) (-90, 15)<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n48 --> n49
+  n50["? 撞（沒撞成就原地再掃一次）"]:::sel
+  n46 -->|3| n50
+  n51["→ 撞"]:::seq
+  n50 -->|1| n51
+  n52{{"⏱ 90 s"}}:::dec
+  n51 -->|1| n52
+  n53(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
+  n52 --> n53
+  n54["<b>記成撞過（MarkHit）</b>"]:::mission
+  n51 -->|2| n54
+  n55["→ 再找一次、撞"]:::seq
+  n50 -->|2| n55
+  n56{{"⏱ 120 s"}}:::dec
+  n55 -->|1| n56
+  n57(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
   n56 --> n57
-  n58["? 撞（跟丟就原地再掃一次）"]:::sel
-  n54 -->|3| n58
-  n59["→ 撞"]:::seq
+  n58["→ 撞"]:::seq
+  n55 -->|2| n58
+  n59{{"⏱ 90 s"}}:::dec
   n58 -->|1| n59
-  n60(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
-  n59 -->|1| n60
-  n61{{"⏱ 90 s"}}:::dec
-  n59 -->|2| n61
-  n62(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n61 --> n62
-  n63(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n59 -->|3| n63
-  n64["<b>記成撞過（MarkHit）</b>"]:::mission
-  n59 -->|4| n64
-  n65["→ 再找一次、撞"]:::seq
-  n58 -->|2| n65
-  n66{{"⏱ 120 s"}}:::dec
-  n65 -->|1| n66
-  n67(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
-  n66 --> n67
+  n60(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
+  n59 --> n60
+  n61["<b>記成撞過（MarkHit）</b>"]:::mission
+  n58 -->|2| n61
+  n62{{"✓ 失敗也算成功"}}:::dec
+  n7 -->|6| n62
+  n63["→ 補撞"]:::seq
+  n62 --> n63
+  n64["<b>決定補撞哪支（PickFlare）</b>"]:::mission
+  n63 -->|1| n64
+  n65{{"⏱ 200 s"}}:::dec
+  n63 -->|2| n65
+  n66(["<b>找（Search）</b><br/>labels = @flare_target<br/>legs = (90, 15) (90, 15) (-90, 45) (-90, 15)<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n65 --> n66
+  n67["? 撞（沒撞成就原地再掃一次）"]:::sel
+  n63 -->|3| n67
   n68["→ 撞"]:::seq
-  n65 -->|2| n68
-  n69(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
+  n67 -->|1| n68
+  n69{{"⏱ 90 s"}}:::dec
   n68 -->|1| n69
-  n70{{"⏱ 90 s"}}:::dec
-  n68 -->|2| n70
-  n71(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n70 --> n71
-  n72(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n68 -->|3| n72
-  n73["<b>記成撞過（MarkHit）</b>"]:::mission
-  n68 -->|4| n73
-  n74{{"✓ 失敗也算成功"}}:::dec
-  n7 -->|6| n74
-  n75["→ 補撞"]:::seq
-  n74 --> n75
-  n76["<b>決定補撞哪支（PickFlare）</b>"]:::mission
+  n70(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
+  n69 --> n70
+  n71["<b>記成撞過（MarkHit）</b>"]:::mission
+  n68 -->|2| n71
+  n72["→ 再找一次、撞"]:::seq
+  n67 -->|2| n72
+  n73{{"⏱ 120 s"}}:::dec
+  n72 -->|1| n73
+  n74(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
+  n73 --> n74
+  n75["→ 撞"]:::seq
+  n72 -->|2| n75
+  n76{{"⏱ 90 s"}}:::dec
   n75 -->|1| n76
-  n77{{"⏱ 200 s"}}:::dec
-  n75 -->|2| n77
-  n78(["<b>找（Search）</b><br/>labels = @flare_target<br/>legs = (90, 15) (90, 15) (-90, 45) (-90, 15)<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
-  n77 --> n78
-  n79["? 撞（跟丟就原地再掃一次）"]:::sel
-  n75 -->|3| n79
-  n80["→ 撞"]:::seq
-  n79 -->|1| n80
-  n81(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
-  n80 -->|1| n81
-  n82{{"⏱ 90 s"}}:::dec
-  n80 -->|2| n82
-  n83(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n82 --> n83
-  n84(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n80 -->|3| n84
-  n85["<b>記成撞過（MarkHit）</b>"]:::mission
-  n80 -->|4| n85
-  n86["→ 再找一次、撞"]:::seq
-  n79 -->|2| n86
-  n87{{"⏱ 120 s"}}:::dec
-  n86 -->|1| n87
-  n88(["<b>再找（Search）</b><br/>labels = @flare_target<br/>origin = 28.1/22.9<br/>bounds = 22.5/48/13/23<br/>ignore = @flares_hit"]):::task
-  n87 --> n88
-  n89["→ 撞"]:::seq
-  n86 -->|2| n89
-  n90(["<b>轉向對準（AlignTo）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>find_timeout = 15"]):::task
-  n89 -->|1| n90
-  n91{{"⏱ 90 s"}}:::dec
-  n89 -->|2| n91
-  n92(["<b>接近到看不見（ApproachFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>until_lost = True<br/>lost_near_dist = 2.5"]):::task
-  n91 --> n92
-  n93(["<b>盲衝（Cruise）</b><br/>surge = 0.3<br/>seconds = 7"]):::task
-  n89 -->|3| n93
-  n94["<b>記成撞過（MarkHit）</b>"]:::mission
-  n89 -->|4| n94
-  n95(["<b>停（Hold）</b>"]):::task
-  n7 -->|7| n95
-  n96["<b>上鎖（Finish）</b>"]:::mission
-  n7 -->|8| n96
+  n77(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>track_skip = yellow_flare<br/>after_s = 6<br/>avoid = orange_flare<br/>find_timeout = 15"]):::task
+  n76 --> n77
+  n78["<b>記成撞過（MarkHit）</b>"]:::mission
+  n75 -->|2| n78
+  n79(["<b>停（Hold）</b>"]):::task
+  n7 -->|7| n79
+  n80["<b>上鎖（Finish）</b>"]:::mission
+  n7 -->|8| n80
   classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
   classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
   classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a

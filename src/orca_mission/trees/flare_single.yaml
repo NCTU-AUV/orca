@@ -5,7 +5,7 @@
 #   deploy/mission.sh flare_single -p flare=red_flare    # 只撞紅的
 #   deploy/mission.sh flare_single -p ram_s=8            # 柱子離開畫面後往前 8 秒（預設 6 秒）
 #
-# 撞法（ChaseFlare，跟 flare_hit 不一樣）：看到柱子就一直往前走，同時轉 yaw 把它放在畫面正中間；
+# 撞法（ChaseFlare，flare_hit 也用這個，數值要一起改）：看到柱子就一直往前走，同時轉 yaw 把它放在畫面正中間；
 # 柱子離開畫面後照最後的航向再往前 ram_s 秒。不估距離、不平移、不停下來對準。
 # - ram_s 內又看到柱子（偵測掉幾幀）：繼續對準，下次看不見時重新算 ram_s。
 # - 不知道距離，所以還很遠就跟丟時也是走完 ram_s 秒就上浮、記成撞過，不代表真的撞到。
@@ -62,7 +62,7 @@ root:
           stable_s: 2.0
           timeout: 60
 
-        # floor: 0 = 不用池深量高度，太高的（橘色）也算
+        # floor: 0 = 不估距離（同一個方向看到好幾支時比框高）
         - {type: ScanFor, name: 轉 yaw 找, labels: $flare, min_score: $min_score, stop_on_seen: true, floor: 0}
 
         - type: ChaseFlare
