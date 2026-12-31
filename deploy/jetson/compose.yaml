@@ -10,7 +10,8 @@
 # 開機自動起服務：autostart.sh enable（見該檔）。
 #
 # 服務：
-#   camera           realsense2_camera 直接讀 D435i → /camera/camera/color/*（跟筆電轉接時的 topic 一樣）
+#   camera           realsense2_camera 直接讀 D435i → /camera/camera/color/*（跟筆電轉接時的 topic 一樣）；
+#                    .env 設 FRONT_CAMERA=uvc 時改讀一般的 USB 相機（uvc_camera.py）
 #   object_detector  RF-DETR（TensorRT FP16）：影像 → /detections
 #   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml；開了 QGC 時經主機的 mavproxy，見 qgc.sh）+ auv_adapter
 #   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
@@ -27,7 +28,10 @@
 # 每台 Jetson 不一樣的設定寫在那台的 deploy/jetson/.env（docker compose 自己會讀），一行一個。不進 git，update.sh 不會蓋掉也不會刪：
 #   KILL_SWITCH_LINE=112                 # kill switch 接在哪個腳，見下面的 kill_switch
 #   FCU_URL=udp://127.0.0.1:14551@       # 經主機上的 mavproxy 連飛控，由 ./qgc.sh 寫，不要自己改
-# up.sh 不會重開在跑的容器：改了 KILL_SWITCH_LINE 要自己跑 docker compose up -d kill_switch 才會生效。
+#   FRONT_CAMERA=uvc                     # 前視是一般的 USB 相機，不是 D435i，見 docs/jetson.md 的「前視相機換成 USB 相機」
+#   FRONT_HFOV=0.0                       # 那台 USB 相機的水平視角（要有小數點），沒校正就不要寫
+# up.sh 不會重開在跑的容器：改了 KILL_SWITCH_LINE 要自己跑 docker compose up -d kill_switch 才會生效，
+# FRONT_* 是 docker compose up -d camera。
 name: orca
 
 x-ros: &ros
@@ -64,6 +68,10 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - /dev:/dev
       - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
+      - .:/jetson:ro
+    # FRONT_CAMERA=uvc（.env）：不跑 realsense2_camera，改跑 uvc_camera.py。相機上下顛倒裝，所以轉 180°。
+    # 白平衡一樣固定，但用 4600：這台在 6500 時藍色只剩綠色的 0.64 倍，4600 時灰色是中性的（2026-12-30 岸上量的）
+    #
     # 白平衡固定，不讓相機自己調：之後錄來訓練模型的影片，顏色要一致。
     # 6500 是相機的上限，把水裡最弱的紅色放大最多。岸上看會偏黃，偵測不受影響（110 張真實照片加上偏色試過）。
     # - 要經 config_file：直接寫成 rs_launch.py 的參數會被丟掉。兩種寫法都會印 not supported 的警告，config_file 的有傳進去
@@ -73,6 +81,10 @@ services:
       - bash
       - -c
       - >-
+        if [ "${FRONT_CAMERA:-d435i}" = uvc ]; then
+        exec python3 /jetson/uvc_camera.py --ros-args -p rotate_180:=true -p white_balance:=4600
+        -p hfov:=${FRONT_HFOV:-0.0};
+        fi;
         echo '{rgb_camera.enable_auto_white_balance: false, rgb_camera.white_balance: 6500.0}' > /tmp/color.yaml
         && exec ros2 launch realsense2_camera rs_launch.py config_file:=/tmp/color.yaml
         camera_namespace:=camera camera_name:=camera
@@ -93,16 +105,22 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - /dev:/dev
       - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
-    # usb_cam 把 by-id 的相對符號連結解析成 /dev/../../videoN 而打不開，先用 readlink -f 換成實際路徑
+      - .:/jetson:ro
+    # hue=-2000（色相轉約 -20°，白色不變）：水下藍桶會拍成紫色。空氣中的黃色會因此偏橘。
+    # 用 2026-12-31 的水下錄影選的；這台的 white_balance_temperature 設了沒有作用，不能像前視那樣固定色溫
+    # brightness=50 是以前用 usb_cam 時它設的，照舊，顏色才跟之前錄的一樣。不用 usb_cam 的理由見 uvc_camera.py
     command:
       - bash
       - -c
       - >-
-        exec ros2 run usb_cam usb_cam_node_exe --ros-args
+        exec python3 /jetson/uvc_camera.py --ros-args
         -r __ns:=/bottom_camera -r __node:=bottom_camera
-        -p video_device:=$$(readlink -f /dev/v4l/by-id/usb-lihappe8_Corp._USB_2.0_Camera-video-index0)
-        -p pixel_format:=mjpeg2rgb -p image_width:=640 -p image_height:=480 -p framerate:=15.0
-        -p frame_id:=bottom_camera_optical_frame -p camera_name:=bottom_camera
+        -r '~/color/image_raw:=/bottom_camera/image_raw'
+        -r '~/color/image_raw/compressed:=/bottom_camera/image_raw/compressed'
+        -r '~/color/camera_info:=/bottom_camera/camera_info'
+        -p device:=/dev/v4l/by-id/usb-lihappe8_Corp._USB_2.0_Camera-video-index0
+        -p frame_id:=bottom_camera_optical_frame
+        -p controls:=brightness=50,hue=-2000
 
   # RF-DETR（TensorRT）：影像 → /detections、/detections/image（畫好框；.../compressed 是 JPEG）。
   # weights 給 ONNX，節點載入這台對應的引擎（rfdetr-large.<GPU>.trt<版本>.fp16.engine），

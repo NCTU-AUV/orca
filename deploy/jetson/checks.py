@@ -46,6 +46,8 @@ DEVICES = {
 }
 
 CAMERAS = ('前相機', '偵測', '底部相機')
+# 有畫面、只是沒有內參：遙控、錄影、偵測都能用，所以起服務時只提醒。用到前視的任務由 WaitReady 擋（task）
+UNCALIBRATED = '沒有內參（沒校正）'
 
 
 # ---------- 問的人（只用標準函式庫，不載入 ROS，才快） ----------
@@ -74,7 +76,7 @@ def wait(skip=()):
     while True:
         answer = ask({'cmd': 'show'})
         bad = {n: p for n, p in answer['problems'].items() if n not in skip}
-        needed = [n for n in bad if DEVICES[n][0]]
+        needed = [n for n in bad if DEVICES[n][0] and bad[n] != UNCALIBRATED]
         # 不必要的設備給它一點時間起來；serve 已經跑很久、還是沒有的話就是真的沒有，不用再等
         if not needed and (not bad or answer['uptime'] > OPTIONAL_LIMIT):
             break
@@ -90,7 +92,8 @@ def wait(skip=()):
         time.sleep(0.5)
     print(f'設備就緒：{"、".join(n for n in DEVICES if n not in bad and n not in skip)}', flush=True)
     for name, problem in bad.items():
-        print(f'注意，{name}：{problem}。{DEVICES[name][1]}', file=sys.stderr)
+        hint = '用到這台相機的任務不會開始' if problem == UNCALIBRATED else DEVICES[name][1]
+        print(f'注意，{name}：{problem}。{hint}', file=sys.stderr)
     return 0
 
 
@@ -237,7 +240,7 @@ def serve():
                 out['kill switch'] = '收不到 /kill_switch'
             for name, camera in ('前相機', 'front'), ('底部相機', 'bottom'):
                 if camera in s.cameras_uncalibrated:
-                    out[name] = '沒有內參（沒校正）'
+                    out[name] = UNCALIBRATED
                 elif camera not in s.cameras_ready:
                     out[name] = '沒有畫面'
             if not self.fresh('detections', DETECTIONS_STALE_S):
