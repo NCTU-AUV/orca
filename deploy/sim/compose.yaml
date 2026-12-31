@@ -149,6 +149,7 @@ services:
 
   # Gazebo 相機（sim/models/orca_cam）→ ROS，topic、frame_id 跟實機一樣：
   #   前視 /camera/camera/color/image_raw、camera_info；底部 /bottom_camera/image_raw、camera_info
+  # 另外發池邊的固定相機（sim/models/poolside_cam，實機沒有）：/poolside_camera/image/compressed，給 Foxglove 看
   # 世界檔要用有相機的（sauvc_qual.sdf、sauvc_final.sdf）。
   # 轉成 ROS 之前先做水下成像的後處理（越遠越暗、偏藍、模糊、噪點；sim/underwater.py），
   # camera_info 不受影響。UNDERWATER=0 完全關掉，影像原封不動。執行中也可以改：

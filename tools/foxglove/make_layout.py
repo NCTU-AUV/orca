@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""產生 Foxglove layout：orca_mission_v2.json（看 rosbag，也看 Jetson 的即時畫面：deploy/view.sh）。
+"""產生 Foxglove layout：
+    orca_mission_v2.json     看 rosbag，也看 Jetson 的即時畫面（deploy/view.sh）
+    orca_sim_poolside.json   模擬用：從泳池邊看進去的畫面，配上船上的兩台相機
 
     python3 tools/foxglove/make_layout.py      # 改了這個檔或 *.ts 之後重新產生
 
 Foxglove：右上角 layout 選單 → Import from file… → 選 tools/foxglove/orca_mission_v2.json，
 再開 deploy/sim/logs/bag/<樹>_<時間>/ 裡的 .mcap。
 
-三個分頁：
+orca_mission_v2.json 三個分頁：
 - 即時：只用飛控（mavros）、kill switch 和相機的 topic，不靠 /mission/status，沒跑任務時也看得到。
   前視影像；kill switch、飛控連線、解鎖、模式的燈號；深度、姿態、航向、送給飛控的搖桿量、
   推進器 PWM、電池；/rosout（含飛控的 STATUSTEXT，例如 PreArm 錯誤）。曲線只顯示最近 30 秒
 - 過門：前視、底部畫好框的影像，行為樹節點／飛控模式／解鎖／有沒有看到門，
   各類別辨識物的偏移、各類別的辨識分數、推力
 - 飛控、log：航向、深度、/studio_script/mission 整筆、/mavros/state、/rosout
+
+orca_sim_poolside.json 只有一頁：左邊大圖是池邊的固定相機（/poolside_camera/image/compressed，模擬才有，
+sim/models/poolside_cam），下面是行為樹節點和深度；右邊是前視、底部畫好框的影像。
+2026-12-31 以前錄的 bag 沒有池邊相機，左邊會是空的。
 
 /mission/status 是 JSON 字串，/detections 是陣列，Plot 都不能直接用，所以 layout 裡帶三個 User Script
 （mission.ts、gate.ts、detections.ts）把它們拆成欄位，
@@ -23,6 +29,7 @@ import pathlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / 'orca_mission_v2.json'
+OUT_POOLSIDE = HERE / 'orca_sim_poolside.json'
 
 MISSION = '/studio_script/mission'
 GATE = '/studio_script/gate'
@@ -194,20 +201,36 @@ config = {
     },
 }
 
-layout = {
-    'configById': config,
-    'globalVariables': {},
-    'userNodes': {
-        'orca-mission-status': {'name': 'mission（/mission/status → 欄位）',
-                                'sourceCode': (HERE / 'mission.ts').read_text()},
-        'orca-gate': {'name': 'gate（/detections → 有沒有看到門）',
-                      'sourceCode': (HERE / 'gate.ts').read_text()},
-        'orca-detections': {'name': 'detections（/detections → 各類別的偏移、分數）',
-                            'sourceCode': (HERE / 'detections.ts').read_text()},
-    },
-    'playbackConfig': {'speed': 1},
-    'layout': 'Tab!orca_mission',
+# ---------- 模擬：池邊視角 ----------
+poolside = {
+    'Image!poolside': image('/poolside_camera/image/compressed'),
+    **{k: config[k] for k in ('Image!front', 'Image!bottom', 'StateTransitions!mission', 'Plot!depth')},
+}
+poolside_layout = split(
+    split('Image!poolside', split('StateTransitions!mission', 'Plot!depth', 'row', 60), 'column', 70),
+    split('Image!front', 'Image!bottom', 'column', 50),
+    'row', 68)
+
+
+def layout(panels, root):
+    return {
+        'configById': panels,
+        'globalVariables': {},
+        'userNodes': USER_NODES,
+        'playbackConfig': {'speed': 1},
+        'layout': root,
+    }
+
+
+USER_NODES = {
+    'orca-mission-status': {'name': 'mission（/mission/status → 欄位）',
+                            'sourceCode': (HERE / 'mission.ts').read_text()},
+    'orca-gate': {'name': 'gate（/detections → 有沒有看到門）',
+                  'sourceCode': (HERE / 'gate.ts').read_text()},
+    'orca-detections': {'name': 'detections（/detections → 各類別的偏移、分數）',
+                        'sourceCode': (HERE / 'detections.ts').read_text()},
 }
 
-OUT.write_text(json.dumps(layout, ensure_ascii=False, indent=2) + '\n')
-print(f'寫入 {OUT}')
+for out, panels, root in ((OUT, config, 'Tab!orca_mission'), (OUT_POOLSIDE, poolside, poolside_layout)):
+    out.write_text(json.dumps(layout(panels, root), ensure_ascii=False, indent=2) + '\n')
+    print(f'寫入 {out}')

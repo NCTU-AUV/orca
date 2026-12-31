@@ -78,7 +78,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `fc_adapter` | mavros 與 `auv_adapter.py`，跟實機用同一個 image，只差 mavros 設定（`mavros_sitl.yaml`） | 都會 |
 | `sim_referee` | 模擬裁判（[`sim/referee.py`](../../sim/referee.py)）：碰撞、過門、掉球、上浮 → `/sim/referee/events`、分數。只有模擬有，任務程式不要訂閱 | 都會 |
 | `sim_dropper` | 放球機構（[`sim/gz_dropper_bridge.py`](../../sim/gz_dropper_bridge.py)），跟實機 `ball_dropper` 同一套介面：`/ball_dropper/command`（`std_msgs/Bool`，`false` = 放開，不回覆）、`/ball_dropper/set_hold`（`std_srvs/SetBool`，同上）、`/ball_dropper/holding` → Gazebo 放開掛在船底的球。只有 `sauvc_final.sdf` 有球；放掉就吸不回去，要跟 `simulator` 一起重開 | 都會 |
-| `sim_cameras` | Gazebo 前視、底部相機 → ROS 影像（[`sim/gz_camera_bridge.py`](../../sim/gz_camera_bridge.py)），topic 跟實機一樣：`/camera/camera/color/image_raw`、`camera_info`，底部 `/bottom_camera/image_raw`、`camera_info`。轉之前做水下成像的後處理（[`sim/underwater.py`](../../sim/underwater.py)）。不需要 `ros_gz`（`vision` profile） | 有相機的世界 |
+| `sim_cameras` | Gazebo 前視、底部相機 → ROS 影像（[`sim/gz_camera_bridge.py`](../../sim/gz_camera_bridge.py)），topic 跟實機一樣：`/camera/camera/color/image_raw`、`camera_info`，底部 `/bottom_camera/image_raw`、`camera_info`。另外發池邊相機的 JPEG `/poolside_camera/image/compressed`（只給人看）。轉之前做水下成像的後處理（[`sim/underwater.py`](../../sim/underwater.py)）。不需要 `ros_gz`（`vision` profile） | 有相機的世界 |
 | `object_detector` | 跟實機同一個 RF-DETR 節點，兩台相機輪流推論 → `/detections`、畫好框的影像（`vision` profile） | 有相機的世界 |
 | `stable_boxes` | 穩定的偵測框 → `/detections/stable`，會錄進 rosbag，任務程式不讀（[說明](../../src/orca_mission/README.md#穩定的偵測框)）（`vision` profile） | 有相機的世界 |
 | `recorder` | rosbag（MCAP）（`record` profile） | `mission.sh` |
@@ -242,6 +242,14 @@ RUN=名稱 tools/sim_detect/detect_sweep.sh                # 結果資料夾的�
 
 **Foxglove 的 layout**：[`tools/foxglove/orca_mission_v2.json`](../../tools/foxglove/orca_mission_v2.json)（Foxglove 右上角的 layout 選單 → Import from file）。改了之後用 `python3 tools/foxglove/make_layout.py` 重新產生。
 
+**池邊視角的 layout**：[`tools/foxglove/orca_sim_poolside.json`](../../tools/foxglove/orca_sim_poolside.json)，匯入方式一樣。左邊大圖是從泳池邊看進去的固定相機（`/poolside_camera/image/compressed`，決賽、資格賽場地都有，實機沒有），下面是行為樹節點和深度，右邊是前視、底部畫好框的影像。`mission.sh sim` 錄的 bag 直接有這個畫面，2026-12-31 加相機之前錄的沒有。要即時看，模擬開著時在 `deploy/sim/` 執行下面這行，Foxglove 開 `ws://localhost:8765`（Mac 用 `deploy/view.sh sim`）：
+
+```bash
+docker compose run --rm gui_tools ros2 launch foxglove_bridge foxglove_bridge_launch.xml address:=127.0.0.1 port:=8765
+```
+
+機位在世界檔 `model://poolside_cam` 的 `<pose>`（arena 座標，pitch 正的往下看），視角、解析度在 `sim/models/poolside_cam/model.sdf`。
+
 | 分頁 | 內容 |
 |---|---|
 | 即時 | 只用飛控、kill switch、相機的 topic：燈號、深度、姿態、航向、搖桿量、推進器 PWM、電池、log。Jetson 即時看（`deploy/view.sh`）和沒跑任務的 rosbag 都能用 |
@@ -383,6 +391,7 @@ while (m := f.recv_match(type=['ATT', 'RATE', 'CTUN', 'BARO'])) is not None:
 | `sim/worlds/generated/` | `--seed`、`--start` 產生的世界檔（不進 git） |
 | `sim/models/pool/`、`sim/models/orca/` | 舊泳池、Orca（船體、浮力、阻力、8 顆推進器、IMU、ArduPilotPlugin；外觀是 `meshes/*.stl`） |
 | `sim/models/orca_cam/` | Orca + 前視、底部相機（含 depth camera）+ 碰撞外框 |
+| `sim/models/poolside_cam/` | 池邊的固定相機，給人在 Foxglove 看的 |
 | `sim/models/pool_2027/`、`water/` | 50 × 25 m 泳池、水面與水體霧 |
 | `sim/models/` 其他 | 2027 的道具：`gate`、`q_gate`、`orange_flare`、`flare_red/yellow/blue`、`drum_red/blue/red_pinger`、`target_mat`、`surfacing_square`、`start_zone`、`start_marker`、`dropper_ball` |
 | `tools/sim/gen_assets.py` | 產生泳池、水、門、flare、drum 的貼圖、mesh、SDF |
@@ -392,7 +401,7 @@ while (m := f.recv_match(type=['ATT', 'RATE', 'CTUN', 'BARO'])) is not None:
 | `sim/referee.py`、`sim/gz_dropper_bridge.py` | 模擬裁判（`sim_referee`）、放球機構（`sim_dropper`） |
 | `sim/tests/` | 規則事件的驗收（`referee_check.sh`）、佈局、浮力、相機的檢查 |
 | `tools/sim_detect/` | 偵測驗證（`detect_sweep.sh`；`sim_sweep`、`detect_eval`） |
-| `tools/foxglove/` | 看 rosbag 用的 Foxglove layout（`orca_mission_v2.json`，由 `make_layout.py` 產生） |
+| `tools/foxglove/` | 看 rosbag 用的 Foxglove layout（`orca_mission_v2.json`、模擬的池邊視角 `orca_sim_poolside.json`，由 `make_layout.py` 產生） |
 | `src/orca_bridge/` | mavros + `auv_adapter.py`，跟實機共用 |
 | `tools/pool_tests/` | 水池測試腳本 |
 

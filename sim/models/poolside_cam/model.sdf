@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!--
+  池邊的固定相機：從水面上往泳池裡看，給人在 Foxglove 看整個場地用（tools/foxglove/orca_sim_poolside.json）。
+  只有模擬有，任務、偵測都不要用它。位置與朝向由世界檔的 <include> 決定（pose 的 pitch 正的是往下看）。
+
+  1280x720、5 Hz、水平視角 1.5 rad（86°）。gz topic /poolside_camera/image，由 sim/gz_camera_bridge.py
+  壓成 JPEG 發到 ROS 的 /poolside_camera/image/compressed。相機在水面上，不做水下後處理；
+  visibility_mask 同 model://orca_cam，看不到 model://water 裡給 Gazebo 視窗看的水體霧。
+  沒有 visual、collision：不會出現在船上相機的畫面裡，也不會被撞到。沒人訂閱時不算圖。
+-->
+<sdf version="1.9">
+  <model name="poolside_cam">
+    <static>true</static>
+    <link name="link">
+      <sensor name="camera" type="camera">
+        <always_on>1</always_on>
+        <update_rate>5</update_rate>
+        <topic>/poolside_camera/image</topic>
+        <camera>
+          <horizontal_fov>1.5</horizontal_fov>
+          <image><width>1280</width><height>720</height><format>R8G8B8</format></image>
+          <clip><near>0.1</near><far>80</far></clip>
+          <visibility_mask>267386879</visibility_mask>
+        </camera>
+      </sensor>
+    </link>
+  </model>
+</sdf>

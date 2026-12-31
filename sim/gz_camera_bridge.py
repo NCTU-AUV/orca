@@ -4,6 +4,10 @@
     gz topic（sim/models/orca_cam）        ROS topic                                  frame_id
     /orca/camera/image          前視  →  /camera/camera/color/image_raw、camera_info   camera_color_optical_frame
     /orca/bottom_camera/image   底部  →  /bottom_camera/image_raw、camera_info          bottom_camera_optical_frame
+    /poolside_camera/image      池邊  →  /poolside_camera/image/compressed（JPEG）      poolside_camera_optical_frame
+
+池邊那台（sim/models/poolside_cam）是給人在 Foxglove 看的，實機沒有，任務、偵測不要用。它在水面上，不做水下效果；
+只發 JPEG，recorder 會一起錄。JPEG 品質：環境變數 POOLSIDE_JPEG_QUALITY（80）。
 
 影像 sensor_msgs/Image（rgb8）；camera_info 是針孔、無畸變，內參由視角算。
 frame_id 跟 src/orca_mission/config/orca.yaml 一致：偵測靠它分辨是哪一台相機。
@@ -35,14 +39,16 @@ from gz.msgs10.image_pb2 import Image as GzImage
 from gz.transport13 import Node as GzNode
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
+    import cv2
     from underwater import Underwater  # noqa: E402
     UNDERWATER_ERROR = None
 except ImportError as e:                # orca-sim image 是加 OpenCV 之前 build 的
     UNDERWATER_ERROR = e
+    cv2 = None
 
     class Underwater:                   # noqa: D101  沒有水下效果，影像原封不動
         def __init__(self, hfov):
@@ -67,6 +73,12 @@ CAMERAS = [
      'bottom_camera_optical_frame', float(os.environ.get('BOTTOM_CAMERA_HFOV', '1.2217'))),
 ]
 
+# 池邊的固定相機（sim/models/poolside_cam）
+POOLSIDE_GZ = '/poolside_camera/image'
+POOLSIDE_ROS = '/poolside_camera/image/compressed'
+POOLSIDE_FRAME = 'poolside_camera_optical_frame'
+POOLSIDE_JPEG_QUALITY = int(os.environ.get('POOLSIDE_JPEG_QUALITY', '80'))
+
 
 class CameraBridge(Node):
     def __init__(self):
@@ -85,9 +97,16 @@ class CameraBridge(Node):
             self.cams.append(cam)
             self.get_logger().info(f'{name}: {gz_topic} → {img_topic}、{info_topic}')
 
+        self.poolside_n = 0
+        if cv2 is not None:
+            self.poolside_pub = self.create_publisher(CompressedImage, POOLSIDE_ROS, 1)
+            if not self.gz.subscribe(GzImage, POOLSIDE_GZ, self.on_gz_poolside):
+                raise RuntimeError(f'訂閱 gz topic {POOLSIDE_GZ} 失敗')
+            self.get_logger().info(f'poolside: {POOLSIDE_GZ} → {POOLSIDE_ROS}')
+
         if UNDERWATER_ERROR is not None:
             self.get_logger().error(f'水下效果不能用（{UNDERWATER_ERROR}）：orca-sim image 太舊，'
-                                    '在 deploy/sim 跑 docker compose build simulator。影像先原封不動轉送')
+                                    '在 deploy/sim 跑 docker compose build simulator。影像先原封不動轉送，池邊相機沒有畫面')
         uw = self.cams[0]['uw']
         self.declare_parameter('underwater', uw.enabled)
         self.declare_parameter('underwater_strength', uw.strength)
@@ -166,6 +185,24 @@ class CameraBridge(Node):
         with self.lock:
             cam['n'] += 1
 
+    def on_gz_poolside(self, msg):
+        if msg.pixel_format_type != RGB_INT8:
+            return
+        step = msg.step or msg.width * 3
+        rgb = np.frombuffer(msg.data, np.uint8).reshape(msg.height, step)[:, :msg.width * 3]
+        bgr = cv2.cvtColor(rgb.reshape(msg.height, msg.width, 3), cv2.COLOR_RGB2BGR)
+        ok, jpeg = cv2.imencode('.jpg', bgr, [cv2.IMWRITE_JPEG_QUALITY, POOLSIDE_JPEG_QUALITY])
+        if not ok:
+            return
+        out = CompressedImage()
+        out.header.stamp = self.get_clock().now().to_msg()
+        out.header.frame_id = POOLSIDE_FRAME
+        out.format = 'jpeg'
+        out.data.frombytes(jpeg.tobytes())
+        self.poolside_pub.publish(out)
+        with self.lock:
+            self.poolside_n += 1
+
     @staticmethod
     def info(width, height, stamp, frame_id, hfov):
         f = (width / 2) / math.tan(hfov / 2)
@@ -187,6 +224,9 @@ class CameraBridge(Node):
             for cam in self.cams:
                 parts.append(f'{cam["name"]} {cam["n"] / 10:.1f} fps')
                 cam['n'] = 0
+            poolside, self.poolside_n = self.poolside_n / 10, 0
+        if poolside:                    # 舊的隨機佈局世界檔沒有這台，不用警告
+            parts.append(f'poolside {poolside:.1f} fps')
         self.get_logger().info('、'.join(parts) + '（0 fps：世界檔有用 model://orca_cam 嗎？）'
                                if any(' 0.0 fps' in p for p in parts) else '、'.join(parts))
 

@@ -127,6 +127,13 @@
     <include><uri>model://q_gate</uri><name>q_gate_2</name><pose relative_to="arena">10 12.0 0 0 0 -1.5707963268</pose></include>
     <include><uri>model://q_gate</uri><name>q_gate_3</name><pose relative_to="arena">10 22.6 0 0 0 -1.5707963268</pose></include>
 
+    <!-- 池邊的固定相機，給人看的（Foxglove 的 orca_sim_poolside）。在出發的那面牆邊、水面上 3 m，
+         出發點到資格賽門後面約 5 m 都在畫面裡 -->
+    <include>
+      <uri>model://poolside_cam</uri>
+      <pose relative_to="arena">-0.5 5.0 3.0 0 0.35 0.95</pose>
+    </include>
+
     <!-- Orca + 相機 + 碰撞外框（model://orca_cam：model://orca 原封不動併入） -->
     <include>
       <uri>model://orca_cam</uri>

@@ -41,12 +41,13 @@ jobs:
         run: |
           source /opt/ros/humble/setup.bash
           python3 sim/tests/test_referee.py
-      # orca_mission_v2.json 是產生出來的，直接改它的話下次產生就不見了
+      # tools/foxglove/*.json 是產生出來的，直接改它的話下次產生就不見了
       - name: foxglove layout is up to date
         run: |
-          cp tools/foxglove/orca_mission_v2.json /tmp/committed.json
+          mkdir /tmp/committed
+          cp tools/foxglove/*.json /tmp/committed/
           python3 tools/foxglove/make_layout.py
-          diff /tmp/committed.json tools/foxglove/orca_mission_v2.json || { echo '跟 make_layout.py 產生的不一樣：改 make_layout.py（或 *.ts），重新產生再 commit'; exit 1; }
+          diff -r -x '*.py' -x '*.ts' /tmp/committed tools/foxglove || { echo '跟 make_layout.py 產生的不一樣：改 make_layout.py（或 *.ts），重新產生再 commit'; exit 1; }
 
   # 以下三個 job 都是 .github/ros-tests.sh（裝套件、build、跑 pytest）；分開是為了同時跑，比較快
   # 行為樹：執行器、TaskRunner、YAML 載入、各任務的流程（平面模型）、trees/*.md 跟 YAML 一致、任務中斷時一定上鎖
