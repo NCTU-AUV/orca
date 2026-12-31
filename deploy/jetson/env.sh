@@ -11,7 +11,7 @@ source ./engine.sh
 source ./services.sh
 
 SERVICES=(fc_adapter kill_switch ball_dropper marker_log checks stable_boxes foxglove)
-CAMERAS=(camera bottom_camera object_detector)
+CAMERAS=(camera bottom_camera object_detector mat_detector)
 MISSION_NAME=orca-mission
 FC_LOGS_VIA=local
 FC_LOGS_HINT='飛控 USB 的 if02 在嗎（ls /dev/serial/by-id/）？有別的程式開著它嗎？'

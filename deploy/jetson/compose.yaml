@@ -12,6 +12,7 @@
 # 服務：
 #   camera           realsense2_camera 直接讀 D435i → /camera/camera/color/*（跟筆電轉接時的 topic 一樣）
 #   object_detector  RF-DETR（TensorRT FP16）：影像 → /detections
+#   mat_detector     傳統 CV：影像 → /detections/mat（綠墊、底部的藍桶和藍色比例，投球用）
 #   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml；開了 QGC 時經主機的 mavproxy，見 qgc.sh）+ auv_adapter
 #   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
 #   ball_dropper     放球的電磁鐵（GPIO）：/ball_dropper/command、set_hold → 吸住／放開，回報 /ball_dropper/holding
@@ -103,6 +104,21 @@ services:
         -p video_device:=$$(readlink -f /dev/v4l/by-id/usb-lihappe8_Corp._USB_2.0_Camera-video-index0)
         -p pixel_format:=mjpeg2rgb -p image_width:=640 -p image_height:=480 -p framerate:=15.0
         -p frame_id:=bottom_camera_optical_frame -p camera_name:=bottom_camera
+
+  # 傳統 CV（CPU）：綠墊、底部的藍桶（blue_blob）和藍色比例（blue_fill）→ /detections/mat。同模擬的 mat_detector。
+  # drop_ball_color 在底部找桶、對準只靠它，沒有它 drop_ball_color 不會開始。電磁鐵和底部相機不在同一點時加
+  # --aim-x、--aim-y（要跟 trees/drop_ball_color.yaml 的 aim_x、aim_y 一樣）
+  mat_detector:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    environment:
+      <<: *ros-env
+      FASTRTPS_DEFAULT_PROFILES_FILE: /orca/docker/fastdds-shm.xml   # 同 camera
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../tools:/orca/tools:ro
+      - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
+    command: [python3, -u, /orca/tools/cv/drum_cv.py, --headless, --mat-only]
 
   # RF-DETR（TensorRT）：影像 → /detections、/detections/image（畫好框；.../compressed 是 JPEG）。
   # weights 給 ONNX，節點載入這台對應的引擎（rfdetr-large.<GPU>.trt<版本>.fp16.engine），

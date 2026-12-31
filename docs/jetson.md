@@ -6,6 +6,7 @@
                           Jetson（deploy/jetson，ROS 2 Humble，全部在 Docker）
  D435i ─USB─> camera（realsense2_camera）─> /camera/camera/color/* ─> object_detector（TensorRT）─> /detections
                                                                                        │
+ USB 底部相機 ─> bottom_camera（usb_cam）─> /bottom_camera/image_raw ─> mat_detector（drum_cv.py，CPU）─> /detections/mat
  AET-H743 ─USB─> fc_adapter（mavros serial + auv_adapter）<── /auv_control ── mission（背景，orca-mission）
                     ↑ /mavros/cmd/arming（上鎖）
  霍爾感測器 ─GPIO（Pin 29）─> kill_switch ─> /kill_switch（mission 開始前檢查）
@@ -263,7 +264,7 @@ docker compose restart camera
 
 ## 還沒做
 
-- DVL（Nortek DVL1000，192.168.50.2）、底部相機的校正（`camera_info` 還是空的，`orca_mission` 先用標稱視角 120° 換算）。
+- DVL（Nortek DVL1000，192.168.50.2）、底部相機的校正（`camera_info` 還是空的，`orca_mission` 先用標稱視角 120° 換算；實際可能只有 70°。量法：在空氣中正對牆，量相機到牆的距離 d、畫面左右緣之間的實際寬度 W，水平視角 = 2 × atan(W / 2d)，再改 `config/orca.yaml` 的 `hfov`）。
 - 每顆推進器的轉速、電流、溫度錄不到：電變是 Blue Robotics Basic ESC，只吃 PWM（`MOT_PWM_TYPE 0`），沒有回傳的線，原廠韌體也不支援雙向 DShot（2026-12-05 查的，Blue Robotics 論壇的官方回覆）。錄得到的是送出去的 PWM（bag 的 `/mavros/rc/out` 20 Hz、`.BIN` 的 `RCOU` 10 Hz、`MOTB`）和整台的電池電壓、電流（`BAT`）。
   - 刷第三方韌體（Bluejay、JESC）最多只多轉速，電流、溫度一樣沒有；原廠說大概不能用，換掉韌體也可能失去原廠的支援，不做。
   - 要每顆的電流、轉速：換成有回傳的電變（BLHeli32／AM32 加回傳線，或支援雙向 DShot 的），或每顆推進器的電源線加電流感測。

@@ -692,7 +692,7 @@ test_qgc() {
   on jetson autostart.sh enable
   ok '開機自動起：成功' rc 0
   ok '開機自動起：相機、偵測、飛控、kill switch 都起，不 build' \
-    grep -q "docker compose up -d --no-build camera bottom_camera object_detector fc_adapter kill_switch " "$units/orca.service"
+    grep -q "docker compose up -d --no-build camera bottom_camera object_detector mat_detector fc_adapter kill_switch " "$units/orca.service"
   ok '開機自動起：在 deploy/jetson 裡跑' grep -q '^WorkingDirectory=.*/deploy/jetson$' "$units/orca.service"
   HOME=$HOME_WAS
   unset HOME_WAS

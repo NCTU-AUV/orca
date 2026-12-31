@@ -12,7 +12,8 @@
     --det-topic /cv/detections --img-prefix /cv/detections
 
 用法 4：只找綠墊，發到 /detections/mat，跟 RF-DETR 同時開（drop_ball 找 drum 時用綠墊帶路；模擬的 mat_detector 服務）。
-底部畫面另外發 blue_fill：中央圓圈裡藍色佔多少（drop_ball 用它確認在藍 drum 正上方，見 blue_fill）：
+底部畫面另外發 blue_blob（藍桶的位置，detect_blue_blob）和 blue_fill（圓圈裡藍色佔多少，確認在桶子正上方）；
+drop_ball_color 在底部找桶、對準只靠這兩個，不用模型：
   docker compose --profile tools run --rm gui_tools python3 /orca/tools/cv/drum_cv.py --headless --mat-only
 
 用法 5：離線單圖測試：
@@ -76,6 +77,15 @@ class DrumCVParams:
     bottom_border_ar_min: float = 0.35
     bottom_border_ar_max: float = 2.60
     bottom_border_solidity_min: float = 0.55
+
+    # 底部的藍色塊（detect_blue_blob）；寬高比、實心度用上面 bottom_ar_*、bottom_solidity_min
+    # 面積比跟鏡頭視角、離桶口多遠有關，換鏡頭或投球深度要重算
+    blob_min_area_frac: float = 0.005   # 640×480 時約 1500 px，直徑約 44 px
+    blob_border_ar_min: float = 0.2     # 被畫面邊緣切到時的寬高比：窄鏡頭常常只看到桶子的一條
+    blob_border_ar_max: float = 5.0
+    blob_ellipse_min: float = 0.85
+    blob_ellipse_max: float = 1.12
+    blob_mat_min: float = 0.35          # 上下左右每一側的外圍至少這麼多是綠墊，那一側才算有綠墊
 
 
 @dataclasses.dataclass
@@ -305,6 +315,145 @@ def _classify_and_score(
     )
 
 
+def bottom_blue_mask(lab, hsv, bg, p: DrumCVParams):
+    """底部畫面裡「藍桶的顏色」→ bool 遮罩。detect_drums(bottom)、blue_fill、detect_blue_blob 共用，門檻只有一份。
+
+    輸入都來自模糊過的影像；bg = B − G（int16，不能用 uint8 相減，會繞回 255）。
+    """
+    return (
+        (hsv[:, :, 0] >= p.blue_h_min)
+        & (hsv[:, :, 0] <= p.blue_h_max)
+        & (lab[:, :, 1] >= p.blue_a_min)
+        & (bg >= p.blue_bg_min)
+        & (lab[:, :, 2] <= p.blue_b_max)
+        & (hsv[:, :, 1] >= p.blue_s_min)
+        & (hsv[:, :, 2] >= p.blue_v_min)
+    )
+
+
+@dataclasses.dataclass
+class BlueBlob:
+    """底部畫面裡一塊通過全部檢查的藍色（detect_blue_blob）。"""
+
+    bbox: Tuple[int, int, int, int]     # x1, y1, x2, y2：凸包的外接框，中心就是桶口的中心
+    area_frac: float                    # 凸包面積 / 畫面面積
+    solidity: float                     # 輪廓面積 / 凸包面積
+    aspect: float                       # 寬 / 高
+    ellipse_fill: float                 # 凸包面積 / 同樣寬高的橢圓面積：圓、橢圓 ≈ 1，長方形 ≈ 1.27
+    mat_frac: float                     # 看得到的那幾側平均有多少是綠墊
+    surrounded: bool                    # 左右兩側（或上下兩側）都是綠墊：確定是綠墊上的東西，不是綠墊旁邊的池底
+    clipped: bool                       # 碰到畫面邊緣：只看到一部分，中心偏向畫面內側，方向還是對的
+
+    @property
+    def score(self):
+        """0.5～1，被畫面切到的減 0.1。全部檢查都過了才有 BlueBlob，所以一定高於任務端的門檻（bottom_min_score 0.35）。"""
+        return 0.5 + 0.5 * self.solidity * min(1.0, self.mat_frac) - 0.1 * self.clipped
+
+
+def _mat_sides(mat_mask, hull, bbox):
+    """藍色塊外圍（離它 0.08～0.35 個直徑）的上、下、左、右各有多少是綠墊 → {'L': 比例, …}；
+    那一側碰到畫面邊緣、看不到外圍就是 None。
+
+    分四側看，不能看整圈的平均：綠墊旁邊的池底被當成藍色時，看得到的外圍也幾乎全是綠的，但只有一側。
+    """
+    import cv2
+    import numpy as np
+
+    h, w = mat_mask.shape[:2]
+    x, y, bw, bh = bbox
+    d = max(bw, bh)
+    pad = int(0.35 * d) + 2
+    x0, y0, x1, y1 = max(0, x - pad), max(0, y - pad), min(w, x + bw + pad), min(h, y + bh + pad)
+    outside = np.full((y1 - y0, x1 - x0), 255, np.uint8)
+    cv2.drawContours(outside, [hull], -1, 0, -1, offset=(-x0, -y0))
+    dist = cv2.distanceTransform(outside, cv2.DIST_L2, 3)
+    ring = (dist > 0.08 * d) & (dist < 0.35 * d)
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    nx, ny = (xx - x - bw / 2.0) / bw, (yy - y - bh / 2.0) / bh
+    green = mat_mask[y0:y1, x0:x1] > 0
+    flat, cut = np.abs(nx) >= np.abs(ny), {'L': x <= 2, 'R': x + bw >= w - 2, 'T': y <= 2, 'B': y + bh >= h - 2}
+    out = {}
+    for side, sector in (('L', flat & (nx < 0)), ('R', flat & (nx > 0)), ('T', ~flat & (ny < 0)), ('B', ~flat & (ny > 0))):
+        m = ring & sector
+        out[side] = None if cut[side] or np.count_nonzero(m) < 0.0005 * h * w else float(green[m].mean())
+    return out
+
+
+def detect_blue_blob(bgr, params: Optional[DrumCVParams] = None, reject: Optional[list] = None) -> Optional[BlueBlob]:
+    """底部畫面裡最大的一塊「像藍桶的藍色」；沒有就 None。reject 給一個 list 時，被刷掉的原因會加進去（調參用）。
+
+    顏色 → 開閉運算 → 外輪廓 → 凸包 → 面積、寬高比、實心度、橢圓度、外圍綠墊。全部通過才算。
+    外圍綠墊分四側看：完整的至少三側是綠墊；被切到的，看得到的每一側都要是綠墊，而且至少兩側。
+    沒有面積上限：整片池底、綠墊旁邊的池底都過不了這關。
+    碰到畫面邊緣的（clipped）放寬形狀、不看橢圓度：給左右掃、往它那邊移用。能不能放球還是看圓圈裡的藍色（blue_fill）。
+    同時有完整的和被切到的，用完整的。
+    """
+    import cv2
+    import numpy as np
+
+    p = params or DrumCVParams()
+    h, w = bgr.shape[:2]
+    blurred = cv2.GaussianBlur(bgr, (5, 5), 0)
+    lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
+    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+    b16, g16 = blurred[:, :, 0].astype(np.int16), blurred[:, :, 1].astype(np.int16)
+
+    mask = bottom_blue_mask(lab, hsv, b16 - g16, p).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _ellipse_kernel(5))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse_kernel(9))
+    # 只要外輪廓：桶內的陰影、白球在中間挖的洞不影響
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+
+    mat_mask = partial = None
+    for c in sorted(contours, key=cv2.contourArea, reverse=True):
+        area = float(cv2.contourArea(c))
+        hull = cv2.convexHull(c)
+        hull_area = float(cv2.contourArea(hull))
+        frac = hull_area / (h * w)
+        if frac < p.blob_min_area_frac:
+            if reject is not None:
+                reject.append(f'面積 {frac:.4f} 太小')
+            if area < 0.25 * p.blob_min_area_frac * h * w:
+                break                   # 照面積排的，後面只會更小
+            continue
+        x, y, bw, bh = cv2.boundingRect(hull)
+        aspect, solidity = bw / float(bh), area / hull_area
+        clipped = x <= 2 or y <= 2 or x + bw >= w - 2 or y + bh >= h - 2
+        ar_min, ar_max = ((p.blob_border_ar_min, p.blob_border_ar_max) if clipped
+                          else (p.bottom_ar_min, p.bottom_ar_max))
+        sol_min = p.bottom_border_solidity_min if clipped else p.bottom_solidity_min
+        ellipse_fill = hull_area / (np.pi / 4.0 * bw * bh)
+        why = ''
+        if not ar_min <= aspect <= ar_max:
+            why = f'寬高比 {aspect:.2f}'
+        elif solidity < sol_min:
+            why = f'實心度 {solidity:.2f}'
+        elif not clipped and not p.blob_ellipse_min <= ellipse_fill <= p.blob_ellipse_max:
+            why = f'橢圓度 {ellipse_fill:.2f}'
+        mat_frac, green = 0.0, set()
+        if not why:
+            if mat_mask is None:
+                mat_mask = segment_green_mat(blurred, lab, hsv, g16 - b16, p)[4]
+            sides = _mat_sides(mat_mask, hull, (x, y, bw, bh))
+            seen = [v for v in sides.values() if v is not None]
+            green = {k for k, v in sides.items() if v is not None and v >= p.blob_mat_min}
+            mat_frac = sum(seen) / len(seen) if seen else 0.0
+            if len(green) < (len(seen) if clipped else 3) or len(green) < 2:
+                why = '外圍綠墊 ' + ' '.join(f'{k}={"看不到" if v is None else format(v, ".2f")}' for k, v in sides.items())
+        if why:
+            if reject is not None:
+                reject.append(why)
+            continue
+        blob = BlueBlob((x, y, x + bw, y + bh), frac, solidity, aspect, ellipse_fill, mat_frac,
+                        {'L', 'R'} <= green or {'T', 'B'} <= green, clipped)
+        if not clipped:
+            return blob
+        partial = partial or blob       # 先留著，看後面有沒有完整的
+    return partial
+
+
 def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None, mat_only: bool = False) -> CVResult:
     """對單張 BGR 影像做綠色地毯分割與紅／藍桶偵測。mode 為 'front' 或 'bottom'。mat_only：只找地毯，不找桶子。"""
     import cv2
@@ -419,15 +568,7 @@ def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None
                         continue
                 detections.append(det)
     else:
-        blue_color = (
-            (h_ch >= params.blue_h_min)
-            & (h_ch <= params.blue_h_max)
-            & (a_ch >= params.blue_a_min)
-            & (bg >= params.blue_bg_min)
-            & (b_ch <= params.blue_b_max)
-            & (s_ch >= params.blue_s_min)
-            & (v_ch >= params.blue_v_min)
-        )
+        blue_color = bottom_blue_mask(lab, hsv, bg, params)
         red_color = (
             (a_ch >= params.red_a_min)
             | ((v_ch <= params.dark_v_max) & (a_ch >= params.dark_a_min) & (h_ch < params.blue_h_min))
@@ -495,8 +636,16 @@ def detect_drums(bgr, mode: str = 'front', params: Optional[DrumCVParams] = None
 FILL_SIZES = (0.06, 0.09, 0.13, 0.19, 0.28, 0.375, 0.5)     # 圓圈的直徑 / 畫面寬
 
 
-def blue_fill(bgr, params: Optional[DrumCVParams] = None) -> List[Tuple[float, Tuple[int, int, int, int]]]:
-    """畫面正中央的圓圈裡藍桶的顏色佔多少（0～1）→ [(比例, 圓圈的外框)]，每個 FILL_SIZES 一筆，小的在前。
+FILL_OF_BLOB = 0.74         # 看得到藍色塊時多一個圓圈，直徑是藍色塊的幾倍（CenterOver 的 fill_size 0.75 以下）
+
+
+def blue_fill(bgr, params: Optional[DrumCVParams] = None, aim: Tuple[float, float] = (0.0, 0.0),
+              blob: Optional[BlueBlob] = None) -> List[Tuple[float, Tuple[int, int, int, int]]]:
+    """以 aim 為圓心的圓圈裡，藍桶的顏色佔多少（0～1）→ [(比例, 圓圈的外框)]，小的在前。
+
+    aim：電磁鐵正下方在畫面的位置（畫面中央 0、右緣／下緣 +1），同 drop_ball_color 的 aim_x、aim_y。
+    每個 FILL_SIZES 一個圓圈；給了 blob 再多一個，直徑是它的 FILL_OF_BLOB 倍（任務端就用這個，門檻才不會隨高度跳動）。
+    blob 的左右（或上下）沒有都是綠墊（surrounded）：比例一律給 0，不准放球；它的位置還是可以拿來決定往哪移。
 
     船在藍桶正上方時圓圈整個是藍的，偏掉就會露出綠墊、池底。要用哪個圓圈由任務端照桶子在畫面裡的大小挑
     （比桶子小一點的，orca_mission 的 CenterOver），所以跟鏡頭視角、深度無關。
@@ -512,22 +661,19 @@ def blue_fill(bgr, params: Optional[DrumCVParams] = None) -> List[Tuple[float, T
     lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
     bg = blurred[:, :, 0].astype(np.int16) - blurred[:, :, 1].astype(np.int16)
-    blue = (
-        (hsv[:, :, 0] >= p.blue_h_min)
-        & (hsv[:, :, 0] <= p.blue_h_max)
-        & (lab[:, :, 1] >= p.blue_a_min)
-        & (bg >= p.blue_bg_min)
-        & (lab[:, :, 2] <= p.blue_b_max)
-        & (hsv[:, :, 1] >= p.blue_s_min)
-        & (hsv[:, :, 2] >= p.blue_v_min)
-    )
+    blue = bottom_blue_mask(lab, hsv, bg, p)
+    cx, cy = w / 2.0 * (1.0 + aim[0]), h / 2.0 * (1.0 + aim[1])
     yy, xx = np.ogrid[:h, :w]
-    dist2 = (xx - w / 2.0) ** 2 + (yy - h / 2.0) ** 2
+    dist2 = (xx - cx) ** 2 + (yy - cy) ** 2
+    radii = [size * w / 2.0 for size in FILL_SIZES]
+    if blob is not None:
+        x1, y1, x2, y2 = blob.bbox
+        radii.append(FILL_OF_BLOB * min(x2 - x1, y2 - y1) / 2.0)
     out = []
-    for size in FILL_SIZES:
-        r = size * w / 2.0
-        box = (int(w / 2 - r), int(h / 2 - r), int(w / 2 + r), int(h / 2 + r))
-        out.append((float(blue[dist2 <= r * r].mean()), box))
+    ok = blob is None or blob.surrounded
+    for r in sorted(radii):
+        box = (int(cx - r), int(cy - r), int(cx + r), int(cy + r))
+        out.append((float(blue[dist2 <= r * r].mean()) if ok else 0.0, box))
     return out
 
 
@@ -540,6 +686,20 @@ def draw_fill(vis, fills):
         cv2.circle(vis, ((x1 + x2) // 2, (y1 + y2) // 2), (x2 - x1) // 2, color, 1, cv2.LINE_AA)
         cv2.putText(vis, f'd={x2 - x1}px blue {frac * 100:.0f}%', (8, vis.shape[0] - 10 - 16 * i),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+
+
+def draw_blob(vis, blob):
+    """底部除錯畫面：藍色塊的外框、中心和各項數值。"""
+    import cv2
+
+    if blob is None:
+        return
+    x1, y1, x2, y2 = blob.bbox
+    cv2.rectangle(vis, (x1, y1), (x2, y2), (255, 255, 0), 2)
+    cv2.drawMarker(vis, ((x1 + x2) // 2, (y1 + y2) // 2), (255, 255, 0), cv2.MARKER_CROSS, 14, 2)
+    cv2.putText(vis, f'blob {blob.score:.2f} area {blob.area_frac:.3f} sol {blob.solidity:.2f} '
+                     f'ell {blob.ellipse_fill:.2f} mat {blob.mat_frac:.2f}', (8, 44),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 0), 1, cv2.LINE_AA)
 
 
 def build_mask_vis(bgr, res: CVResult):
@@ -805,6 +965,13 @@ def run_offline(args, params: DrumCVParams) -> int:
         )
 
     vis = draw_debug(bgr, res, show_masks=not args.no_masks)
+    if args.mode == 'bottom':
+        why: list = []
+        blob = detect_blue_blob(bgr, params, why)
+        fills = blue_fill(bgr, params, (args.aim_x, args.aim_y), blob)
+        print(f'blue_blob: {blob}' if blob else f'blue_blob: 沒有（{"；".join(why) or "沒有夠藍的像素"}）')
+        print('blue_fill: ' + ', '.join(f'd={b[2] - b[0]}px {f * 100:.0f}%' for f, b in fills))
+        draw_blob(vis, blob)
     if args.out:
         out_dir = os.path.dirname(os.path.abspath(args.out))
         if out_dir:
@@ -944,7 +1111,9 @@ def run_ros(args, init_params: DrumCVParams) -> int:
 
             params = self.get_params()
             raw_res = detect_drums(bgr, mode=mode, params=params, mat_only=args.mat_only)
-            fills = blue_fill(bgr, params) if args.mat_only and mode == 'bottom' else []
+            color = args.mat_only and mode == 'bottom'
+            blob = detect_blue_blob(bgr, params) if color else None
+            fills = blue_fill(bgr, params, (args.aim_x, args.aim_y), blob) if color else []
             self.counts[mode] += 1
 
             with self.lock:
@@ -960,6 +1129,8 @@ def run_ros(args, init_params: DrumCVParams) -> int:
                     _append_det(out, msg.header, det.label, det.score, det.bbox)
                 for frac, box in fills:         # score 是藍色的比例，框是圓圈
                     _append_det(out, msg.header, 'blue_fill', frac, box)
+                if blob is not None:            # 沒看到就不發；這支程式有沒有在跑看 blue_fill（每幀都有）
+                    _append_det(out, msg.header, 'blue_blob', blob.score, blob.bbox)
                 self.pub_det.publish(out)
 
             pub_raw, pub_jpg, pub_mask_jpg = pubs
@@ -969,6 +1140,7 @@ def run_ros(args, init_params: DrumCVParams) -> int:
             if want_raw or want_jpg:
                 vis = draw_debug(bgr, res, show_masks=False)
                 draw_fill(vis, fills)
+                draw_blob(vis, blob)
                 if want_raw:
                     m = Image()
                     m.header = msg.header
@@ -1102,6 +1274,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument('--bottom-topic', default='/bottom_camera/image_raw', help='底部影像 topic')
     ap.add_argument('--mat-only', action='store_true',
                     help='只找綠墊、不找桶子，預設改發到 /detections/mat，可以跟 RF-DETR 同時開')
+    ap.add_argument('--aim-x', type=float, default=0.0,
+                    help='電磁鐵正下方在底部畫面的位置（中央 0、右緣 +1），藍色比例的圓心。要跟 drop_ball_color 的 aim_x 一樣')
+    ap.add_argument('--aim-y', type=float, default=0.0, help='同上，下緣 +1。要跟 drop_ball_color 的 aim_y 一樣')
     ap.add_argument('--det-topic', help='發布 Detection2DArray 的 topic（預設 /detections，--mat-only 時 /detections/mat）')
     ap.add_argument('--img-prefix', help='發布除錯影像的 topic 前綴（預設同 --det-topic 的預設）')
     ap.add_argument('--no-pub-det', action='store_true', help='只顯示畫面，不發布 /detections')
