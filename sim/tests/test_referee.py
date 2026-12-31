@@ -79,7 +79,7 @@ class Sim:
         self.kinds, self.start = {}, {}
         for inc in root.iter('include'):
             kind = inc.findtext('uri').split('://')[1]
-            if kind == 'water':
+            if kind in ('water', 'poolside_cam'):      # 池邊相機往下看（有 pitch），跟計分無關
                 continue
             name = inc.findtext('name') or R.model_name(kind)
             el = inc.find('pose')

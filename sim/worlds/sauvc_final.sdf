@@ -188,6 +188,13 @@
     <include><uri>model://q_gate</uri><name>q_gate_2</name><pose relative_to="arena">10 12.0 0 0 0 -1.5707963268</pose></include>
     <include><uri>model://q_gate</uri><name>q_gate_3</name><pose relative_to="arena">10 22.6 0 0 0 -1.5707963268</pose></include>
 
+    <!-- 池邊的固定相機，給人看的（Foxglove 的 orca_sim_poolside）。在起始區那一側的角落、水面上 4 m，
+         整個主場地（隨機佈局也是）和 Surfacing Square 都在畫面裡 -->
+    <include>
+      <uri>model://poolside_cam</uri>
+      <pose relative_to="arena">50.5 -0.5 4.0 0 0.40 2.36</pose>
+    </include>
+
     <!-- 放球機構的球：擺在船底中線（機架底面下 5 mm）。要寫在船的 <include> 前面，
          DetachableJoint 啟動時才找得到它 -->
     <include>

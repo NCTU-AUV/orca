@@ -206,6 +206,17 @@ def test_repeated_constants_agree():
     assert hfov['bottom_camera'] == hfov['bottom_depth'] == bridge['BOTTOM_CAMERA_HFOV'], (hfov, bridge)
     size = tuple(int(cams['front_camera'].findtext(f'image/{k}')) for k in ('width', 'height'))
     assert size == (capture['WIDTH'], capture['HEIGHT'])
+    # 池邊相機：模型、bridge、Foxglove layout 的 topic 一樣，有相機的世界都有一台，擺在池子外面、水面上
+    poolside = ET.fromstring(read('sim', 'models', 'poolside_cam', 'model.sdf').encode())
+    names = constants('sim', 'gz_camera_bridge.py')
+    assert poolside.find('.//sensor/topic').text == names['POOLSIDE_GZ']
+    assert f'"{names["POOLSIDE_ROS"]}"' in read('tools', 'foxglove', 'orca_sim_poolside.json')
+    for name in ('sauvc_final.sdf', 'sauvc_qual.sdf'):
+        world = ET.fromstring(read('sim', 'worlds', name).encode()).find('world')
+        pose, = [i.find('pose') for i in world.iter('include') if i.findtext('uri') == 'model://poolside_cam']
+        x, y, z = [float(v) for v in pose.text.split()[:3]]
+        assert pose.get('relative_to') == 'arena' and z > 0, name
+        assert not (0 <= x <= capture['POOL_X'] and 0 <= y <= capture['POOL_Y']), name
     # 泳池剖面：產生模型的 gen_assets.py、擺相機的 capture.py
     assets = constants('tools', 'sim', 'gen_assets.py')
     for k in ('POOL_X', 'POOL_Y', 'SHELF_X', 'SHELF_DEPTH', 'SLOPE_X', 'DEEP_DEPTH'):
