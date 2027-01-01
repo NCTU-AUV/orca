@@ -73,7 +73,8 @@ class TurnTo(Task):
 class Cruise(Task):
     """以固定的 surge／sway 走 seconds 秒（開迴路），航向鎖住。
 
-    yaw 不給時鎖在目前的目標航向。"""
+    yaw 不給時鎖在目前的目標航向。
+    resume: true 時，走到一半被中斷（例如 AvoidObstacle 去繞 flare）再開始，只走剩下的秒數；預設從頭走。"""
 
     @dataclasses.dataclass
     class Params:
@@ -81,11 +82,20 @@ class Cruise(Task):
         surge: float = 0.2
         sway: float = 0.0
         yaw: float = math.nan
+        resume: bool = False
+
+    before = 0.0        # 被中斷之前已經走了幾秒
+    walked = 0.0        # 總共走了幾秒
+
+    def resume_from(self, prev):
+        if self.p.resume:
+            self.before = self.walked = prev.walked
 
     def step(self, snap):
         yaw = self.p.yaw if math.isfinite(self.p.yaw) else self.hold.target_yaw
         cmd = Command(self.p.surge, self.p.sway, self.hold.target_depth, yaw)
-        left = self.p.seconds - self.elapsed(snap)
+        self.walked = self.before + self.elapsed(snap)
+        left = self.p.seconds - self.walked
         self.feedback = f'surge {self.p.surge:+.2f} sway {self.p.sway:+.2f}，剩 {max(left, 0):.1f} s'
         if left <= 0:
             return self.succeed(f'走了 {self.p.seconds:.1f} s', cmd)

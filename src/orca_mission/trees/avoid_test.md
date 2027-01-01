@@ -2,7 +2,7 @@
 
 <!-- 由 render_tree 從 avoid_test.yaml 產生，不要手改 -->
 
-歸零（浮在水面，船頭朝橘色 flare）→ 解鎖 → 下潛 → 鎖住歸零時的航向直走 cruise_s 秒 （看到橘色 flare 擋路就往旁邊讓開、直走過去，再從頭直走 cruise_s 秒）→ 停 → 上浮（上鎖）。
+歸零（浮在水面，船頭朝橘色 flare）→ 解鎖 → 下潛 → 鎖住歸零時的航向直走 cruise_s 秒 （看到橘色 flare 擋路就往旁邊讓開、直走過去，再接續直走，走完剩下的秒數）→ 停 → 上浮（上鎖）。
 
 | 變數（-p 覆寫） | 預設 |
 |---|---|
@@ -40,7 +40,7 @@ flowchart TD
   n8 --> n9
   n10{{"⇆ 看到 orange_flare 就平移閃過"}}:::dec
   n7 -->|2| n10
-  n11(["<b>直走（Cruise）</b><br/>seconds = 15"]):::task
+  n11(["<b>直走（Cruise）</b><br/>seconds = 15<br/>resume = True"]):::task
   n10 --> n11
   n12(["<b>停（Hold）</b>"]):::task
   n7 -->|3| n12

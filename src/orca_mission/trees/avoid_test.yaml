@@ -2,26 +2,26 @@
 # 避障（AvoidObstacle、tasks/avoid.py）和 avoid_* 的預設值都跟 gate_pass_yaw.yaml 一樣，
 # 改那邊要一起改（test/test_avoid_test_flow.py 會檢查）。差別：
 # - 下潛後沿歸零時的航向直走 cruise_s 秒，看到橘色 flare 擋路就繞。
-# - 繞完沒有門可以對準：不平移回原來的線，從繞完的位置再直走 cruise_s 秒就上浮。
+# - 繞完沒有門可以對準：不平移回原來的線，接續剛剛的直走，走完 cruise_s 秒剩下的部分就上浮。
 # - 不看門（gate_labels 是空的）：只看 flare 擋不擋正前方，兩邊差不多就往右繞。
 #
 #   ros2 run orca_mission mission avoid_test                   # 實機（會列檢查清單、等 Enter）
 #   ros2 run orca_mission mission avoid_test -p cruise_s=10    # 覆寫 vars
 #
 # 要多大的地方：平面模型（沒有水流）掃 450 組（flare 在前方 3～7 m、偏 0～0.8 m，船速 75～125%，空氣中、水下視角），
-# 停在 flare 後面 2.3～7.5 m（水下視角最多 6.5 m），離起點那條線最多 2.5 m，船中心離 flare 最近 1.35 m。
+# 停在 flare 後面 2.3～7.3 m（水下視角最多 6.4 m），離起點那條線最多 2.5 m，船中心離 flare 最近 1.35 m。
 #
 # 整趟都沒看到 flare 也會算成功：有沒有繞要看終端機的「擋路…往左／右繞」。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: avoid_test
 description: >
   歸零（浮在水面，船頭朝橘色 flare）→ 解鎖 → 下潛 → 鎖住歸零時的航向直走 cruise_s 秒
-  （看到橘色 flare 擋路就往旁邊讓開、直走過去，再從頭直走 cruise_s 秒）→ 停 → 上浮（上鎖）。
+  （看到橘色 flare 擋路就往旁邊讓開、直走過去，再接續直走，走完剩下的秒數）→ 停 → 上浮（上鎖）。
 
 vars:
   depth: 1.0            # 深度 [m]，跟 gate_pass_yaw 一樣是照池深 2 m 訂的；較淺的池子約設「池深 − 1.0」
   surge: 0.2            # 沒在繞的時候的前進推力
-  cruise_s: 15.0        # 直走幾秒（surge 0.2 約 0.16～0.20 m/s，走約 2.4～3 m）；繞完會重新算
+  cruise_s: 15.0        # 直走幾秒（surge 0.2 約 0.16～0.20 m/s，走約 2.4～3 m）；繞完接續，只走剩下的秒數（不含避障的時間）
   ready_timeout: 60     # 等飛控、adapter、相機、偵測就緒最多幾秒（模型第一次載入比較久）
   # 閃橘色 flare 只看畫面比例（tasks/avoid.py）。「寬」都是框寬 / 畫面寬；lane 是「離船頭正前方幾個 flare 寬」
   avoid_see_width: 0.018    # 框至少這麼寬才判斷擋不擋路（太遠時框只有幾個像素，比例不準）
@@ -64,7 +64,7 @@ root:
           stable_s: 2.0
           timeout: 40
 
-        # 繞完從頭重跑裡面的「直走」；flare 還擋路就再繞一次（最多 2 次）
+        # 繞完接續裡面的「直走」（resume）；flare 還擋路就再繞一次（最多 2 次）
         - type: AvoidObstacle
           name: 閃橘色 flare
           labels: [orange_flare]
@@ -80,6 +80,7 @@ root:
             name: 直走
             surge: $surge
             seconds: $cruise_s
+            resume: true
 
         - {type: Hold, name: 停, seconds: 2.0}
 

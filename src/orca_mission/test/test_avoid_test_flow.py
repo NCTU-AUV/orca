@@ -1,4 +1,4 @@
-"""只測避障的行為樹（trees/avoid_test.yaml）在平面模型裡跑：下潛 → 直走 → 繞橘色 flare → 再直走 → 上浮，沒有門。
+"""只測避障的行為樹（trees/avoid_test.yaml）在平面模型裡跑：下潛 → 直走 → 繞橘色 flare → 接續直走 → 上浮，沒有門。
 
     cd src/orca_mission && python3 -m pytest test/test_avoid_test_flow.py
 """
@@ -114,3 +114,31 @@ def test_stuck_fails_and_disarms():
     h = run(w, avoid_timeout=10.0)
     assert h.status == Status.FAILURE, h.logs
     assert h.task_order().count('Dodge') == 2 and not w.orange_hit and not h.armed, h.logs
+
+
+def cruise_times(h):
+    return [seg[-1][0] - seg[0][0] for name, seg in h.segments() if name == 'Cruise']
+
+
+@pytest.mark.parametrize('see_width', [0.018, 0.03])       # 0.03：靠近一點（約 3.6 m）才開始繞，繞之前走得比較久
+def test_cruise_resumes_after_dodge(see_width):
+    """繞完接續直走：前後兩段加起來是 cruise_s，不從頭算。"""
+    w = world((5.0, 0.2))
+    h = run(w, avoid_see_width=see_width)
+    assert h.status == Status.SUCCESS and not w.orange_hit, h.logs
+    times = cruise_times(h)
+    assert len(times) == 2 and sum(times) == pytest.approx(15.0, abs=0.4), times
+    if see_width == 0.03:
+        assert times[0] > 3.0 and times[1] < 12.0, times
+
+
+def test_cruise_restarts_without_resume():
+    """沒寫 resume（gate_pass_yaw 找門途中的往前走）：照舊從頭走。"""
+    spec = read(TREE, {'avoid_pass_s': PASS_S, 'avoid_see_width': 0.03})
+    (cruise,) = nodes(spec['root'], 'Cruise')
+    del cruise['resume']
+    h = Harness(world((5.0, 0.2)), spec)
+    h.run(max_s=400)
+    times = cruise_times(h)
+    assert len(times) == 2 and times[0] > 3.0 and times[1] == pytest.approx(15.0, abs=0.3), times
+    assert not any('resume' in n for n in nodes(read(os.path.join(TREES, 'gate_pass_yaw.yaml'))['root'], 'Cruise'))

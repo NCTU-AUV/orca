@@ -6,7 +6,7 @@
 |---|---|---|
 | `gate_pass` | 過門：航向從解鎖起就鎖住（歸零時的船頭方向），對準只用 sway 平移 | [gate_pass.md](trees/gate_pass.md) |
 | `gate_pass_yaw` | 過門：下潛後原地轉 yaw 找門，找到後轉回歸零時的航向鎖住，往門那邊 sway 平移到門正前方、接近、盲走過門就上浮（沒有 U-turn）；找不到門就往前走一段再找；先平移到門前，往前時看到橘色 flare 擋路就繞過 | [gate_pass_yaw.md](trees/gate_pass_yaw.md) |
-| `avoid_test` | 避障測試，不找門、不過門：下潛 → 沿歸零時的航向直走 `cruise_s`（15）秒，看到橘色 flare 擋路就繞過（避障的程式、參數跟 `gate_pass_yaw` 一樣，但不看門）→ 從繞完的位置再直走 `cruise_s` 秒 → 上浮。沒看到 flare 也算成功，有沒有繞要看終端機 | [avoid_test.md](trees/avoid_test.md) |
+| `avoid_test` | 避障測試，不找門、不過門：下潛 → 沿歸零時的航向直走 `cruise_s`（15）秒，看到橘色 flare 擋路就繞過（避障的程式、參數跟 `gate_pass_yaw` 一樣，但不看門）→ 從繞完的位置接續直走，走完 `cruise_s` 剩下的秒數 → 上浮。沒看到 flare 也算成功，有沒有繞要看終端機 | [avoid_test.md](trees/avoid_test.md) |
 | `smoke_test` | 動作測試（下潛、轉向、前進、上浮），不需要相機 | [smoke_test.md](trees/smoke_test.md) |
 | `drop_ball` | 投球：找 drum（左右轉頭；只看到綠墊就先開去綠墊，都沒看到就往前走再找）→ 看到 drum 就轉頭對準、開過去，前視看得到時船頭一直跟著它，看不到才鎖住航向直走到底部相機看到 → 停在正上方 → 放球。需要底部相機與放球機構；綠墊帶路、放球前的顏色確認（預設關閉，`-p fill_min=0.8` 打開）要另外開 `drum_cv.py --mat-only`（模擬自動開） | [drop_ball.md](trees/drop_ball.md) |
 | `drop_ball_mat` | 投球，給傳統 CV（[`tools/cv/drum_cv.py`](../../tools/cv/drum_cv.py)）用：前視只對準、接近綠墊（`target_mat`），到了用底部相機沿綠墊左右平移掃出 drum → 停在正上方 → 放球 | [drop_ball_mat.md](trees/drop_ball_mat.md) |

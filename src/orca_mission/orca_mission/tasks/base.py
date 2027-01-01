@@ -58,6 +58,9 @@ class Task:
     def on_start(self, snap):
         pass
 
+    def resume_from(self, prev):
+        """行為樹的同一個節點上次被中斷（取消），現在重新開始：start 之前呼叫，prev 是上次的執行器。預設從頭來。"""
+
     def tick(self, snap):
         """TaskRunner 每一步呼叫這個（不要覆寫）。"""
         self.last = self.step(snap)
