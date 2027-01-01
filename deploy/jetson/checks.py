@@ -144,7 +144,7 @@ def serve():
     from orca_mission.bt.behaviours import Context, WaitReady
     from orca_mission.bt.loader import build, find_tree, read
     from orca_mission.node import CONTROL_TOPIC, checklist_items, find_config, load_config, parse_overrides
-    from orca_mission.perception import Perception
+    from orca_mission.perception import MAT_SOURCE, Perception
     from orca_mission.snapshot import Snapshot
     from orca_mission.vehicle import VehicleState
     from rclpy.executors import ExternalShutdownException
@@ -165,6 +165,7 @@ def serve():
             self.perception = Perception(cameras)
             self.seen = {}                  # 名稱 → 最後一次收到的時間（time.monotonic()）
             self.killed = self.holding = None
+            self.frames = {}                # 給 Snapshot 的偵測，只有綠墊偵測的（on_mat）
             self.controllers = self.droppers = 0
             self.said = None
             now = time.monotonic
@@ -176,6 +177,7 @@ def serve():
             listen(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
             listen(ManualControl, '/mavros/manual_control/send', lambda m: self.vehicle.on_adapter(now()), 10)
             listen(Detection2DArray, '/detections', lambda m: self.seen.update(detections=now()), 10)
+            listen(Detection2DArray, '/detections/mat', self.on_mat, 10)
             listen(Bool, '/kill_switch', self.on_kill, 10)
             listen(Bool, '/ball_dropper/holding', lambda m: setattr(self, 'holding', m.data),
                    QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -190,6 +192,16 @@ def serve():
         def on_kill(self, m):
             self.killed = m.data
             self.seen['kill'] = time.monotonic()
+
+        def on_mat(self, m):
+            """投球開了 fill_min 時，WaitReady 要看得到底部的藍色比例。
+            任務看的是拍攝時間，所以這裡也是（換成 snapshot() 的時鐘）：相機的時鐘不對的話，按 Enter 之前就要知道。"""
+            stamp = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+            t = time.monotonic() - (self.get_clock().now().nanoseconds * 1e-9 - stamp)
+            found = [(r.hypothesis.class_id, r.hypothesis.score, d.bbox.center.position.x, d.bbox.center.position.y,
+                      d.bbox.size_x, d.bbox.size_y) for d in m.detections for r in d.results[:1]]
+            self.perception.on_detections(t, m.header.frame_id, found, lambda t: math.nan, MAT_SOURCE)
+            self.frames = self.perception.snapshot()        # 整個換掉：回答問題的是別的執行緒
 
         def on_camera(self, name, m):
             self.perception.on_camera_info(name, m.width, m.height, m.k)
@@ -207,7 +219,7 @@ def serve():
                 killed=self.killed if self.fresh('kill', KILL_STALE_S) else None,
                 cameras_ready=frozenset(alive & set(self.perception.intrinsics)),
                 cameras_uncalibrated=frozenset(alive & self.perception.uncalibrated),
-                detections_t=self.seen.get('detections', -math.inf),
+                detections_t=self.seen.get('detections', -math.inf), frames=self.frames,
                 dropper_holding=self.holding if self.droppers else None)
 
         def problems(self):

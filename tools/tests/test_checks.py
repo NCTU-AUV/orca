@@ -19,12 +19,14 @@ try:
     import orca_mission  # noqa: F401  checks.py 要用
     import rclpy
     from mavros_msgs.msg import ManualControl, State
+    from orca_mission.perception import FILL_LABEL
     from orca_msgs.msg import AuvControl
+    from rclpy.duration import Duration
     from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
     from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
     from sensor_msgs.msg import CameraInfo, Imu
     from std_msgs.msg import Bool, Float64
-    from vision_msgs.msg import Detection2DArray
+    from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
     MISSING = ''
 except ImportError as e:
     if os.environ.get('ORCA_REQUIRE_ROS_TESTS') == '1':
@@ -38,10 +40,11 @@ K = [600.0, 0.0, 320.0, 0.0, 600.0, 240.0, 0.0, 0.0, 1.0]
 
 
 class FakeBoat:
-    """假的設備，每個都一直在發。off：拔掉的。"""
+    """假的設備，每個都一直在發。off：拔掉的。
+    mat：綠墊偵測（drum_cv.py --mat-only）的影像是幾秒前拍的；None 是沒在跑，平常沒有。"""
 
     def __init__(self, node):
-        self.node, self.off, self.magnet, self.count = node, set(), True, 0
+        self.node, self.off, self.magnet, self.mat, self.count = node, set(), True, None, 0
         pub, sensor = node.create_publisher, qos_profile_sensor_data
         self.state = pub(State, '/mavros/state', sensor)
         self.alt = pub(Float64, '/mavros/global_position/rel_alt', sensor)
@@ -50,6 +53,7 @@ class FakeBoat:
         self.front = pub(CameraInfo, '/camera/camera/color/camera_info', sensor)
         self.bottom = pub(CameraInfo, '/bottom_camera/camera_info', sensor)
         self.detections = pub(Detection2DArray, '/detections', 10)
+        self.mat_detections = pub(Detection2DArray, '/detections/mat', 10)
         self.kill = pub(Bool, '/kill_switch', 10)
         self.dropper = pub(Bool, '/ball_dropper/holding',
                            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -70,8 +74,22 @@ class FakeBoat:
             self.bottom.publish(CameraInfo(width=640, height=480))      # 還沒校正，用標稱視角
         if 'detector' not in self.off:
             self.detections.publish(Detection2DArray())
+        if self.mat is not None:
+            self.mat_detections.publish(self.blue_fill())
         if 'kill' not in self.off:
             self.kill.publish(Bool(data=not self.magnet))
+
+    def blue_fill(self):
+        """底部畫面中央的藍色比例。還沒到 drum 上方，所以是 0。"""
+        box = Detection2D()
+        box.bbox.center.position.x, box.bbox.center.position.y = 320.0, 240.0
+        box.bbox.size_x = box.bbox.size_y = 200.0
+        box.results.append(ObjectHypothesisWithPose())
+        box.results[0].hypothesis.class_id = FILL_LABEL
+        msg = Detection2DArray(detections=[box])
+        msg.header.frame_id = 'bottom_camera_optical_frame'
+        msg.header.stamp = (self.node.get_clock().now() - Duration(seconds=self.mat)).to_msg()
+        return msg
 
 
 class Checks:
@@ -134,7 +152,7 @@ def boat(world):
     checks.until(lambda out: out == '', 'show', limit=30)
     yield boat, checks
     boat.off.clear()
-    boat.magnet = True
+    boat.magnet, boat.mat = True, None
 
 
 def test_all_good(boat):
@@ -181,6 +199,23 @@ def test_optional_device(boat):
     assert checks('task', 'gate_pass')[0] == 0
     code, out = checks('task', 'drop_ball')
     assert code == 1 and '相機 bottom' in out
+
+
+def test_color_check(boat):
+    """投球開了顏色確認：綠墊偵測沒在跑就不能開始，開了就可以，停掉又不行。"""
+    fake, checks = boat
+    command = 'task', 'drop_ball', '-p', 'fill_min=0.8'
+    code, out = checks(*command)
+    assert code == 1 and '收不到底部的藍色比例' in out
+    fake.mat = 0.1
+    assert checks.until(lambda out: out == '', *command) == (0, '')
+    fake.mat = None
+    checks.until(lambda out: '收不到底部的藍色比例' in out, *command)
+    fake.mat = 30.0             # 相機的時鐘慢了：任務不收，這裡也不能說好了
+    time.sleep(0.5)
+    code, out = checks(*command)
+    assert code == 1 and '收不到底部的藍色比例' in out
+    assert checks('task', 'drop_ball') == (0, '')
 
 
 def test_no_camera(boat):
