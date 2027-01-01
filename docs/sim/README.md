@@ -64,6 +64,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `--start drum` | 從投球前的位置出發：藍 drum 前方 4 m 的水面、船頭正對 drum，球還吸在船上，導航一樣當作已經完成。給 `drop_ball` |
 | `--start before_drop` | 同 `drum`，但在更後面：綠墊前方 5.5 m。給 `drop_ball_mat`，也可以拿來跟 `drop_ball` 比較 |
 | `--start flare` | 離一支紅黃藍 flare 1.8 m 的水面，flare 在正左或正右方固定佈局是黃的，在正右方，球已經拿掉，導航當作已經完成。給 `flare_single`。有些隨機佈局沒有適合的位置，會請你換 seed |
+| `--start flare_avoid` | 離一支黃或藍 flare 4 m 的水面（正左或正右方），橘色 flare 搬到中間、離船 2.2 m、偏 0.35 m。不符合比賽規則的擺法，只給 `flare_single_avoid` 測避障。要撞哪支會印在終端機，用 `-p flare=…` 指定。有些隨機佈局沒有適合的位置，會請你換 seed |
 
 產生的世界檔在 `sim/worlds/generated/`（不進 git），由 [`tools/sim/start_at.py`](../../tools/sim/start_at.py)、[`tools/sim/layout.py`](../../tools/sim/layout.py) 產生。換了出發位置時，樹有 `arena_origin` 變數的話 `mission.sh` 會自動帶上這次的位置。
 
@@ -96,6 +97,7 @@ deploy/mission.sh sim gate_pass_yaw --seed 7                 # 決賽主場地�
 deploy/mission.sh sim drop_ball --start drum                 # 投球：從藍 drum 前方 4 m 出發
 deploy/mission.sh sim flare_hit --start drop                 # 撞柱：從投完球的位置出發（可以加 --seed）
 deploy/mission.sh sim flare_single --start flare             # 只撞一支：從 flare 旁邊 1.8 m 出發
+deploy/mission.sh sim flare_single_avoid --start flare_avoid -p flare=yellow_flare   # 只撞一支、橘色在中間擋路
 ```
 
 不開 Gazebo 視窗加 `--no-gui`，不錄影加 `--no-record`，其他開關見[環境變數](#環境變數)。只印樹的結構、不執行（在 `deploy/sim/` 底下）：
@@ -116,6 +118,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `--world final`（只有它有球） |
 | `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare。撞法跟 `flare_single` 一樣（往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒，不估距離），但只撞這次決定的顏色，橘色擋在前面就停下來 | `--start drop`。2026-12-30 固定佈局和 `--seed 1`～`8` 各跑一次（seed 7 重跑過）：6 組三支都撞到，其中 5 組順序正確，250～500 秒。seed 3、5、8 各有一支沒撞到卻記成撞過，見 [notes.md](notes.md) |
 | `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不管顏色（橘色也撞，碰到的話裁判程式會判 abort） | `--start flare`（它不會走過去找，從 1.8 m 出發）。2026-12-30 各跑一次：固定佈局的黃、`--seed 8` 的紅（`ram_s=5`）、`--seed 1` 的藍，三支的球都撞掉。從 3.5 m 出發時紅的兩次都找不到（分數在 0.5 門檻上下） |
+| `flare_single_avoid` | 撞柱測試，只撞一支、途中會避障：撞法跟 `flare_single` 一樣，但只撞紅黃藍；橘色 flare 擋路就往旁邊讓開、直走過去，再重新轉 yaw 找柱子 | `--start flare_avoid`，用 `-p flare=…` 指定終端機印的那支。2027-01-01 跑 4 趟（`avoid_pass_s` 是當時的預設 6 秒，現在是 2 秒），球都撞掉、沒碰到橘色：固定佈局的黃（往右繞）、`--seed 1` 的藍（在左邊，往左繞）、`--seed 5` 的藍（往右繞），以及 `--start flare` 沒有橘色擋路（沒有繞）。繞的 3 趟都只繞 1 次，從離開出發位置到撞到都不到 1 分鐘 |
 
 樹寫在 `src/orca_mission/trees/<樹>.yaml`，旁邊的 `<樹>.md` 是流程圖。`-p` 能覆寫的參數就是 YAML 裡 `vars` 的那些。樹的寫法、節點見 [`src/orca_mission`](../../src/orca_mission/README.md)。
 
@@ -159,7 +162,7 @@ deploy/down.sh sim                    # 全部關掉
 |---|---|---|---|
 | `WORLD` | `--world` | `sauvc_qual.sdf`；有 `SEED`、`START` 時是 `sauvc_final.sdf` | `sim/worlds/` 底下的世界檔，見[世界](#世界) |
 | `SEED` | `--seed` | 不設 | 決賽主場地的隨機佈局（數字或 `random`） |
-| `START` | `--start` | 不設 | 出發位置：`drop`（投完球）、`drum`（投球前）、`before_drop`（投球前、更遠）、`flare`（flare 旁邊） |
+| `START` | `--start` | 不設 | 出發位置：`drop`（投完球）、`drum`（投球前）、`before_drop`（投球前、更遠）、`flare`（flare 旁邊）、`flare_avoid`（flare 旁邊，中間有橘色） |
 | `GUI` | `--no-gui` | `1` | `0` 不開 Gazebo 視窗 |
 | `RECORD` | `--no-record` | `1` | `0` 不錄 rosbag（只有 `mission.sh`） |
 | `RECORD_TAIL` | | `8` | 樹結束、浮上水面後 rosbag 多錄幾秒（只有 `mission.sh`） |

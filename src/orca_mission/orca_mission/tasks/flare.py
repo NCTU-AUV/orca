@@ -43,6 +43,11 @@ def flare_distance(s, cam_depth, floor, size=0.8):
     return math.nan
 
 
+def actual_height(label):
+    """柱子的實際高度 [m]（rulebook：橘色 1.5 m，紅黃藍 0.8 m），只用來比誰近。"""
+    return 1.5 if label == 'orange_flare' else 0.8
+
+
 def blocking(snap, target, p):
     """前進方向上比目標近的障礙物（avoid 的 label，例如橘色 flare），沒有就 None。
     p：ApproachFlare 或 ChaseFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
@@ -66,6 +71,9 @@ class ScanFor(Task):
       stop_on_seen：不轉完，哪個方向先看到就停（同一個方向看到好幾支才挑最近的）。
     挑定之後把目標航向設成它的絕對方位、outputs['flare_target'] = [挑到的 label]，成功；
     之後的 AlignTo 再細修。轉完都沒看到：失敗。
+
+    預設往右轉。away_from：剛往哪邊繞過障礙物（+1 右、−1 左、0 沒有），從反方向開始找：往右繞之後目標在左邊，
+    往右找幾乎要轉一整圈。行為樹給 '@dodge_side'（AvoidObstacle）。
     """
 
     @dataclasses.dataclass
@@ -87,16 +95,24 @@ class ScanFor(Task):
         floor: float = None             # 池深 [m]（估 flare 的距離、挑最近的用；0 = 不估，比框高）
         cam_offset: float = None        # 相機的實際深度 = 深度讀數 + 這個 [m]（歸零時船浮在水面，相機已經在水面下；
                                         # 模擬的船原點浮在 0.21 m）
+        away_from: float = 0.0          # +1：往左轉著找；0、−1：往右
+
+    @classmethod
+    def check(cls, params):
+        v = params.get('away_from', 0.0)
+        if is_number(v) and v not in (0, 1, -1):
+            raise ValueError(f'away_from 要是 0、1（剛往右繞）或 -1（剛往左繞），拿到 {v!r}')
 
     def on_start(self, snap):
         self.yaw0 = self.hold.target_yaw
+        self.turn = -1.0 if self.p.away_from > 0 else 1.0
         self.k = 0
         self.n = max(1, math.ceil(self.p.sweep / self.p.step - 1e-9))
         self.phase, self.t_phase = 'turn', snap.now
         self.found = {}                 # label → dict(abs_bearing, height, off, hits)
 
     def target(self):
-        return wrap(self.yaw0 + self.k * self.p.step)
+        return wrap(self.yaw0 + self.turn * self.k * self.p.step)
 
     def step(self, snap):
         p = self.p
@@ -566,6 +582,13 @@ class ChaseFlare(Task):
     track_skip 裡的 label 不放寬。
     avoid：碰到會 abort 的障礙物（flare_hit 給橘色 flare）。看得到柱子時，它在前方 ± avoid_bearing 度內、而且比柱子近
     （blocking，比框高）：停下來、失敗。預設不避開。
+
+    外面包 AvoidObstacle 時（flare_single_avoid，繞過去而不是失敗），下面三種情形不用閃（ignores）：
+    - 船頭離目標航向超過 dodge_yaw_tol 度：一看到柱子就邊走邊轉，還沒轉到時船頭前面的東西不在路上。
+    - 看到的障礙物都沒有比柱子近（closer）：走不到它那裡。柱子看不見時跟最後看到的那一幀比，
+      所以柱子被障礙物擋住時照樣會閃。
+    - 柱子的下緣已經在畫面外（約 1.5～2.7 m 內）、而且沒有比它近的障礙物，這樣連續 commit_s 秒：之後都不閃了。
+      不然撞到柱子後繼續往前，會為了後面的障礙物去閃。
     """
 
     @dataclasses.dataclass
@@ -586,6 +609,8 @@ class ChaseFlare(Task):
         avoid_size: float = 1.5         # avoid、目標的實際高度 [m]，只用來比誰近
         target_size: float = 0.8
         avoid_bearing: float = 15.0
+        dodge_yaw_tol: float = 5.0      # 以下兩個只有外面包 AvoidObstacle 時用到
+        commit_s: float = 0.5
 
     @classmethod
     def check(cls, params):
@@ -596,6 +621,28 @@ class ChaseFlare(Task):
         self.yaw = self.hold.target_yaw
         self.go_t = None                # 開始往前的時間，surge 從這裡 ramp
         self.seen = None                # 最後一次看到的那筆
+        self.close_t = None             # 從什麼時候開始「柱子很近、沒有更近的障礙物」
+        self.committed = False          # 到柱子前面了，不再閃
+
+    def closer(self, s):
+        """障礙物 s 比柱子（最後看到的那一幀）近。用「框高 / 實際高度」比，不估距離。"""
+        return s.height / actual_height(s.label) > self.seen.height / actual_height(self.seen.label)
+
+    def ignores(self, snap, obstacles):
+        if self.seen is None:
+            return False
+        if self.committed or not abs(wrap(snap.heading - self.yaw)) <= self.p.dodge_yaw_tol:
+            return True
+        if any(self.closer(s) for s in obstacles):
+            self.close_t = None
+            return False
+        if not self.seen.clip_bottom:
+            self.close_t = None
+        elif self.close_t is None:
+            self.close_t = snap.now
+        elif snap.now - self.close_t >= self.p.commit_s:
+            self.committed = True
+        return bool(obstacles) or self.committed
 
     def pick(self, snap):
         """這一幀要跟的柱子：離目標航向最近的那支，沒有就 None。"""

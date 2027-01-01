@@ -11,7 +11,7 @@
 #   --max-depth 0.5    按 H 定深時最深到幾公尺（預設：真船 0.25、模擬 1.2）
 #   --draw-hz 10       畫面每秒更新幾次
 #   --no-camera        只有真船（Jetson）：沒接相機時用，不起相機和偵測，也不等它們
-#   只有模擬：--world、--seed <數字|random>、--start <drop|drum|before_drop|flare>、--no-gui（不開 Gazebo 視窗）
+#   只有模擬：--world、--seed <數字|random>、--start <drop|drum|before_drop|flare|flare_avoid>、--no-gui（不開 Gazebo 視窗）
 #
 # 視窗裡：Z 歸零 → 3 定深（或 2 穩定姿態）→ Enter 解鎖。W/S 前後、A/D 左右、Q/E 轉向、R/F 上下，空白鍵上鎖。
 # 其他按鍵、安全機制見 tools/teleop/keyboard.py 檔頭。

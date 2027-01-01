@@ -16,7 +16,7 @@
 #   --no-camera    （只有 Jetson）沒接相機時：不起相機和偵測，也不等它們
 #   --no-kill-switch  （只有 Jetson）停用 kill switch：沒放磁鐵也能解鎖，但拿開磁鐵不會停船。只在岸上測試用。
 #                  之後的 teleop.sh、mission.sh 照樣停用；再跑一次 up.sh（不加這個）、down.sh，或 Jetson 重開機就恢復
-# 只有模擬：--world、--seed <數字|random>、--start <drop|drum|before_drop|flare>、--no-gui（不開 Gazebo 視窗）
+# 只有模擬：--world、--seed <數字|random>、--start <drop|drum|before_drop|flare|flare_avoid>、--no-gui（不開 Gazebo 視窗）
 #
 # 全部關掉：./down.sh
 set -euo pipefail

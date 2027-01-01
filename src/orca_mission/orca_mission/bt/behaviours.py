@@ -506,6 +506,9 @@ class AvoidObstacle(py_trees.decorators.Decorator):
     繞了 max_dodges 次還擋路，或 Dodge 失敗（收不到飛控的資料）：這個節點失敗。繞完、或繞超過 dodge_timeout 秒，
     一律從頭重跑裡面的動作，回到門中線靠視覺（CenterGate）；
     memory['gate_bearing'] 換成 Dodge 給的「繞完之後門在哪邊」，CenterGate 看不到門時往那邊找。
+    memory['dodge_side']：最近一次往哪邊繞（+1 右、−1 左，還沒繞過是 0），繞完重新找柱子時從反方向找（ScanFor 的 away_from）。
+
+    裡面的動作可以說現在不用閃（Task.ignores）：撞柱的 ChaseFlare 還在轉頭、障礙物在目標後面、已經到目標前面時不閃。
     """
     PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
               'min_score': 0.5, 'max_age': 0.5, 'see_width': 0.018, 'min_hits': 3, 'lane_min': 8.0, 'near_width': 0.045,
@@ -525,11 +528,17 @@ class AvoidObstacle(py_trees.decorators.Decorator):
         self.handle = None
         self.count = 0
         self.track = FlareTrack()
+        self.ctx.memory['dodge_side'] = 0.0
 
     def blocking(self):
         """擋路的橘色 flare → (Sighting, lane, 框寬, 門中線的 lane 或 NaN)；沒有就 None。
         船沒在往前時也先累積觀測，但只在往前時才判斷。"""
         runner, p, snap = self.ctx.runner, self.p, self.ctx.snapshot()
+        task = runner.running()
+        if task is not None and task.ignores(
+                snap, snap.sightings(_labels(p['labels']), p['camera'], p['max_age'], p['min_score'])):
+            self.track = FlareTrack()
+            return None
         s = self.track.update(snap, p['labels'], p['camera'], p['min_score'], p['max_age'], p['see_width'])
         if runner.mode.value != 'ACTIVE' or runner.target.surge <= 0:
             return None

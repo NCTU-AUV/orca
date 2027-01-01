@@ -4,7 +4,7 @@
 # 環境變數：
 #   WORLD=<檔名>            sim/worlds/ 底下的世界檔，指令的 --world 會設。沒指定：資格賽（有 SEED、START 的話是決賽）
 #   SEED=<數字>|random      決賽主場地的隨機佈局（--seed）
-#   START=drop|drum|before_drop|flare   出發位置（--start）
+#   START=drop|drum|before_drop|flare|flare_avoid   出發位置（--start）
 #   GUI=0                   不開 Gazebo 視窗（--no-gui）
 #   RECORD=0                mission.sh 不錄 rosbag（--no-record）；RECORD_TAIL=15 浮上水面後多錄幾秒（預設 8）
 #   UNDERWATER=0            關掉水下效果（乾淨明亮的畫面）；UNDERWATER_STRENGTH=0.5 調強度

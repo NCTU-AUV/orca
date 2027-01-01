@@ -226,6 +226,33 @@ def test_repeated_constants_agree():
     assert topic == constants('sim', 'gz_dropper_bridge.py')['GZ_TOPIC']
 
 
+def test_start_with_orange_between():
+    """START=flare_avoid：離黃或藍 flare 4 m，橘色搬到中間、偏一點（擋路但沒遮住柱子），離別支和導航門夠遠；其他道具沒動。"""
+    import start_at as S
+    fixed, used = L.extract(template_text()), 0
+    for seed in [None, *range(40)]:
+        lay = fixed if seed is None else L.sample(seed, fixed)
+        text = template_text() if seed is None else L.apply(template_text(), lay, seed, TEMPLATE)
+        try:
+            out, start = S.to_flare_avoid(text)
+        except SystemExit:
+            assert seed is not None         # 固定佈局一定要能用
+            continue
+        used += 1
+        ET.fromstring(out.encode())
+        now, target, me = L.extract(out), lay['flares'][start['flare']], (start['x'], start['y'])
+        assert start['flare'] in ('yellow', 'blue')
+        assert math.isclose(math.dist(me, (target['x'], target['y'])), 4.0, abs_tol=2e-3)
+        orange = now['orange_flare']
+        assert orange == start['orange_flare']
+        assert math.isclose(abs(orange['x'] - me[0]), 2.2, abs_tol=2e-3) and math.isclose(orange['y'] - me[1], 0.35, abs_tol=2e-3)
+        assert (orange['x'] - me[0]) * (target['x'] - me[0]) > 0
+        for o in [f for c, f in lay['flares'].items() if c != start['flare']] + [lay['gate']]:
+            assert math.dist((o['x'], o['y']), me) >= 3.0
+        assert {**now, 'orange_flare': None} == {**lay, 'orange_flare': None}
+    assert used >= 10, used
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for t in tests:

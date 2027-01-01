@@ -13,7 +13,7 @@
 # 選項：
 #   -p depth=0.5       覆寫任務的參數，可以寫很多次
 #   只有真船（Jetson）：--delay <秒>
-#   只有模擬：--world <pool|qual|final>、--seed <數字|random>、--start <drop|drum|before_drop|flare>、
+#   只有模擬：--world <pool|qual|final>、--seed <數字|random>、--start <drop|drum|before_drop|flare|flare_avoid>、
 #             --no-gui（不開 Gazebo 視窗）、--no-record（不錄影）
 #
 # 真船先跑過 ./up.sh 的話，幾秒就能按 Enter：設備從那時候起就一直在檢查，這裡只看結果。這個任務要用的還沒好、
