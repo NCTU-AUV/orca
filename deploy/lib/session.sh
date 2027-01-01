@@ -44,7 +44,7 @@ session_current() { cat "$SESSION_ROOT/current" 2> /dev/null || true; }
 
 # 最近的一個場次（不管有沒有收尾），沒有就什麼都不印。在筆電上看拉回來的紀錄也用它：macOS 的 find 沒有 -regextype、-printf
 session_latest() {
-  find "$SESSION_ROOT" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sed 's|.*/||' \
+  find "$SESSION_ROOT/" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sed 's|.*/||' \
     | grep -E '^[0-9]{8}_[0-9]{6}$' | sort | tail -n 1 || true
 }
 
