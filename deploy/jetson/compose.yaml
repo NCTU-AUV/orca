@@ -29,7 +29,7 @@
 #   KILL_SWITCH_LINE=112                 # kill switch 接在哪個腳，見下面的 kill_switch
 #   FCU_URL=udp://127.0.0.1:14551@       # 經主機上的 mavproxy 連飛控，由 ./qgc.sh 寫，不要自己改
 #   FRONT_CAMERA=uvc                     # 前視是一般的 USB 相機，不是 D435i，見 docs/jetson.md 的「前視相機換成 USB 相機」
-#   FRONT_HFOV=0.0                       # 那台 USB 相機的水平視角（要有小數點），沒校正就不要寫
+#   FRONT_HFOV=91.7                      # 那台 USB 相機的水平視角（度，要有小數點）。91.7 是 orin 的 SPCA2650 量到的，換相機要重量，沒量就不要寫
 # up.sh 不會重開在跑的容器：改了 KILL_SWITCH_LINE 要自己跑 docker compose up -d kill_switch 才會生效，
 # FRONT_* 是 docker compose up -d camera。
 name: orca
