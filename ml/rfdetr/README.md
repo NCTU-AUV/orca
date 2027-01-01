@@ -4,8 +4,6 @@ RF-DETR Large（DINOv2 small windowed backbone，輸入解析度 704），8 類�
 
 v3 還沒做完驗收：去掉紅色的測試圖上，橘色 flare 的 mAP@50 是 0.833，比 v2 的 0.876 低。下面除了寫明 v3 的，都是 v2（2026-11-07 在 Colab A100 上訓練）的紀錄。
 
-v3 已經訓練完，還沒通過驗收，見 [v3/HANDOFF.md](v3/HANDOFF.md)。
-
 ## 類別
 
 `gate`、`qualification_gate`、`orange_flare`、`red_flare`、`yellow_flare`、`blue_flare`、`red_drum`、`blue_drum`
