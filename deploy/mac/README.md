@@ -95,7 +95,7 @@ deploy/mac/py.sh tools/cv/drum_cv.py --image docs/sim/reference/arena-2027.png -
 指令見 [README 的「日常指令」](../../README.md#日常指令)，跟 Ubuntu 一樣。Mac 上不同的只有：
 
 - 鍵盤操控的視窗跟模擬的是同一個，不要自己用 `ssh -X`（要裝 XQuartz）。`keyboard.py` 在 Jetson 上跑，經 ssh 通道連回來，錄影、收尾、上鎖都跟從 Ubuntu 操控一樣。
-- 換過權重時用 `deploy/mac/export_onnx.sh` 匯出（這支要安裝模擬），再 `deploy/update.sh`。
+- 換過權重時用 `deploy/mac/export_onnx.sh` 匯出（這支要安裝模擬），再 `deploy/update.sh`，問到模型時輸入 `m`。
 - 網路慢的時候畫面會變得不順，但不會看到舊的狀態；按鍵照樣有效。
 - 同時只能開一個。斷線後馬上再開的話，會等上一次收尾完（最多 60 秒）；上一次的飛控紀錄（`.BIN`）就不會自動拉，之後用 `deploy/fc_logs.sh fetch <場次>` 補拉。
 - 網路斷了：0.5 秒停止出力，5 秒上鎖。這是 Jetson 自己判斷的，不用等 ssh 發現斷線。

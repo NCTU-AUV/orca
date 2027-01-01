@@ -241,7 +241,7 @@ port_used() {
 #   各台 Jetson 自己的設定（deploy/jetson/.env，例如 kill switch 的腳位）、這台的模擬與編輯器暫存、
 #   Mac 的原生環境（deploy/mac/.pixi、.native，約 5 GB）、訓練 v3 的資料和存檔（ml/rfdetr/v3 的 data/、runs/，約 16 GB）、
 #   Python 的 .venv/。rsync 不看 .gitignore，大的東西要在這裡列出來。
-# - ml/rfdetr/weights/ 只更新、不刪：沒跑過 export_onnx.sh 的電腦（例如 Mac）沒有 ONNX 那三個檔，Jetson 上的被刪掉的話會起不來。
+# - ml/rfdetr/weights/（偵測模型）不跟著程式更新，要換的話 env_update 會另外問，見 pick_model。換的時候也只蓋掉、不刪。
 # - macOS 內建的 rsync（openrsync）也能用，所以用 --stats，不用它不認得的 --info。
 sync_code() {
   rsync -a --delete --stats \
@@ -257,8 +257,52 @@ sync_code() {
     ${1+"$@"} "$ROOT/" "$BOAT:$BOAT_ROOT/"
 }
 
+# 偵測模型（ml/rfdetr/weights/）不進 git，每台電腦放的版本可能不一樣，所以不跟著程式一起更新：
+# 2027-01-01 有一台放著 v2 的電腦更新程式，船上的 v3 就被換回 v2，下水才發現認不出資格門。
+MODEL_DIR=ml/rfdetr/weights
+
+# model_note < rfdetr-large.json：這個模型是哪一版，給人看的
+model_note() {
+  local json sha want tag size
+  json=$(cat)
+  if [[ -z $json ]]; then echo '讀不到是哪一版'; return 0; fi
+  sha=$(exported_model <<< "$json")
+  want=$(wanted_model)
+  tag=$(sed -n 's#^URL=.*/download/\([^/]*\)/.*#\1#p' "$ROOT/ml/rfdetr/fetch_weights.sh" 2> /dev/null || true)
+  size=$(sed -n 's/.*"resolution": *\([0-9]*\).*/\1/p' <<< "$json")
+  if [[ $sha == "$want" ]]; then echo "${tag:-${sha:0:7}}（repo 指定的版本）${size:+，輸入 ${size}}"
+  else echo "權重 ${sha:0:7}，不是 repo 指定的 ${tag:-版本}${size:+，輸入 ${size}}"
+  fi
+}
+
+# pick_model <會變的檔案>：設定 SEND_MODEL，1 是這次連模型一起更新。船上已經有別的模型就問，預設不換
+pick_model() {
+  local changes f answer=''
+  SEND_MODEL=0
+  # Jetson 只用這三個檔。.pth 不一樣不算，要換模型時才一起帶過去
+  changes=$(grep -E " $MODEL_DIR/(rfdetr-large\.onnx|rfdetr-large\.json|check_reference\.json)$" <<< "$1") || return 0
+  for f in rfdetr-large.onnx rfdetr-large.json check_reference.json; do
+    if [[ ! -f $ROOT/$MODEL_DIR/$f ]]; then
+      echo "偵測模型：這台少了 ${f}，船上的不動"
+      return 0
+    fi
+  done
+  if ! grep -q '^蓋掉 ' <<< "$changes"; then
+    echo "偵測模型：船上還沒有，會帶過去：$(model_note < "$ROOT/$MODEL_DIR/rfdetr-large.json")"
+    SEND_MODEL=1
+    return 0
+  fi
+  echo '偵測模型：船上的跟這台的不一樣'
+  echo "  船上：$("${BOAT_SSH[@]}" -o BatchMode=yes "$BOAT" "cat $BOAT_ROOT/$MODEL_DIR/rfdetr-large.json" < /dev/null | model_note)"
+  echo "  這台：$(model_note < "$ROOT/$MODEL_DIR/rfdetr-large.json")"
+  if [[ -t 0 ]]; then
+    read -r -p '  >>> 船上的模型也要換成這台的，就輸入 m 再按 Enter。直接按 Enter 是不換：' answer || answer=''
+  fi
+  if [[ $answer == m || $answer == M ]]; then SEND_MODEL=1; else echo '  船上的模型不動'; fi
+}
+
 env_update() {
-  local running out changes mine answer
+  local running out changes mine answer skip=''
   # worktree 的 .git 是一個檔案，指到筆電上的路徑，同步過去會換掉 Jetson 的 .git 資料夾
   if [[ -f $ROOT/.git ]]; then
     die '這裡是 git worktree，同步過去 Jetson 上的 git 會壞掉，場次記不到程式版本。先在這裡 commit，再到主要的 repo 跑：git switch --detach <這個分支>，然後 deploy/update.sh'
@@ -280,6 +324,11 @@ env_update() {
     $1 ~ /^[<>]f(c|.s)/ { print "蓋掉 " name }' <<< "$out")
   boat_same_code || true                  # 要的是 BOAT_COMMIT
   mine=$(git -C "$ROOT" rev-parse HEAD)
+  pick_model "$changes"
+  if [[ $SEND_MODEL == 0 ]]; then
+    skip=--exclude=/$MODEL_DIR/
+    changes=$(grep -v " $MODEL_DIR/" <<< "$changes" || true)
+  fi
   if [[ -z $changes && $BOAT_COMMIT == "$mine" ]]; then
     echo '船上的程式已經跟這台一樣，不用更新'
     return
@@ -297,7 +346,7 @@ env_update() {
   [[ -t 0 ]] || die '沒有確認就不更新：在終端機裡跑'
   read -r -p '  >>> 要更新就輸入 y 再按 Enter：' answer || answer=''
   if [[ $answer != y && $answer != Y ]]; then echo '沒有更新，船上的程式沒變'; exit 1; fi
-  sync_code || die "更新到一半失敗（rsync 結束碼 $?），船上的程式現在新舊混在一起。再跑一次 ./update.sh，成功之前不要開船"
+  sync_code ${skip:+"$skip"} || die "更新到一半失敗（rsync 結束碼 $?），船上的程式現在新舊混在一起。再跑一次 ./update.sh，成功之前不要開船"
   echo "已更新 $BOAT:~/${BOAT_ROOT}（$(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet HEAD || echo '+未提交的修改')）"
 }
 

@@ -52,7 +52,7 @@ deploy/autostart.sh enable                             # 開機自動起相機�
 
 `deploy/setup.sh` 在 Jetson 上做的事在 `install.sh`：裝 Docker 27.5.1（擋住升級：JetPack 6 的 kernel 沒有 `iptable_raw`，新版可能起不來）、登記 nvidia runtime、帳號加進 docker 群組、功耗模式 MAXN、開機跑 `jetson_clocks`、開機打開電磁鐵 Pin 31 的輸出。`autostart.sh`、`qgc.sh` 還要這個帳號開了 linger，沒開的話會印出要跑的指令。
 
-`deploy/update.sh` 是 `rsync --delete`，含 `.git` 和模型。Jetson 上的 `logs/`、`*.engine`、`deploy/jetson/.env` 不動，`ml/rfdetr/weights/` 只更新、不刪。
+`deploy/update.sh` 是 `rsync --delete`，含 `.git`。Jetson 上的 `logs/`、`*.engine`、`deploy/jetson/.env` 不動。偵測模型（`ml/rfdetr/weights/`）不進 git，每台電腦放的版本可能不同，所以不跟著程式換：兩邊的 ONNX 不一樣時會列出各是哪一版，輸入 `m` 才換成這台的；船上還沒有的話直接帶過去。
 
 `deploy/jetson/` 裡的檔案（給人跑的指令都在 `deploy/`，這裡的不用直接跑）：
 
@@ -76,7 +76,7 @@ deploy/autostart.sh enable                             # 開機自動起相機�
 - 映像 `docker/perception-jetson.Dockerfile`：NVIDIA 的 `l4t-tensorrt:r10.3.0-runtime`（CUDA 12.6、TensorRT 10.3，跟 JetPack 6.2 同版）加 ROS 2 Humble。JetPack 6 的 nvidia runtime 只把驅動掛進容器，CUDA、TensorRT 要在映像裡。
 - CPU 這一側盡量少做事：前處理先在小的原圖上查表正規化，再直接縮放到模型的輸入緩衝區；等 GPU 時 CPU 睡著，不空轉；畫框、壓 JPEG 在另一條執行緒，不擋下一張推論；OpenCV 只用一條執行緒（參數 `cv_threads`）。模型的輸入也可以從 704 縮小到 640，GPU 會更快，準確度在測試圖片上一樣，見 [ml/rfdetr/README.md 的「輸入解析度」](../ml/rfdetr/README.md#輸入解析度)。改完跑 `src/orca_perception/test`，結果要跟原本的公式一樣。
 
-換了權重：在筆電上依序跑 `ml/rfdetr/export_onnx.sh`、`deploy/update.sh`、`deploy/up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `deploy/up.sh`。`fetch_weights.sh` 指定的版本換了的話，匯出之前先跑一次 `ml/rfdetr/fetch_weights.sh`（會蓋掉 `weights/` 裡自己訓練的 `.pth`）。
+換了權重：在筆電上依序跑 `ml/rfdetr/export_onnx.sh`、`deploy/update.sh`（問到模型時輸入 `m`）、`deploy/up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `deploy/up.sh`。`fetch_weights.sh` 指定的版本換了的話，匯出之前先跑一次 `ml/rfdetr/fetch_weights.sh`（會蓋掉 `weights/` 裡自己訓練的 `.pth`）。
 
 ## 任務怎麼跑
 
