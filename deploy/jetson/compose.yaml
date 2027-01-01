@@ -182,7 +182,7 @@ services:
 
   # 放球的電磁鐵：驅動模組接 J401 Pin 31（PQ.06），Pin 29 是上面的 kill switch。腳位、極性在
   # src/orca_actuators/config/ball_dropper.yaml，說明見 src/orca_actuators/README.md。
-  # 啟動就吸住（hold_on_start）。任務中別重開：節點結束時只放掉腳位，之後的電位沒有保證
+  # 啟動時放開（hold_on_start: false），裝球時才手動吸住。任務中別重開（球會掉）：節點結束時只放掉腳位，之後的電位沒有保證
   ball_dropper:
     <<: [*ros, *base]
     restart: unless-stopped

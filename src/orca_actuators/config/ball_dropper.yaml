@@ -4,4 +4,4 @@ ball_dropper:
   ros__parameters:
     pin: 31               # 40-pin 的實體腳號（31 = PQ.06，GPIO11）。Pin 29 是 kill switch（docs/hardware/kill-switch-hall.md），不能用
     active_high: true     # true：腳位 HIGH = 電磁鐵通電吸住（2026-12-30 在 orin 上實測）
-    hold_on_start: true   # 節點啟動時就吸住（岸上裝好球之後才開任務）
+    hold_on_start: false  # 節點啟動時放開（LOW，不通電）。裝球時才手動吸住，指令見 README
