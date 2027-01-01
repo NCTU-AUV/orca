@@ -10,9 +10,11 @@
   Gazebo 的影像在 gz topic /orca/camera/image，由 sim/gz_camera_bridge.py 轉成 ROS。
 
   底部相機：640x480、10 Hz、水平視角 70°（模擬設定；實機底部 USB 相機是 120°）。
-  裝在壓克力艙底下的中線（z = −0.115 m）、船頭方向 0.1 m，朝正下方（實機位置還沒量）。DVL 在它後面 4 cm、
-  往下多 16 cm，會擋住畫面下半部的中間；影像上方 = 船頭、右方 = 右舷
+  裝在壓克力艙底下的中線（z = −0.115 m）、船頭方向 0.1 m，朝正下方（實機位置還沒量）。影像上方 = 船頭、右方 = 右舷
   （src/orca_mission/config/orca.yaml 照這個方向）。gz topic /orca/bottom_camera/image。
+  畫面裡看不到船身：實機的底部相機不會被船擋到，模擬的位置是暫定的，照實算圖時 DVL、底座會擋住約四分之一的畫面。
+  所以兩顆底部相機（彩色、深度）的近裁面設 0.2 m，比船身最低的地方（柱子下端，鏡頭下方 0.164 m）遠，船身不會被畫出來。
+  代價是離鏡頭 0.2 m 以內的東西也看不到。船身加了更低的零件、或相機往上移時，這個數字要跟著改。
 
   水下效果（越遠越暗、偏藍、模糊、噪點）不是在 Gazebo 裡算的（Harmonic 的 ogre2 不支援 fog）：
   每顆相機旁邊多一顆同位置、同視角的 depth camera（320x240，gz topic .../depth），
@@ -102,7 +104,7 @@
         <camera>
           <horizontal_fov>1.2217</horizontal_fov>
           <image><width>640</width><height>480</height><format>R8G8B8</format></image>
-          <clip><near>0.05</near><far>10</far></clip>
+          <clip><near>0.2</near><far>10</far></clip>
           <visibility_mask>267386879</visibility_mask>
         </camera>
       </sensor>
@@ -114,7 +116,7 @@
         <camera>
           <horizontal_fov>1.2217</horizontal_fov>
           <image><width>320</width><height>240</height><format>R_FLOAT32</format></image>
-          <clip><near>0.05</near><far>10</far></clip>
+          <clip><near>0.2</near><far>10</far></clip>
         </camera>
       </sensor>
     </link>
