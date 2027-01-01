@@ -94,9 +94,9 @@ def first_turn(h):
 
 @pytest.mark.parametrize('offset', [0.3, -0.3])
 def test_scans_back_towards_the_side_it_came_from(offset):
-    """往右繞就先往左找，往左繞就先往右找：不用轉大半圈。"""
+    """往右繞就先往左找，往左繞就先往右找：不用轉大半圈。直走 6 秒：走到橘色旁邊，柱子才會在畫面外、要轉頭找。"""
     w = HidingWorld({'blue_flare': (4.0, 0.0)}, orange_xy=(2.5, offset), near=1.0)
-    h = run(w)
+    h = run(w, avoid_pass_s=6.0)
     assert h.status == Status.SUCCESS and h.task_order().count('Dodge') == 1, h.logs
     side = math.copysign(1.0, next(c.sway for c in h.cmds('Dodge') if c.sway))
     assert side == -math.copysign(1.0, offset)
@@ -163,6 +163,17 @@ def test_avoid_label_is_adjustable():
     h = run(w, flare='blue_flare', avoid='red_flare')
     assert h.status == Status.SUCCESS and w.drops == ['blue_flare'] and not w.orange_hit, h.logs
     assert 'Dodge' in h.task_order()
+
+
+@pytest.mark.parametrize('yellow', [(1.8, 0.15), (2.0, -0.3), (2.4, 0.3)])
+@pytest.mark.parametrize('blue', [3.2, 4.5])
+def test_thin_pole_with_default_pass(monkeypatch, yellow, blue):
+    """閃細的黃柱子、撞後面的藍柱子（實機相機的視角）：閃一次就過，直走 2 秒不會超過藍柱子。"""
+    monkeypatch.setattr(harness, 'FX', 602.0)
+    w = FlareWorld({'blue_flare': (blue, 0.0), 'yellow_flare': yellow}, near=0.6)
+    h = run(w, flare='blue_flare', avoid='yellow_flare')
+    assert h.status == Status.SUCCESS and w.drops == ['blue_flare'], h.logs
+    assert h.task_order().count('Dodge') == 1, h.task_order()
 
 
 def test_away_from_is_checked():

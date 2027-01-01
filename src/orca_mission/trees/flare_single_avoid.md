@@ -20,7 +20,7 @@
 | `avoid_lane_min` | `8` |
 | `avoid_near_width` | `0.045` |
 | `avoid_surge` | `0.3` |
-| `avoid_pass_s` | `6` |
+| `avoid_pass_s` | `2` |
 | `avoid_timeout` | `90` |
 
 ```mermaid
