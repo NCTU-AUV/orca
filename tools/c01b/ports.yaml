@@ -1,0 +1,5 @@
+# 哪個 USB 轉串口接哪顆 C01B。寫轉接頭的序號，插哪個孔、先後順序都沒關係。
+# 查序號：ls /dev/serial/by-id/（…_Controller_<序號>-if00-port0）
+# 換了 C01B 和轉接頭的搭配，就把序號對調；也可以直接寫裝置路徑（/dev/ttyUSB0）。
+tx: DGCCb14C705
+rx1: FNCMb152808
