@@ -13,6 +13,10 @@ Dodge 的三個階段：
      不管看不看得到門、不估還差多遠。所以 pass_s 要照實際船速訂：約 4.5 m ÷ 船速。
      途中又看到 flare：回到 1、2 照畫面走，之後重新計時。
 繞完回到門中線靠 CenterGate；outputs['gate_bearing'] 告訴它看不到門時往哪邊找（gate_now）。
+
+超過 timeout 秒不算失敗，一樣回去對準門、繼續任務（往前時還擋路，AvoidObstacle 會再避一次）。
+但 flare 已經離開畫面時它可能就在船旁邊，這時往門平移會撞上，所以先照 1～3 走完才結束
+（不會沒完沒了：看不到 flare 時最多再橫移 sway_s、直走 pass_s 秒）。
 """
 import dataclasses
 import math
@@ -118,7 +122,7 @@ class Dodge(Task):
         lost_s: float = 0.7                     # 這麼久沒看到才算看不到
         sway_s: float = 7.0                     # 空間還不夠就跟丟：往外橫移累計到這麼多秒
         pass_s: float = 15.0                    # flare 離開畫面後固定再直走幾秒（約 4.5 m；改 surge 要跟著改）
-        timeout: float = 90.0
+        timeout: float = 90.0                   # 超過、而且 flare 還在前面看得到：結束，回去重新對準門
         labels: list = dataclasses.field(default_factory=lambda: ['orange_flare'])
         gate_labels: list = dataclasses.field(default_factory=lambda: list(GATE_LABELS))
         gate_ratio: float = 10.0                # 門寬 / flare 寬 = 1.5 m / 0.15 m（用實際的框量過再改）
@@ -156,6 +160,12 @@ class Dodge(Task):
         最後看到門之後船又橫移了多少，用 flare 的 lane 變化補回來（橫移時兩者變一樣多）。"""
         return None if self.gate is None else self.gate + self.last_lane - self.gate_ref
 
+    def set_gate_bearing(self):
+        g = self.gate_now()
+        if g is not None:               # 沒看過門就不輸出：沿用 FindGate 找到的方位。CenterGate 只看正負
+            side = -self.side if abs(g) < 1.0 else math.copysign(1.0, g)    # 幾乎在正前方、分不出來：往反側
+            self.outputs = {'gate_bearing': self.yaw + 45.0 * side}
+
     def step(self, snap):
         p = self.p
         depth = self.hold.target_depth
@@ -170,8 +180,9 @@ class Dodge(Task):
         g = gate_lane(snap, p.gate_labels, p.camera, p.min_score, p.max_age, p.gate_ratio)
         if g is not None:
             self.gate, self.gate_ref = g, self.last_lane
-        if self.elapsed(snap) > p.timeout:
-            return self.fail(f'{p.timeout:g} 秒還沒繞過', stop)
+        if self.elapsed(snap) > p.timeout and self.pass_t is None and snap.now - self.seen_t <= p.lost_s:
+            self.set_gate_bearing()
+            return self.succeed(f'{p.timeout:g} 秒還沒繞過，flare 還在前面：重新對準門，繼續任務', stop)
         room = -self.side * self.last_lane      # flare 在繞行方向的反側有幾個 flare 寬
         if self.pass_t is None and snap.now - self.seen_t > p.lost_s:
             # 看不到：從該出去的那一側離開畫面（或空間已經夠）才算正常
@@ -186,10 +197,7 @@ class Dodge(Task):
             self.feedback = f'從旁邊經過，剩 {left:.1f} s'
             if left > 0:
                 return ahead
-            g = self.gate_now()
-            if g is not None:           # 沒看過門就不輸出：沿用 FindGate 找到的方位。CenterGate 只看正負
-                side = -self.side if abs(g) < 1.0 else math.copysign(1.0, g)    # 幾乎在正前方、分不出來：往反側
-                self.outputs = {'gate_bearing': self.yaw + 45.0 * side}
+            self.set_gate_bearing()
             return self.succeed(f'閃過了：往{self.where}繞', stop)
         self.clear = room >= p.lane_min * (p.lane_keep if self.clear else 1.0)
         self.feedback = f'往{self.where}繞：flare 在旁邊 {room:.1f}/{p.lane_min:g} 個寬、框寬 {self.track.width:.3f}'

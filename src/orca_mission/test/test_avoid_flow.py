@@ -5,13 +5,14 @@
 
     cd src/orca_mission && python3 -m pytest test/test_avoid_flow.py
 """
+import dataclasses
 import math
 import os
 
 import pytest
 from py_trees.common import Status
 
-from harness import CY, GATE_W, FlareWorld, Harness, World
+from harness import CY, DT, GATE_W, FlareWorld, Harness, World
 from orca_mission.bt.loader import TreeError, read
 
 TREES = os.path.join(os.path.dirname(__file__), '..', 'trees')
@@ -239,3 +240,70 @@ def test_dodge_only_overwrites_bearing_when_gate_seen(gate_y, expected):
     h.run(max_s=100)
     assert 'Dodge' in h.task_order() and not w.orange_hit, h.logs
     assert h.ctx.memory['gate_bearing'] == pytest.approx(expected), h.logs
+
+
+class HeldWorld(GateOrangeWorld):
+    """開始避障後 hold_s 秒內船前進不了（例如被水流頂住），橫移照常。"""
+
+    def __init__(self, *args, hold_s=math.inf, **kw):
+        super().__init__(*args, **kw)
+        self.hold_s, self.held, self.dodging = hold_s, 0.0, lambda: False
+
+    def step(self, cmd):
+        if self.held > 0 or self.dodging():
+            self.held += DT
+            if self.held <= self.hold_s:
+                cmd, self.u = dataclasses.replace(cmd, surge=0.0), 0.0
+        super().step(cmd)
+
+
+def run_held(w, **overrides):
+    h = Harness(w, read(GATE_PASS, {'avoid_pass_s': PASS_S, **overrides}))
+
+    def dodging():
+        t = h.runner.running()
+        return t is not None and t.name == 'Dodge'
+    w.dodging = dodging
+    h.run(max_s=400)
+    return h
+
+
+def test_dodge_timeout_continues_mission():
+    """避障逾時、flare 還看得到（還在前面）：不失敗，從對準門重來；往前時還擋路就再避一次，照樣過門。"""
+    w = HeldWorld((10.0, 0.0), (5.0, 0.2), hold_s=25.0)
+    h = run_held(w, avoid_timeout=20.0)
+    assert h.status == Status.SUCCESS, h.logs
+    order = h.task_order()
+    assert order[5:10] == ['Dodge', 'CenterGate', 'ApproachGate', 'Dodge', 'CenterGate'], order
+    assert not w.orange_hit and w.closest > 0.9, (w.closest, h.logs)
+    assert w.cross_y is not None and abs(w.cross_y) < GATE_W / 2 - 0.3, w.cross_y
+
+
+def test_dodge_timeout_stuck_forever_still_ends():
+    """一直前進不了：避 max_dodges（2）次後失敗、上鎖，不會一直推下去。"""
+    w = HeldWorld((10.0, 0.0), (5.0, 0.2))
+    h = run_held(w, avoid_timeout=20.0)
+    assert h.status == Status.FAILURE, h.logs
+    assert h.task_order().count('Dodge') == 2, h.logs
+    assert not w.orange_hit and not h.armed
+
+
+@pytest.mark.parametrize('timeout', [8.0, 12.0, 16.0, 20.0, 24.0, 28.0])
+@pytest.mark.parametrize('orange_y', [0.0, 0.5, -0.5])
+def test_dodge_timeout_beside_flare_finishes_passing(timeout, orange_y):
+    """逾時的時候 flare 已經離開畫面（可能就在船旁邊）：先走完再回去對準門，不能往門平移撞上它。
+    不管在哪一刻逾時都不撞。"""
+    h, w = run((5.0, orange_y), overrides={'avoid_timeout': timeout})
+    assert not w.orange_hit and w.closest > 0.8, (w.closest, h.logs)
+
+
+def test_dodge_failure_while_finding_gate_searches_again():
+    """找不到門、往前走時避障一直過不去：這一輪算沒找到，回去轉頭找門，不能當成找到門去對準。"""
+    w = HeldWorld((10.0, 0.0), (5.0, 0.2))
+    w.has_gate = False
+    h = run_held(w, avoid_timeout=10.0)
+    order = h.task_order()
+    assert h.status == Status.FAILURE, h.logs
+    assert 'Dodge' in order and 'CenterGate' not in order, order
+    assert order.count('FindGate') == 3, order
+    assert not w.orange_hit

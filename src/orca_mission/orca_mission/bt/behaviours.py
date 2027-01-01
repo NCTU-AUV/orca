@@ -500,13 +500,14 @@ class AvoidObstacle(py_trees.decorators.Decorator):
 
     只在裡面的動作 RUNNING、已經在送 DEPTH_HOLD、而且船正在往前（surge > 0）時檢查：平移對準（CenterGate）時
     船不往前，先平移到門前、開始往前時才看要不要繞（平移到一半就繞，會繞過根本不擋路的障礙物，還可能把門繞出畫面）。
-    繞了 max_dodges 次還擋路，或 Dodge 失敗：這個節點失敗。繞完一律從頭重跑裡面的動作，回到門中線靠視覺（CenterGate）；
+    繞了 max_dodges 次還擋路，或 Dodge 失敗（收不到飛控的資料）：這個節點失敗。繞完、或繞超過 dodge_timeout 秒，
+    一律從頭重跑裡面的動作，回到門中線靠視覺（CenterGate）；
     memory['gate_bearing'] 換成 Dodge 給的「繞完之後門在哪邊」，CenterGate 看不到門時往那邊找。
     """
     PARAMS = {'labels': ['orange_flare'], 'gate_labels': ['gate', 'qualification_gate'], 'camera': 'front',
               'min_score': 0.5, 'max_age': 0.5, 'see_width': 0.018, 'min_hits': 3, 'lane_min': 8.0, 'near_width': 0.045,
               'sway_s': 7.0, 'pass_s': 15.0, 'prefer': 'right', 'surge': 0.3, 'sway': 0.3, 'gate_ratio': 10.0,
-              'max_dodges': 2}
+              'max_dodges': 2, 'dodge_timeout': 90.0}
 
     def __init__(self, name, child, ctx, **params):
         super().__init__(name=name, child=child)
@@ -545,7 +546,7 @@ class AvoidObstacle(py_trees.decorators.Decorator):
         task = Dodge(lane=lane, width=width, offset=s.offset_x, gate=gate,
                      prefer=1.0 if p['prefer'] == 'right' else -1.0, labels=list(_labels(p['labels'])),
                      gate_labels=list(_labels(p['gate_labels'])), camera=p['camera'],
-                     **{k: float(p[k]) for k in numbers})
+                     timeout=float(p['dodge_timeout']), **{k: float(p[k]) for k in numbers})
         self.handle = self.ctx.runner.start(task, self.ctx.snapshot())
         self.task = task
         self.track = FlareTrack()

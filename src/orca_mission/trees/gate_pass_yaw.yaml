@@ -43,6 +43,7 @@ vars:
   avoid_near_width: 0.045   # 框到這麼寬、旁邊空間還不夠：停止前進，只橫移
   avoid_surge: 0.3          # 繞 flare 時的前進推力（實機水下定深 0.30 m/s，2026-12-12 的 DVL）
   avoid_pass_s: 15.0        # flare 離開畫面後固定再直走幾秒（約 4.5 m）。改 avoid_surge 要跟著改
+  avoid_timeout: 90.0       # 避一次最多幾秒；超過就重新對準門、繼續任務（flare 已經離開畫面的話先走完），避 2 次還擋路才失敗
 
 root:
   type: Sequence
@@ -94,24 +95,28 @@ root:
             - type: Inverter
               name: 往前走一段（這輪算沒找到）
               child:
-                type: Sequence
-                name: 往前走一段
-                children:
-                  - {type: TurnTo, name: 轉回歸零航向, yaw: 0, timeout: 20}
-                  - type: AvoidObstacle
-                    name: 閃橘色 flare
-                    labels: [orange_flare]
-                    gate_labels: $labels
-                    see_width: $avoid_see_width
-                    lane_min: $avoid_lane_min
-                    near_width: $avoid_near_width
-                    pass_s: $avoid_pass_s
-                    surge: $avoid_surge
-                    child:
-                      type: Cruise
-                      name: 往前走
-                      surge: $surge
-                      seconds: $find_advance_s
+                type: ForceSuccess      # 轉回、避障失敗也算這輪沒找到：不包的話會被反轉成「找到門了」
+                name: 沒走成也再找一次
+                child:
+                  type: Sequence
+                  name: 往前走一段
+                  children:
+                    - {type: TurnTo, name: 轉回歸零航向, yaw: 0, timeout: 20}
+                    - type: AvoidObstacle
+                      name: 閃橘色 flare
+                      labels: [orange_flare]
+                      gate_labels: $labels
+                      see_width: $avoid_see_width
+                      lane_min: $avoid_lane_min
+                      near_width: $avoid_near_width
+                      pass_s: $avoid_pass_s
+                      dodge_timeout: $avoid_timeout
+                      surge: $avoid_surge
+                      child:
+                        type: Cruise
+                        name: 往前走
+                        surge: $surge
+                        seconds: $find_advance_s
 
         # 轉回歸零時的航向；之後的執行器都沿用這個航向，不再轉
         - type: TurnTo
@@ -130,6 +135,7 @@ root:
           lane_min: $avoid_lane_min
           near_width: $avoid_near_width
           pass_s: $avoid_pass_s
+          dodge_timeout: $avoid_timeout
           surge: $avoid_surge
           child:
             type: Sequence
