@@ -29,7 +29,7 @@
 #   KILL_SWITCH_LINE=112                 # kill switch 接在哪個腳，見下面的 kill_switch
 #   FCU_URL=udp://127.0.0.1:14551@       # 經主機上的 mavproxy 連飛控，由 ./qgc.sh 寫，不要自己改
 #   FRONT_CAMERA=uvc                     # 前視是一般的 USB 相機，不是 D435i，見 docs/jetson.md 的「前視相機換成 USB 相機」
-#   FRONT_HFOV=0.0                       # 那台 USB 相機的水平視角（要有小數點），沒校正就不要寫
+#   FRONT_HFOV=91.7                      # 那台 USB 相機的水平視角（度，要有小數點）。91.7 是 orin 的 SPCA2650 量到的，換相機要重量，沒量就不要寫
 # up.sh 不會重開在跑的容器：改了 KILL_SWITCH_LINE 要自己跑 docker compose up -d kill_switch 才會生效，
 # FRONT_* 是 docker compose up -d camera。
 name: orca
@@ -182,7 +182,7 @@ services:
 
   # 放球的電磁鐵：驅動模組接 J401 Pin 31（PQ.06），Pin 29 是上面的 kill switch。腳位、極性在
   # src/orca_actuators/config/ball_dropper.yaml，說明見 src/orca_actuators/README.md。
-  # 啟動就吸住（hold_on_start）。任務中別重開：節點結束時只放掉腳位，之後的電位沒有保證
+  # 啟動時放開（hold_on_start: false），裝球時才手動吸住。任務中別重開（球會掉）：節點結束時只放掉腳位，之後的電位沒有保證
   ball_dropper:
     <<: [*ros, *base]
     restart: unless-stopped

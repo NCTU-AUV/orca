@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 岸上的 QGC 經 Wi-Fi 連飛控，跟 mavros 同時開著：Jetson 主機上的 mavproxy 佔著飛控的 if00，分給兩邊。不用 sudo。
+# 岸上的 QGC 經網路（網路線接 router，或 Wi-Fi）連飛控，跟 mavros 同時開著：Jetson 主機上的 mavproxy 佔著飛控的 if00，分給兩邊。不用 sudo。
 #
 #   ./qgc.sh enable     # 安裝並啟用（開機自動跑），服務開著的話會重開 fc_adapter，改成經 mavproxy 連飛控
 #   ./qgc.sh disable    # 停用，改回直接開 if00
 #   ./qgc.sh status
 #
 #   飛控 USB if00 ─> orca-mavproxy（使用者服務）─┬─ udp 127.0.0.1:14551 ─> fc_adapter 的 mavros
-#                                               └─ udp 127.0.0.1:14570 ─> orca-qgc-relay（jetson/qgc_relay.py）─> Wi-Fi 廣播 :14550 ─> QGC
+#                                               └─ udp 127.0.0.1:14570 ─> orca-qgc-relay（jetson/qgc_relay.py）─> 有線或 Wi-Fi 廣播 :14550 ─> QGC
 #   .BIN 照舊走 if02（fc_adapter 容器裡），不經 mavproxy。
 #
 # - 每台 Jetson 各自決定要不要開，設定在那台的 deploy/jetson/.env。換 Jetson 要在那台再啟用一次。

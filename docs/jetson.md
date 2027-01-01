@@ -175,7 +175,7 @@ deploy/pool_test.sh --bg water_qual --countdown 60                 # 資格影�
 
 ## QGC
 
-岸上的 QGroundControl 經 Wi-Fi 連飛控，跟 mavros 同時開著。一個序列埠不能兩個程式讀，所以由 Jetson 主機上的 mavproxy 佔著飛控的 if00，分給兩邊。每台 Jetson 各自決定要不要開：
+岸上的 QGroundControl 經網路（Jetson 的網路線接 router，或 Jetson 的 Wi-Fi）連飛控，跟 mavros 同時開著。一個序列埠不能兩個程式讀，所以由 Jetson 主機上的 mavproxy 佔著飛控的 if00，分給兩邊。每台 Jetson 各自決定要不要開：
 
 ```bash
 deploy/qgc.sh enable      # 裝 MAVProxy（第一次要上網）和兩個使用者服務，開機自動跑；fc_adapter 在跑的話會重開
@@ -185,10 +185,11 @@ deploy/qgc.sh disable     # 改回 mavros 直接開 if00
 
 ```
 飛控 USB if00 ─> orca-mavproxy ─┬─ udp 127.0.0.1:14551 ─> fc_adapter 的 mavros
-                                └─ udp 127.0.0.1:14570 ─> orca-qgc-relay ─> Wi-Fi 廣播 :14550 ─> 筆電的 QGC
+                                └─ udp 127.0.0.1:14570 ─> orca-qgc-relay ─> 有線或 Wi-Fi 廣播 :14550 ─> 筆電的 QGC
 ```
 
-- 筆電連上跟 Jetson 同一個 Wi-Fi、開 QGC 就會自動連上，不用設定。筆電的防火牆要讓 UDP 14550 進來。
+- 筆電連上 router 的 Wi-Fi（`ORCA_AUV_FR7`）、開 QGC 就會自動連上，不用設定。筆電的防火牆要讓 UDP 14550 進來。
+- Jetson 的網路線接在同一台 router 時走有線，拔掉後自動改走 Jetson 的 Wi-Fi。前提是有線的連線設定（`orin` 上叫 `pc-link`）會跟 router 要位址（`ipv4.method auto`）。
 - `qgc_relay.py` 先廣播（筆電的 IP 是 DHCP 配的），收到 QGC 回的封包就改成直接送給它，5 秒沒消息再回到廣播。
 - 重開 `fc_adapter` 會讓飛控上鎖，所以有任務、鍵盤操控、水池測試在跑，或飛控解鎖著時，`enable`、`disable` 都不做。
 - **QGC 的 joystick 要關掉**，否則跟 mavros 的搖桿指令打架。連得上這個 Wi-Fi 的人都能用 QGC 解鎖、改參數，沒有密碼。
@@ -299,7 +300,7 @@ D435i 壞掉時的替代：SPCA2650 雙鏡頭 USB 相機（2026-12-30 起裝在 
 docker compose up -d camera
 ```
 
-- **還沒校正**：`camera_info` 的內參是 0，畫面、偵測、錄影、遙控都能用，用到前視的任務不會開始（方位和距離會算錯）。量到 640×480 的水平視角後，在 `.env` 寫 `FRONT_HFOV=<度數，要有小數點>`。
+- **水平視角 91.7°**，寫在 orin 的 `deploy/jetson/.env`：`FRONT_HFOV=91.7`（要有小數點）。`.env` 不進 git，換一台 Jetson 要自己加這行，再套用一次。2026-12-31 在空氣中量的，只適用 640×480、單一鏡頭的畫面；沒做棋盤格校正，沒有畸變參數，水下還沒驗證。換相機要重量；沒寫的話 `camera_info` 的內參是 0，畫面、偵測、錄影、遙控都能用，但用到前視的任務不會開始。
 - **白平衡固定在 4600**，不是 D435i 的 6500：這台在 6500 時畫面很黃，4600 時灰色是中性的，跟相機自動調的結果一樣（2026-12-30 岸上量的，水下還沒看過）。改 `compose.yaml` 裡的 `white_balance:=4600`，0 是自動。
 - 相機裝正了的話，拿掉 `compose.yaml` 裡的 `rotate_180:=true`。
 

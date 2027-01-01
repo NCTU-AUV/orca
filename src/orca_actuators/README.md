@@ -7,7 +7,7 @@
 |---|---|
 | `orca_actuators/gpio.py` | 40-pin 的一支 GPIO 輸出（Linux GPIO character device），不 import ROS、不需要 libgpiod |
 | `orca_actuators/ball_dropper.py` | `ball_dropper` 節點：ROS 介面 → GPIO |
-| `config/ball_dropper.yaml` | 腳位、極性、啟動時吸住 |
+| `config/ball_dropper.yaml` | 腳位、極性、啟動時吸住或放開（現在是放開） |
 | [`tools/hw_tests/magnet.py`](../../tools/hw_tests/magnet.py) | 岸上的吸放測試，直接在 Jetson 主機上跑（不經 ROS） |
 
 ## 介面
@@ -20,6 +20,13 @@
 
 每次改變都插一筆標記（`/session/marker`）。模擬的 `sim_dropper`（[sim/gz_dropper_bridge.py](../../sim/gz_dropper_bridge.py)）
 提供同一套介面，任務層（`orca_mission` 的 `DropBall`、`WaitReady dropper: true`）不用分實機、模擬。
+
+`ball_dropper` 啟動時不通電，**投球任務之前要先手動吸住再裝球**。任務預設（`confirm_drop: false`）不檢查有沒有吸住，
+要檢查就加 `-p confirm_drop=true`。`ball_dropper` 重開之後也是放開的，要再吸一次。在筆電上：
+
+```bash
+ssh orin 'docker exec orca-ball_dropper-1 /entrypoint.sh ros2 service call /ball_dropper/set_hold std_srvs/srv/SetBool "{data: true}"'
+```
 
 手動操作（`fc_adapter` 這類有 ROS 的容器裡）：
 
