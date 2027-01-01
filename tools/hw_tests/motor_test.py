@@ -211,7 +211,8 @@ def run(fc, outputs, motors, pwm, secs, gap):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    # 不接受縮寫：motor_test.sh 看到 --motors 這個字才檢查有沒有任務在跑、暫停 kill_switch，寫成 --motor 會全部跳過
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0], allow_abbrev=False)
     ap.add_argument('--device', required=True, help='pymavlink 連線字串，例如飛控 USB 的 …-if02')
     ap.add_argument('--check', action='store_true', help='只列出狀態，不解鎖（不給 --motors 時的預設）')
     ap.add_argument('--motors', type=parse_motors, help='例如 1、1-8、1,3,5')
