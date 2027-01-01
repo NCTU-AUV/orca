@@ -38,6 +38,45 @@ ssh orin true
 
 名稱不叫 `orin` 的話，`deploy/` 的指令前面加 `JETSON=<名稱>`。
 
+### 筆電用 Wi-Fi，Jetson 接 router 的網路線（建議）
+
+筆電不用接線，Jetson 那端走網路線。拉紀錄、看畫面會快很多：2027-01-01 量到下載約 640 Mbit/s，Jetson 用自己的 USB Wi-Fi 時只有 34 Mbit/s（2026-12-30）。上傳差不多，約 140 和 120 Mbit/s。只改筆電的 `~/.ssh/config`，Jetson 不用動。
+
+1. Jetson 的網路線插到 router，筆電的 Wi-Fi 連同一台 router。
+2. 照上面設好 `orin` 之後，查 Jetson 網路孔的位址，會印出 `fe80::` 開頭的一串（後面的 `/64` 不要）：
+
+   ```bash
+   ssh orin ip -br -6 addr show dev enP8p1s0 scope link
+   ```
+
+3. 查筆電 Wi-Fi 的介面名稱。Mac 通常是 `en0`：
+
+   ```bash
+   route -n get default | grep interface      # Mac
+   ip route show default                      # Linux，看 dev 後面那個
+   ```
+
+4. 把 `~/.ssh/config` 原本的 `orin` 改名成 `orin-wifi`，再加一個新的 `orin`。位址和介面名稱中間是兩個 `%`：
+
+   ```
+   Host orin
+     HostName <fe80:: 開頭的位址>%%<筆電的介面名稱>
+     User <Jetson 上的帳號>
+
+   Host orin-wifi
+     HostName <Jetson 的 IP>
+     User <Jetson 上的帳號>
+   ```
+
+5. 確認有走網路線，印出來的位址後面要有 `%enP8p1s0`（第一次會問要不要相信這台，打 `yes`）：
+
+   ```bash
+   ssh orin 'echo $SSH_CONNECTION'
+   ```
+
+- **不要用網路孔的 IPv4 位址（`192.168.` 開頭）代替**：Jetson 的 Wi-Fi 和網路線在同一個網段，實測筆電送過去的資料還是走 Wi-Fi。
+- 網路線拔掉後 `ssh orin` 會連不上，不會自動換成 Wi-Fi。這時用 `ssh orin-wifi`，`deploy/` 的指令前面加 `JETSON=orin-wifi`。
+
 ## 第一次設定（每台 Jetson 一次）
 
 在筆電上，repo 根目錄（Mac 匯出 ONNX 用 `deploy/mac/export_onnx.sh`）：
