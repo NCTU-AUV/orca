@@ -8,13 +8,13 @@
 |---|---|
 | `depth` | `1` |
 | `surge` | `0.2` |
-| `cruise_s` | `15` |
+| `cruise_s` | `3` |
 | `ready_timeout` | `60` |
 | `avoid_see_width` | `0.018` |
 | `avoid_lane_min` | `8` |
 | `avoid_near_width` | `0.045` |
 | `avoid_surge` | `0.3` |
-| `avoid_pass_s` | `15` |
+| `avoid_pass_s` | `12` |
 | `avoid_timeout` | `90` |
 
 ```mermaid
@@ -40,7 +40,7 @@ flowchart TD
   n8 --> n9
   n10{{"⇆ 看到 orange_flare 就平移閃過"}}:::dec
   n7 -->|2| n10
-  n11(["<b>直走（Cruise）</b><br/>seconds = 15<br/>resume = True"]):::task
+  n11(["<b>直走（Cruise）</b><br/>seconds = 3<br/>resume = True"]):::task
   n10 --> n11
   n12(["<b>停（Hold）</b>"]):::task
   n7 -->|3| n12

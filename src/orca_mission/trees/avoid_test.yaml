@@ -1,15 +1,17 @@
 # 避障測試（行為樹）：只測閃橘色 flare，不找門、不過門。流程圖：avoid_test.md（render_tree 產生）
-# 避障（AvoidObstacle、tasks/avoid.py）和 avoid_* 的預設值都跟 gate_pass_yaw.yaml 一樣，
+# 避障（AvoidObstacle、tasks/avoid.py）和 avoid_* 的預設值都跟 gate_pass_yaw.yaml 一樣（只有 avoid_pass_s 比較短），
 # 改那邊要一起改（test/test_avoid_test_flow.py 會檢查）。差別：
 # - 下潛後沿歸零時的航向直走 cruise_s 秒，看到橘色 flare 擋路就繞。
 # - 繞完沒有門可以對準：不平移回原來的線，接續剛剛的直走，走完 cruise_s 秒剩下的部分就上浮。
 # - 不看門（gate_labels 是空的）：只看 flare 擋不擋正前方，兩邊差不多就往右繞。
 #
 #   ros2 run orca_mission mission avoid_test                   # 實機（會列檢查清單、等 Enter）
-#   ros2 run orca_mission mission avoid_test -p cruise_s=10    # 覆寫 vars
+#   ros2 run orca_mission mission avoid_test -p cruise_s=8     # 覆寫 vars
 #
-# 要多大的地方：平面模型（沒有水流）掃 450 組（flare 在前方 3～7 m、偏 0～0.8 m，船速 75～125%，空氣中、水下視角），
-# 停在 flare 後面 2.3～7.3 m（水下視角最多 6.4 m），離起點那條線最多 2.5 m，船中心離 flare 最近 1.35 m。
+# 整趟往前約 4 m：從 flare 前方約 3 m 出發。平面模型（沒有水流，flare 偏 0～0.5 m）：推力 0.3 → 0.30 m/s（實機水下）
+# 往前 4.2 m，0.25 m/s（Gazebo）往前 3.5 m；往旁邊約 2 m，船中心離 flare 最近 1.76 m。從更遠的地方出發會走更遠。
+# 以上是水平視角 43～56°（D435i 水下、模擬）。鏡頭越廣，flare 越晚離開畫面，走得越遠：水下 70° 約 5.7 m、90° 約 6.4 m。
+# 換前視相機要先量視角，再調 avoid_pass_s。
 #
 # 整趟都沒看到 flare 也會算成功：有沒有繞要看終端機的「擋路…往左／右繞」。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
@@ -21,14 +23,14 @@ description: >
 vars:
   depth: 1.0            # 深度 [m]，跟 gate_pass_yaw 一樣是照池深 2 m 訂的；較淺的池子約設「池深 − 1.0」
   surge: 0.2            # 沒在繞的時候的前進推力
-  cruise_s: 15.0        # 直走幾秒（surge 0.2 約 0.16～0.20 m/s，走約 2.4～3 m）；繞完接續，只走剩下的秒數（不含避障的時間）
+  cruise_s: 3.0         # 直走幾秒（surge 0.2 約 0.16～0.20 m/s，走約 0.5 m）。出發時就要看得到 flare；繞完接續，只走剩下的秒數（不含避障的時間）
   ready_timeout: 60     # 等飛控、adapter、相機、偵測就緒最多幾秒（模型第一次載入比較久）
   # 閃橘色 flare 只看畫面比例（tasks/avoid.py）。「寬」都是框寬 / 畫面寬；lane 是「離船頭正前方幾個 flare 寬」
   avoid_see_width: 0.018    # 框至少這麼寬才判斷擋不擋路（太遠時框只有幾個像素，比例不準）
   avoid_lane_min: 8.0       # flare 要在旁邊幾個 flare 寬（8 × 15 cm = 1.2 m）才往前過
   avoid_near_width: 0.045   # 框到這麼寬、旁邊空間還不夠：停止前進，只橫移
   avoid_surge: 0.3          # 繞 flare 時的前進推力（實機水下定深 0.30 m/s，2026-12-12 的 DVL）
-  avoid_pass_s: 15.0        # flare 離開畫面後固定再直走幾秒（約 4.5 m）。改 avoid_surge 要跟著改
+  avoid_pass_s: 12.0        # flare 離開畫面後固定再直走幾秒（約 3.6 m）。gate_pass_yaw 是 15：這裡繞完不往門平移，可以短一點
   avoid_timeout: 90.0       # 避一次最多幾秒；超過就重新直走（flare 已經離開畫面的話先走完），避 2 次還擋路才失敗
 
 root:
@@ -44,8 +46,8 @@ root:
     - type: Confirm
       name: 檢查清單
       checklist:
-        - 船浮在水面、靜止，船頭朝橘色 flare（這時的航向就是全程的航向），離它約 4～6 m
-        - flare 左右各留 3 m、後面留 7 m 沒有池壁或別的東西（池子不夠長就用 -p cruise_s=… 改短）
+        - 船浮在水面、靜止，船頭朝橘色 flare（這時的航向就是全程的航向），離它約 3 m
+        - 船的左右各留 3 m、前方留 6 m，除了 flare 沒有池壁或別的東西（整趟往前約 4 m）
         - 繩子綁好，kill switch 在手邊
         - QGC 的 joystick 關閉
         - mavproxy 的 log 已出現 MAG0 initial yaw alignment complete
