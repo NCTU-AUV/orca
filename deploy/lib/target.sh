@@ -168,7 +168,7 @@ need_display() {
 # show_newest <資料夾>：印出裡面最近的一份紀錄（名稱最後面是時間）
 show_newest() {
   local last
-  last=$(find "$1" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sed 's|.*/||' \
+  last=$(find "$1/" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sed 's|.*/||' \
     | awk 'match($0, /[0-9]+_[0-9]+$/) { print substr($0, RSTART) " " $0 }' | sort | tail -n 1 | cut -d' ' -f2)
   if [[ -z $last ]]; then echo "還沒有紀錄（$1/）"; else echo "最近的一次：$1/$last/"; fi
 }
