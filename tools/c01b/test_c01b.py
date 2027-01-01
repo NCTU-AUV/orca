@@ -72,6 +72,42 @@ class TestPackets(unittest.TestCase):
                 self.assertIn(c01b.flare_order(bytes(wrong)), (None, 'R-B-Y'))
 
 
+class TestCompare(unittest.TestCase):
+    """船上的時鐘慢 1 小時又 37.2 秒；第二輪整輪沒收到；第三輪發的時候 monitor 已經關了。"""
+
+    def test_runs(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        skew, rows, sends = -3637.2, [], []
+        rows += [(1000 + skew + i * 5, 'alive', '') for i in range(80)]         # 1000～1400
+        for start, letter in ((1010, 'A'), (1200, 'B'), (1500, 'C')):
+            path = f'{folder}/send_{letter}.csv'
+            sends.append(path)
+            with open(path, 'w') as f:
+                f.write('n,time,data_hex\n')
+                for n in range(1, 21):
+                    t, data = start + n * 3, f'{letter}{n:03d}'.encode()
+                    f.write(f'{n},{t},{c01b.hx(data)}\n')
+                    if letter == 'A' and n not in (4, 9, 10, 11):
+                        rows.append((t + skew + 1.17 + n % 3 * 0.01, 'text', c01b.hx(data)))
+                    if letter == 'A' and n == 9:                                # 傳錯：編號變了
+                        rows.append((t + skew + 1.17, 'text', c01b.hx(b'A00\x00')))
+        rx = f'{folder}/rx_1.csv'
+        with open(rx, 'w') as f:
+            f.write('time_serial,time_topic,port,kind,text,data_hex,raw_hex,sent_n,delay_s\n')
+            f.writelines(f'{t},{t},rx1,{kind},,{data},,,\n' for t, kind, data in sorted(rows))
+        out = subprocess.run([sys.executable, os.path.join(HERE, 'c01b_compare.py'), rx, '--send', *sends],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertRegex(out.stdout, r'-3636\.0 秒')
+        self.assertRegex(out.stdout, r'send_A\.csv.*發 20　收到 16（80%）　最長連續漏 3　傳錯 1')
+        self.assertIn('漏：#4、#9～#11', out.stdout)
+        self.assertRegex(out.stdout, r'send_B\.csv.*發 20　收到 0（0%）　最長連續漏 20　傳錯 0')
+        self.assertRegex(out.stdout, r'send_C\.csv.*略過')
+        with open(f'{folder}/compare_1.csv', encoding='utf-8') as f:
+            self.assertEqual(len(f.readlines()), 41)
+
+
 class FakeC01B:
     """三顆假的 C01B：tx 收到發送指令就回覆，延遲之後讓 rx1、rx2 收到。damage(port, data) 可以改內容或丟掉（None）。"""
 
@@ -173,9 +209,9 @@ class TestRos(unittest.TestCase):
 
     def test_counts_loss_and_corruption(self):
         def damage(port, data):
-            if (port, data) in (('rx1', b'T003'), ('rx1', b'T007'), ('rx2', b'T007')):
+            if (port, data) in (('rx1', b'A003'), ('rx1', b'A007'), ('rx2', b'A007')):
                 return None                     # 漏掉
-            return b'T00\x00' if (port, data) == ('rx2', b'T005') else data
+            return b'A00\x00' if (port, data) == ('rx2', b'A005') else data
         self.fake.damage = damage
         self.assertIn('發了 20 次，模組回覆 20 次', self.send('--test', '20', '--interval', '0.4'))
         log = self.finish()
@@ -204,6 +240,33 @@ class TestRos(unittest.TestCase):
         self.assertEqual(len(re.findall(r'rx2  YRB', log)), 1)
         self.assertEqual(log.count('發了 1 包'), 5)        # 緊接著發的兩次是各自的一輪
         self.assertRegex(log, r'rx1  05 ')
+
+    def test_cleared_when_armed(self):
+        import rclpy
+        from mavros_msgs.msg import State
+        from rclpy.qos import qos_profile_sensor_data
+        rclpy.init()
+        self.addCleanup(rclpy.shutdown)
+        node = rclpy.create_node('fake_mavros')
+        pub = node.create_publisher(State, '/mavros/state', qos_profile_sensor_data)
+        while not pub.get_subscription_count():
+            time.sleep(0.05)
+
+        def state(armed):
+            for _ in range(5):
+                pub.publish(State(armed=armed))
+                time.sleep(0.1)
+
+        state(False)
+        self.send('RBY')
+        self.wait('rx_monitor.py', 'flare_order = 「R-B-Y」')
+        state(True)                             # 解鎖：清掉
+        self.wait('rx_monitor.py', 'flare_order = 「」', count=2)
+        self.send('BYR')                        # 解鎖後收到的留著，上鎖也不清
+        state(True)
+        state(False)
+        log = self.finish()
+        self.assertEqual(re.findall(r'flare_order = 「(.*)」', log), ['', 'R-B-Y', '', 'B-Y-R'])
 
 
 if __name__ == '__main__':

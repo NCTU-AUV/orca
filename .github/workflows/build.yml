@@ -66,11 +66,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: orca_bridge, orca_safety, orca_session tests
         run: .github/ros-tests.sh src/orca_bridge/test src/orca_safety/test src/orca_session/test
-  # 鍵盤操控、水池測試收尾的上鎖確認；偵測的前處理；RPi 轉接的影像斷線重連
+  # 鍵盤操控、水池測試收尾的上鎖確認；水下通訊；偵測的前處理；RPi 轉接的影像斷線重連
   tools-tests:
     runs-on: ubuntu-latest
     container: ros:humble
     steps:
       - uses: actions/checkout@v4
       - name: tools, orca_perception, orca_cam_bridge tests
-        run: .github/ros-tests.sh tools/tests src/orca_perception/test src/orca_cam_bridge/test
+        run: .github/ros-tests.sh tools/tests tools/c01b src/orca_perception/test src/orca_cam_bridge/test

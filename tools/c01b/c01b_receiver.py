@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""接收節點：rx1、rx2 兩顆 C01B 的串口 → ROS topic。用 ./run.sh receiver 啟動。
+"""接收節點：C01B 的串口（ports.yaml 裡 tx 以外的）→ ROS topic。
+
+船上是 deploy/jetson 的 c01b 服務；在筆電上測用 ./run.sh receiver。流程見 docs/c01b.md。
 
     /comms/rx            std_msgs/String（JSON）  每收到一包發一則：
                          {"t": 收到的時間, "port": "rx1", "kind": "text", "text": "RBY", "hex": "52 42 59", "raw": "01 8E …"}
                          kind：text、byte、bad（校驗錯或狀態異常）、other
-    /comms/flare_order   std_msgs/String，transient local，例如 R-B-Y。收到合法順序才發；啟動時發空字串清掉舊的
+    /comms/flare_order   std_msgs/String，transient local，例如 R-B-Y。收到合法順序才發；啟動時、飛控解鎖時
+                         發空字串清掉舊的（每次嘗試的順序可能不同，而且過門之後才知道，解鎖前收到的一定是舊的）
 
 串口每秒找一次，拔掉再插會自己接回來。只裝一顆也可以用。
 """
@@ -13,8 +16,9 @@ import time
 
 import rclpy
 import serial
+from mavros_msgs.msg import State
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from std_msgs.msg import String
 
 import c01b
@@ -71,6 +75,8 @@ class Receiver(Node):
         self.pub_rx = self.create_publisher(String, '/comms/rx', 100)
         self.pub_order = self.create_publisher(String, '/comms/flare_order', LATCHED)
         self.pub_order.publish(String(data=''))
+        self.armed = None                           # None：還沒收到過飛控狀態
+        self.create_subscription(State, '/mavros/state', self.on_state, qos_profile_sensor_data)
         names = c01b.load_ports()
         self.ports = [Port(k, v, self.get_logger()) for k, v in names.items() if k != 'tx']
         self.orders, self.orders_t = set(), 0.0
@@ -81,6 +87,13 @@ class Receiver(Node):
     def connect(self):
         for p in self.ports:
             p.connect()
+
+    def on_state(self, msg):
+        if msg.armed and self.armed is False:
+            self.orders = set()
+            self.pub_order.publish(String(data=''))
+            self.get_logger().info('飛控解鎖，清掉舊的順序')
+        self.armed = msg.armed
 
     def poll(self):
         for p in self.ports:

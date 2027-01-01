@@ -16,6 +16,8 @@
 #   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml；開了 QGC 時經主機的 mavproxy，見 qgc.sh）+ auv_adapter
 #   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
 #   ball_dropper     放球的電磁鐵（GPIO）：/ball_dropper/command、set_hold → 吸住／放開，回報 /ball_dropper/holding
+#   c01b             水下通訊（C01B 水聲模組，USB 轉串口）：岸上傳來的 flare 順序 → /comms/flare_order
+#   c01b_monitor     記錄水下通訊何時收到什麼。平常不起，./up.sh --comms-monitor 才有
 #   recorder         全程把所有 topic 錄成 rosbag（MCAP），錄進目前場次
 #   marker_log       把標記（/session/marker）寫進目前場次的 markers.csv
 #   stable_boxes     穩定的偵測框：漏看一兩幀不會閃 → /detections/stable，recorder 會一起錄。只聽、只記，任務程式不讀它
@@ -193,6 +195,41 @@ services:
       - ../../src:/opt/orca_ws/src:ro
     command: [ros2, run, orca_actuators, ball_dropper, --ros-args, --params-file,
               /opt/orca_ws/src/orca_actuators/config/ball_dropper.yaml]
+
+  # 水下通訊的接收端，見 docs/c01b.md。程式在 tools/c01b，掛進來直接跑，不用重 build 映像。
+  # /dev 整個掛進來加上 ttyUSB（major 188）的權限，理由同 fc_adapter。沒接 C01B 也不會出錯，每秒找一次、插上就接
+  c01b:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    environment:
+      <<: *ros-env
+      PYTHONDONTWRITEBYTECODE: "1"
+    device_cgroup_rules:
+      - 'c 188:* rmw'
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /dev:/dev
+      - ../../tools/c01b:/c01b:ro
+    command: [python3, -u, /c01b/c01b_receiver.py]
+
+  # 測試收發用：/comms/rx 收到的每一包寫進目前場次的 comms/rx_<時間>.csv，回岸上再跟發送的紀錄比對
+  #（tools/c01b/c01b_compare.py）。跟 recorder 一樣由場次收尾停掉
+  c01b_monitor:
+    <<: [*ros, *base]
+    restart: unless-stopped
+    environment:
+      <<: *ros-env
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../tools/c01b:/c01b:ro
+      - ./logs/session:/sessions
+    command:
+      - bash
+      - -c
+      - >-
+        until s=$$(cat /sessions/current 2>/dev/null) && [ -n "$$s" ]; do sleep 1; done;
+        export C01B_LOGS="/sessions/$$s/comms"; exec python3 -u /c01b/rx_monitor.py
 
   # 全程錄影，同 deploy/laptop（說明見那邊）。不錄沒壓縮的影像，也不錄 .../theora、.../compressedDepth：
   # 相機節點有人訂閱才壓，錄了會多吃 CPU，compressedDepth 還會每幀印一行錯誤（它只收深度影像）。

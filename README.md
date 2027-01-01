@@ -148,6 +148,7 @@ tools/hw_tests/motor_test.sh --motors 1-8        # 解鎖，M1→M8 依序以 15
 | 實機（筆電＋RPi）：RPi 端的設定、啟動與收工流程、紀錄，以及不常用的指令（水池測試、切片、飛控 `.BIN`） | [docs/laptop-rpi-relay.md](docs/laptop-rpi-relay.md) |
 | 模擬：需求、世界、服務，不常用的指令（隨機佈局、水下效果、水池測試）、驗收、排錯 | [docs/sim/README.md](docs/sim/README.md) |
 | Mac（Apple 晶片）：安裝、跑模擬、鍵盤操控（模擬、Jetson）、分析工具、測試 | [deploy/mac/README.md](deploy/mac/README.md) |
+| 水下通訊（C01B）：接線、比賽時怎麼把 flare 順序傳給船、測試、實測結果 | [docs/c01b.md](docs/c01b.md) |
 | SAUVC 2027 的場地、道具、計分、偵測驗證的結果 | [docs/sim/world-2027.md](docs/sim/world-2027.md) |
 | 行為樹：架構、怎麼寫一棵樹、參數 | [src/orca_mission/README.md](src/orca_mission/README.md) |
 | 自己寫上層控制：以 20 Hz 發 `/auv_control`（欄位見 [`AuvControl.msg`](src/orca_msgs/msg/AuvControl.msg) 的註解），下水時呼叫 `/auv_adapter/zero` 歸零 | [docs/architecture.md](docs/architecture.md) |
@@ -175,7 +176,7 @@ tools/hw_tests/motor_test.sh --motors 1-8        # 解鎖，M1→M8 依序以 15
 | `deploy/` | 日常指令（`up.sh`、`teleop.sh`、`mission.sh`…），所有環境共用同一套 |
 | `deploy/lib/` | 指令共用的部分：判斷環境（[`target.sh`](deploy/lib/target.sh)，架構寫在檔頭）、容器、場次、連到船上 |
 | `deploy/jetson/`、`laptop/`、`sim/`、`mac/` | 每個環境一個資料夾：`env.sh`（這個環境怎麼起、怎麼遙控、怎麼跑任務）、`compose.yaml`、紀錄。要改某個環境的行為就改它的 `env.sh` |
-| `tools/` | 水池測試腳本、鍵盤操控（`teleop/keyboard.py`）、系統辨識（`sysid/`）、CAD 轉模擬網格（`cad/`）等不屬於 ROS package 的工具 |
+| `tools/` | 水池測試腳本、鍵盤操控（`teleop/keyboard.py`）、水下通訊（`c01b/`）、系統辨識（`sysid/`）、CAD 轉模擬網格（`cad/`）等不屬於 ROS package 的工具 |
 | `docs/` | 架構、操作、排錯紀錄；`docs/archive/` 是已完成的計畫書、需求書 |
 
 之後會加的 package（用到時再建）：`orca_safety` 再加漏水、電池、節點看門狗；`orca_localization`、`orca_description`（URDF、TF）、`orca_bringup`（同一台機器上多個節點的 launch）。
@@ -189,7 +190,7 @@ docker run --rm --init --network none -v "$PWD:/repo:ro" -v "$PWD/src:/opt/orca_
   -w /repo/src/orca_mission orca-mission python3 -m pytest -p no:cacheprovider test
 ```
 
-- 有測試的：`src/orca_mission`（行為樹，含用簡化模型跑完整的任務）、`src/orca_bridge`（`auv_adapter`、`bridge.sh` 的上鎖）、`src/orca_safety`（kill switch）、`src/orca_session`（場次紀錄）、`src/orca_perception`（偵測的前處理）、`src/orca_cam_bridge`（RPi 轉接的影像斷線重連），以及 `tools`（鍵盤操控、水池測試收尾時的上鎖確認，測試資料夾是 `tests`）。`sim/tests/` 的見 [docs/sim/README.md](docs/sim/README.md#驗收與偵測驗證)，`deploy/` 指令的見 [`test_scripts.sh`](deploy/tests/test_scripts.sh) 檔頭。
+- 有測試的：`src/orca_mission`（行為樹，含用簡化模型跑完整的任務）、`src/orca_bridge`（`auv_adapter`、`bridge.sh` 的上鎖）、`src/orca_safety`（kill switch）、`src/orca_session`（場次紀錄）、`src/orca_perception`（偵測的前處理）、`src/orca_cam_bridge`（RPi 轉接的影像斷線重連），以及 `tools`（鍵盤操控、水池測試收尾時的上鎖確認，測試資料夾是 `tests`；水下通訊的在 `tools/c01b`，`tools/c01b/run.sh test`）。`sim/tests/` 的見 [docs/sim/README.md](docs/sim/README.md#驗收與偵測驗證)，`deploy/` 指令的見 [`test_scripts.sh`](deploy/tests/test_scripts.sh) 檔頭。
 - CI（[`build.yml`](.github/workflows/build.yml)）每次 push 都會跑這些，加上所有 `.py`、`.sh` 的語法。自己的電腦上缺 ROS 套件的測試會跳過，CI 上算失敗。Mac 上用 `deploy/mac/test.sh <測試檔>` 跑單一測試，push 之前用 `deploy/mac/check.sh` 跑一遍 CI 的步驟。
 - `src/` 會掛進容器，而且 workspace 用 `--symlink-install` build，改 `.py` 之後重開該服務就生效。改了 `.msg`、`package.xml`、`setup.py` 或 Dockerfile 才要 `docker compose build`。
 - 同一台電腦上的 ROS 節點都用 `ROS_LOCALHOST_ONLY=1`。要跟別的 ROS 系統隔開（例如同時有人在跑），設不同的 `ROS_DOMAIN_ID`。

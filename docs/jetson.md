@@ -10,6 +10,7 @@
                     ↑ /mavros/cmd/arming（上鎖）
  霍爾感測器 ─GPIO（Pin 29）─> kill_switch ─> /kill_switch（mission 開始前檢查）
  電磁鐵 <─GPIO（Pin 31）─ ball_dropper <── /ball_dropper/command（mission 放球）
+ C01B 水聲模組 ─USB─> c01b ─> /comms/flare_order（mission 撞柱的順序，見 c01b.md）
                  recorder（全程 rosbag）、marker_log、checks（持續檢查設備）、foxglove_bridge（127.0.0.1:8765）
                  stable_boxes（穩定的偵測框，只記錄）─> /detections/stable，會錄進 rosbag
 

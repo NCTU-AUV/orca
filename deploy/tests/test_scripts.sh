@@ -594,6 +594,24 @@ test_no_camera() {
   ok '遙控：--no-camera 不傳給鍵盤程式' called '--draw-hz 20 --gain 0.4$'
 }
 
+# 水下通訊的紀錄：只有 --comms-monitor 才開，會開場次，跟著場次停
+test_comms_monitor() {
+  setup
+  on jetson up.sh --record
+  ok '平常：接收有起來' same_image c01b orca-base
+  ok '平常：不記' not test -e "$STATE/container/c01b_monitor"
+  on jetson down.sh
+  on jetson up.sh --comms-monitor
+  ok '開：成功' rc 0
+  ok '開：有起來' grep -q '^up ' "$STATE/container/c01b_monitor"
+  ok '開：有開場次、錄影' grep -q '^up ' "$STATE/container/recorder"
+  ok '開：說在哪裡' said '水下通訊的紀錄：logs/session/.*/comms/'
+  on jetson down.sh
+  ok '收工：停掉' called '^compose stop c01b_monitor$'
+  on jetson up.sh --record
+  ok '下一次：預設不開' not grep -qs '^up ' "$STATE/container/c01b_monitor"
+}
+
 # 停用 kill switch：只有 --no-kill-switch 才停用，遙控、任務維持原樣，不加再跑 up.sh、重開機都要恢復
 kill_is() { [[ $(cat "$STATE/kill_disabled") == "$1" ]] && grep -q '^up ' "$STATE/container/kill_switch"; }
 test_no_kill_switch() {
@@ -1375,7 +1393,7 @@ test_commands() {
   for f in 'mac teleop.sh old' 'jetson teleop.sh sim' 'jetson mission.sh old' 'mac mission.sh nope' 'mac mission.sh --world final' \
            'mac mission.sh sim --delay 5' 'mac mission.sh sim gate_pass drop_ball' 'mac teleop.sh sim --world nope' \
            'mac teleop.sh sim --no-camera' 'mac up.sh sim --no-camera' 'ubuntu teleop.sh old --no-camera' 'ubuntu up.sh old --no-camera' \
-           'mac up.sh sim --no-kill-switch' 'ubuntu up.sh old --no-kill-switch' \
+           'mac up.sh sim --comms-monitor' 'ubuntu up.sh old --comms-monitor' 'mac up.sh sim --no-kill-switch' 'ubuntu up.sh old --no-kill-switch' \
            'mac up.sh sim --record' 'mac mark.sh sim x' 'mac mark.sh' 'mac slice.sh sim --match x' 'mac slice.sh' 'mac fc_logs.sh sim list' \
            'mac fc_logs.sh nope' 'mac pool_test.sh sim water_depth' 'mac pool_test.sh --bg water_depth' 'mac qgc.sh' 'mac qgc.sh sim enable' \
            'ubuntu qgc.sh old enable' 'ubuntu autostart.sh old enable' 'mac autostart.sh nope' 'mac logs.sh sim latest' 'mac logs.sh ../x' \
@@ -1746,7 +1764,7 @@ test_braces() {
 # 筆電上會用到的：用 macOS 內建的 bash 3.2、BSD 工具也要能跑
 LAPTOP=(test_braces test_latest_session test_fc_logs_usage test_fetch_weights test_view test_sync
         test_commands test_mission_ctrl_c test_stop test_update test_update_model test_status test_sim)
-ALL=(test_engine test_stale_onnx test_recreate test_up_record test_no_camera test_no_kill_switch test_fc_params test_fc_logs test_git_version
+ALL=(test_engine test_stale_onnx test_recreate test_up_record test_no_camera test_no_kill_switch test_comms_monitor test_fc_params test_fc_logs test_git_version
      test_pool_test test_pool_bg test_motor test_qgc test_jetson_teleop test_mission_start
      "${LAPTOP[@]}" test_rpi_deploy test_recorder_topics)
 case ${1:-} in

@@ -4,13 +4,14 @@
     python3 c01b_send.py --byte 05          # 單位元組（十六進位），指令已確認
     python3 c01b_send.py RBY                # 多位元組，發一次
     python3 c01b_send.py RBY -n 20          # 每 3 秒發一次，共 20 次（-n 0：一直發到 Ctrl-C）
-    python3 c01b_send.py --test 50          # T001～T050，量漏包率
+    python3 c01b_send.py --test 50          # 50 包有編號的，量漏包率：A001～A050，下一輪換 B001…
 
 每次發送記在 logs/send_<時間>.csv，rx_monitor 拿它算延遲和漏包。
-岸上只發一兩次看有沒有回覆，不要連續發：換能器在空氣中能不能長時間發射沒有資料。
+流程見 docs/c01b.md。岸上（模組不在水裡）只發一兩次看有沒有回覆，不要連續發：換能器在空氣中能不能長時間發射沒有資料。
 """
 import argparse
 import csv
+import glob
 import os
 import sys
 import time
@@ -36,7 +37,7 @@ def main():
     what = ap.add_mutually_exclusive_group(required=True)
     what.add_argument('text', nargs='?', help='要發的文字，例如 RBY')
     what.add_argument('--byte', metavar='HEX', type=lambda s: bytes([int(s, 16)]), help='發單位元組，例如 05')
-    what.add_argument('--test', metavar='N', type=int, help='發 T001～T<N>')
+    what.add_argument('--test', metavar='N', type=int, help='發 N 包有編號的')
     ap.add_argument('-n', type=int, default=1, help='發幾次（預設 1；0 = 一直發）')
     ap.add_argument('--interval', type=float, default=3.0, help='每幾秒發一次（預設 3）')
     a = ap.parse_args()
@@ -53,6 +54,8 @@ def main():
         sys.exit(f'打不開 {path}：{e}')
 
     os.makedirs(LOGS, exist_ok=True)
+    # 每一輪換一個字母：同一次下水測好幾輪時，才分得出收到的是哪一輪的
+    letter = chr(ord('A') + len(glob.glob(os.path.join(LOGS, 'send_*.csv'))) % 26)
     log = os.path.join(LOGS, datetime.now().strftime('send_%Y%m%d_%H%M%S_%f.csv'))
     print(f'從 {os.path.realpath(path)} 發送，紀錄 {log}')
     parser, sent, acked = c01b.Parser(), 0, 0
@@ -62,7 +65,7 @@ def main():
         try:
             while count == 0 or sent < count:
                 sent += 1
-                data = a.byte if single else (f'T{sent:03d}' if a.test else a.text).encode()
+                data = a.byte if single else (f'{letter}{sent:03d}' if a.test else a.text).encode()
                 raw = c01b.send_byte(data[0]) if single else c01b.send_text(data)
                 t = time.time()
                 out.writerow([sent, f'{t:.3f}', c01b.hx(data)])

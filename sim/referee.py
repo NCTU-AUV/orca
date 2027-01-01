@@ -12,7 +12,7 @@
 另外扮演比賽的 Game Master 告知 flare 順序（任務可以訂閱這一個）：
     /comms/flare_order   std_msgs/String（latched），例如 "R-B-Y"
 決賽時船第一次完整穿過導航門，就發布這次的順序（規則：過了門才告訴隊伍，隊伍再用自己的通訊設備傳給 AUV）。
-重新計分時發布空字串（還沒告知）。**這個 topic 是暫定的**：實機的通訊方式還沒定，定了之後改 FLARE_ORDER_TOPIC。
+重新計分時發布空字串（還沒告知）。實機由 deploy/jetson 的 c01b 服務發同一個 topic（docs/c01b.md）。
 
 決賽（世界檔 <orca:referee mode="final">，sauvc_final.sdf）
     gate_passed            完整穿過導航門                                    +15
@@ -113,7 +113,7 @@ POINTS_FLARE = 20
 POINTS_FLARE_ORDER = 60
 POINTS_DRUM = {'drum_blue': 30, 'drum_red_pinger': 50, 'drum_red': 10}
 POINTS_SURFACE = 5
-FLARE_ORDER_TOPIC = '/comms/flare_order'     # 暫定，見檔頭
+FLARE_ORDER_TOPIC = '/comms/flare_order'     # 跟實機的 c01b 服務一樣
 FLARE_CODE = {'red': 'R', 'yellow': 'Y', 'blue': 'B'}
 POINTS_SQUARE = 20
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""測試節點：訂閱 /comms/rx、/comms/flare_order，印出何時收到什麼。用 ./run.sh monitor 啟動。
+"""測試節點：訂閱 /comms/rx、/comms/flare_order，印出何時收到什麼。在筆電上用 ./run.sh monitor 啟動；
+船上是 deploy/up.sh --comms-monitor（c01b_monitor 服務，寫進場次的 comms/），收工後用 c01b_compare.py 比對。
 
 c01b_send.py 在同一台跑的時候，拿它最新的紀錄（logs/send_*.csv）比對，算延遲和漏包；
-發送端開始新的一輪，或這裡按 Ctrl-C 時印出統計。每一則也寫進 logs/rx_<時間>.csv。
+發送端開始新的一輪，或這裡按 Ctrl-C 時印出統計。每一則也寫進 logs/rx_<時間>.csv，
+另外每 5 秒一行 alive，證明這段時間 monitor 開著（一包都沒收到時才分得出是漏掉還是沒在記）。
 """
 import csv
 import glob
@@ -18,8 +20,9 @@ from std_msgs.msg import String
 
 import c01b
 
-LOGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs')
+LOGS = os.environ.get('C01B_LOGS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs')
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+ALIVE_S = 5.0
 MAX_DELAY_S = 10.0      # 發送後超過這麼久才收到的，不算同一包
 
 
@@ -78,7 +81,14 @@ class Monitor(Node):
         self.create_subscription(String, '/comms/rx', self.on_rx, 100)
         self.create_subscription(String, '/comms/flare_order', self.on_order, LATCHED)
         self.create_timer(0.5, self.find_run)
+        self.create_timer(ALIVE_S, self.alive)
+        self.alive()
         print(f'等 /comms/rx…　紀錄 {path}', flush=True)
+
+    def alive(self):
+        now = f'{time.time():.3f}'
+        self.csv.writerow([now, now, '', 'alive', '', '', '', '', ''])
+        self.file.flush()
 
     def find_run(self):
         """發送端開了新的一輪：印出上一輪的統計，從頭算。只看這個節點啟動之後的。"""

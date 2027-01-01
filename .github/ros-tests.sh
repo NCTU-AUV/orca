@@ -15,6 +15,7 @@ for dir in "$@"; do
   case $dir in                # 只有這些測試要的，不讓每個 job 都下載
     src/orca_perception/* | src/orca_cam_bridge/*) PACKAGES+=(python3-opencv) ;;
     src/orca_session/* | src/orca_mission/*) PACKAGES+=(ros-humble-rosbag2-storage-mcap) ;;
+    tools/c01b) PACKAGES+=(python3-serial) ;;
     tools/*) PACKAGES+=(python3-pygame) ;;
   esac
 done

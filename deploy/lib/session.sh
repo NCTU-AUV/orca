@@ -14,6 +14,7 @@
 #     info/closed.txt                怎麼收尾的（down.sh、teleop.sh，或下一次 up.sh 補救）
 #     bag_<時間>/                    全程 rosbag：recorder 每次啟動一個資料夾，每 5 分鐘切一個 .mcap
 #     markers.csv                    標記（時間、來源、內容），同樣的標記也錄在 bag 的 /session/marker
+#     comms/                         水下通訊何時收到什麼（up.sh --comms-monitor 才有）
 #     mission/、pool_tests/          行為樹、水池測試腳本的 CSV
 #     fc_logs/<編號>.BIN             這個場次的飛控 DataFlash（down.sh、Jetson 的 teleop.sh 收尾時拉的）
 #     fc_logs/<編號>/<類型>.csv      .BIN 轉成的 CSV，加上 ros_time（收尾時自動轉，或 ./fc_logs.sh csv）
@@ -38,6 +39,11 @@ session_prepare() {
   [[ -d $SESSION_ROOT && -w $SESSION_ROOT ]] && return 0
   docker run --rm --network none --entrypoint sh -v "$PWD/logs:/logs" orca-base \
     -c "mkdir -p /logs/session && chown $(id -u):$(id -g) /logs /logs/session"
+}
+
+# 水下通訊的紀錄（up.sh --comms-monitor）啟動時就決定寫進哪個場次，所以跟著場次停
+stop_comms_monitor() {
+  if service_running c01b_monitor; then docker compose stop c01b_monitor > /dev/null 2>&1 || true; fi
 }
 
 session_current() { cat "$SESSION_ROOT/current" 2> /dev/null || true; }
@@ -154,6 +160,7 @@ session_begin() {
 飛控的 .BIN 之後（飛控上鎖時）用 ./fc_logs.sh$T fetch $PREV 拉。
 EOF
     docker compose stop recorder marker_log > /dev/null 2>&1 || true
+    stop_comms_monitor
     session_check_bags "$PREV" || true
     session_close "$PREV" '沒有用 down.sh 收尾，由下一次 up.sh 補救：停止錄影；容器的終端輸出遺失'
   fi
@@ -232,6 +239,7 @@ session_end() {
     session_mark "$src" "場次 $SESSION 結束" > /dev/null || echo '  「場次結束」的標記沒發出去' >&2
   fi
   docker compose stop recorder
+  stop_comms_monitor
   if session_check_bags "$SESSION"; then
     echo '  每個 bag 都有正常收尾'
   fi

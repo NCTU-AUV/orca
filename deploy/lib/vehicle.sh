@@ -46,6 +46,7 @@ services_up() {
     session_begin
     if (( NEW )); then touch "$SESSION_ROOT/$SESSION/info/starting"; fi      # session_started 做完才刪
     SERVICES+=(recorder)
+    if (( COMMS_MONITOR )); then SERVICES+=(c01b_monitor); fi
   fi
   before_services
   if stale=$(stale_containers "${SERVICES[@]}"); then
@@ -64,7 +65,9 @@ services_up() {
   fi
 }
 
-# env_up [--build] [--record] [--no-camera] [--no-kill-switch]
+COMMS_MONITOR=0      # up.sh --comms-monitor（只有 Jetson）：記錄水下通訊何時收到什麼
+
+# env_up [--build] [--record] [--comms-monitor] [--no-camera] [--no-kill-switch]
 env_up() {
   local a
   FORCE=0 RECORD=0 NO_KILL_SWITCH=0      # 沒寫 --no-kill-switch 就是要它有作用，停用著的會恢復
@@ -72,6 +75,7 @@ env_up() {
     case $a in
       --build) FORCE=1 ;;
       --record) RECORD=1 ;;
+      --comms-monitor) RECORD=1 COMMS_MONITOR=1 ;;
       --no-camera) NO_CAMERA=1 ;;
       --no-kill-switch) NO_KILL_SWITCH=1 ;;
     esac
@@ -85,6 +89,7 @@ env_up() {
   fi
   wait_for '開始錄影' 30 '看 docker compose logs recorder' session_recording "$SESSION"
   session_started
+  if (( COMMS_MONITOR )); then echo "水下通訊的紀錄：$SESSION_ROOT/$SESSION/comms/"; fi
   echo "場次 $SESSION 錄影中。收工用 ./down.sh$T"
 }
 

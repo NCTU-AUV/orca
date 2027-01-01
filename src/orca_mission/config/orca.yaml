@@ -1,7 +1,7 @@
 # orca_mission 的載具設定：相機、指令上限。行為樹本身在 trees/。
 
 # 水下通訊：flare 的順序（std_msgs/String，例如 R-B-Y，transient local）。
-# 模擬由 sim_referee 發（過導航門時；START=drop 時一開始就發）。實機接上水下通訊後改成它發的 topic
+# 模擬由 sim_referee 發（過導航門時；START=drop 時一開始就發）。實機由 deploy/jetson 的 c01b 服務發（docs/c01b.md）
 comms:
   flare_order_topic: /comms/flare_order
 
