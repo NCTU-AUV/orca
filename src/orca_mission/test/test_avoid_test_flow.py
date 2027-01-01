@@ -1,4 +1,4 @@
-"""只測避障的行為樹（trees/avoid_test.yaml）在平面模型裡跑：下潛 → 直走 → 繞橘色 flare → 接續直走 → 上浮，沒有門。
+"""只測避障的行為樹（trees/avoid_test.yaml）在平面模型裡跑：下潛 → 直走 → 繞紅色柱子 → 接續直走 → 上浮，沒有門。
 
     cd src/orca_mission && python3 -m pytest test/test_avoid_test_flow.py
 """
@@ -26,8 +26,9 @@ def run(w, **overrides):
     return h
 
 
-def world(orange_xy, cls=GateOrangeWorld, **kw):
-    w = cls((10.0, 0.0), orange_xy, **kw)
+def world(orange_xy, cls=GateOrangeWorld, label='red_flare', **kw):
+    """平面模型裡擋路的那支柱子（orange_xy），被認成 label。"""
+    w = cls((10.0, 0.0), orange_xy, orange_as=label, **kw)
     w.has_gate = False
     return w
 
@@ -41,14 +42,14 @@ def nodes(node, kind):
 
 
 def test_same_avoidance_as_gate_pass_yaw():
-    """避障的參數、預設值跟 gate_pass_yaw 一樣，只差在不看門、固定直走比較短。"""
+    """避障的參數、預設值跟 gate_pass_yaw 一樣，只差在閃紅色柱子、不看門、固定直走比較短。"""
     full, single = read(os.path.join(TREES, 'gate_pass_yaw.yaml')), read(TREE)
     (mine,) = nodes(single['root'], 'AvoidObstacle')
     theirs = nodes(full['root'], 'AvoidObstacle')
-    assert theirs and mine['gate_labels'] == []
+    assert theirs and mine['gate_labels'] == [] and mine['labels'] == ['red_flare']
 
     def params(n):
-        return {k: v for k, v in n.items() if k not in ('child', 'gate_labels', 'pass_s')}
+        return {k: v for k, v in n.items() if k not in ('name', 'child', 'labels', 'gate_labels', 'pass_s')}
     for other in theirs:
         assert params(mine) == params(other)
     assert single['vars']['depth'] == full['vars']['depth'] and single['vars']['surge'] == full['vars']['surge']
@@ -89,6 +90,12 @@ def test_goes_straight_when_not_in_the_way():
     assert abs(w.y) < 0.05 and not w.orange_hit
 
 
+def test_orange_is_not_dodged():
+    """只閃紅色柱子：正前方是橘色的就照樣直走。"""
+    h = run(world((5.0, 0.2), label='orange_flare'))
+    assert h.task_order() == ['Dive', 'Cruise', 'Hold'], h.logs
+
+
 def test_no_flare_goes_straight_and_surfaces():
     w = FlareWorld({})
     h = run(w)
@@ -98,7 +105,7 @@ def test_no_flare_goes_straight_and_surfaces():
 
 def test_gate_in_view_does_not_change_side():
     """池子裡剛好有門：不看它。flare 偏右就往左繞（gate_pass_yaw 會因為門在右邊很遠改往右）。"""
-    w = GateOrangeWorld((10.0, 4.0), (5.0, 0.3))
+    w = GateOrangeWorld((10.0, 4.0), (5.0, 0.3), orange_as='red_flare')
     h = run(w)
     assert h.status == Status.SUCCESS and w.y < 0 and not w.orange_hit, h.logs
 
