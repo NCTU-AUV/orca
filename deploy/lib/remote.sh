@@ -239,7 +239,8 @@ port_used() {
 # - 不同步、也不會刪的：各環境的 logs/（紀錄）、TensorRT 引擎（*.engine，在 Jetson 上轉的，只能在同型號、
 #   同 TensorRT 版本的機器上用）和它的驗證紀錄（*.engine.checked，記著是哪一份模型轉的：模型換過 up.sh 會自己重轉）、
 #   各台 Jetson 自己的設定（deploy/jetson/.env，例如 kill switch 的腳位）、這台的模擬與編輯器暫存、
-#   Mac 的原生環境（deploy/mac/.pixi、.native，約 5 GB）。
+#   Mac 的原生環境（deploy/mac/.pixi、.native，約 5 GB）、訓練 v3 的資料和存檔（ml/rfdetr/v3 的 data/、runs/，約 16 GB）、
+#   Python 的 .venv/。rsync 不看 .gitignore，大的東西要在這裡列出來。
 # - ml/rfdetr/weights/ 只更新、不刪：沒跑過 export_onnx.sh 的電腦（例如 Mac）沒有 ONNX 那三個檔，Jetson 上的被刪掉的話會起不來。
 # - macOS 內建的 rsync（openrsync）也能用，所以用 --stats，不用它不認得的 --info。
 sync_code() {
@@ -249,6 +250,7 @@ sync_code() {
     --exclude '/deploy/jetson/.env' \
     --filter 'P /ml/rfdetr/weights/*' \
     --exclude '/deploy/mac/.pixi/' --exclude '/deploy/mac/.native/' --exclude '/.claude/' \
+    --exclude '/ml/rfdetr/v3/data/' --exclude '/ml/rfdetr/v3/runs/' --exclude '.venv/' \
     --exclude '__pycache__/' --exclude '*.pyc' --exclude '.pytest_cache/' \
     --exclude '/.vscode/' \
     --exclude '/sim/worlds/generated/' \
