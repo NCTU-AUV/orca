@@ -1,296 +1,209 @@
-"""閃避障礙物（碰到就 abort 的橘色 flare）：船在往前時看到就規劃一條繞過它、回到門中線的路徑，航向不動。
+"""閃避橘色 flare（碰到就 abort）：只看畫面上的比例，不估距離、不用推算位置，航向不動。
 
-行為樹用 AvoidObstacle 裝飾節點（bt/behaviours.py）包住過門的動作（CenterGate、ApproachGate）。
-船在往前時（surge > 0；平移對準時不看），它每次 tick 看前視有沒有障礙物（obstacles），估出障礙物在哪（推算位置的 zero 框）、門中線在哪，
-照「現在的位置直直往門中線走」會不會離障礙物太近（needs_dodge），會就停掉裡面的動作、跑 Dodge，
-跑完再從頭重跑裡面的動作（對準門、接近門）。
+行為樹用 AvoidObstacle 裝飾節點（bt/behaviours.py）包住過門的動作；船在往前、flare 擋在路上時，
+停掉裡面的動作跑 Dodge，繞完從頭重跑裡面的動作（回到門中線靠視覺，CenterGate）。
 
-座標：航向鎖住（ψ = 開始時的目標航向），用「前進 a、右舷 b」兩個軸（a = p·(cos ψ, sin ψ)、
-b = p·(−sin ψ, cos ψ)，p 是 zero 框的推算位置）。障礙物在 (fa, fb)，門中線是 b = gb。
+lane = offset_x / (2 × 框寬)：flare 離「船頭正前方那條線」幾個 flare 寬（右正左負）。
+分子分母都跟焦距成正比、跟距離成反比，除完就跟距離、焦距、水下折射無關（跟 CenterGate 的 lateral 同一招）。
 
-路徑（Dodge，兩個點，航向全程不動，surge、sway 一起出，斜著走）：
-  W1 = (fa − pass_len, fb + s·clearance)   在障礙物前 pass_len 公尺就要偏到旁邊
-  W2 = (fa + pass_len, fb + s·clearance)   保持這個橫向，直到過了障礙物 pass_len 公尺
-過了 W2 就結束。回到門中線交給視覺（AvoidObstacle 從頭重跑 CenterGate、ApproachGate）：
-推算的門中線、障礙物距離在 Gazebo 裡會差 1 m，用它斜著衝回去會在離門很近、還沒對準的地方停下來。
-outputs['gate_bearing']：從繞完的位置看門中線在哪邊（CenterGate 看不到門時往那邊找）。
-整段都沒看到門就不輸出，沿用原來的（FindGate 找到的方位）。
-選邊時多算一段 G = (fa + pass_len + merge, gb)（回到門中線的代價），不實際走。
-s（往右 +1、往左 −1）挑時間比較短的那邊：每一段的時間 = max(|Δa| / 前進速度, |Δb| / 橫移速度)；
-時間一樣（常見：都是前進決定的）就挑橫移總距離比較短的那邊。
-障礙物在畫面左邊、右邊、中間都一樣算：看的是它跟門中線的相對位置，不是等它到畫面正中間。
-走的時候障礙物、門還看得到就更新它們的位置（取平均），三個點跟著重算（s 不變）。
+Dodge 的三個階段：
+  1. 讓開：往 side 橫移，直到 flare 在旁邊 ≥ lane_min 個寬。框寬 ≥ near_width（近）時不前進，只橫移。
+  2. 前進：空間夠了就直走，直到 flare 從側邊離開畫面。
+  3. 經過：flare 從側邊離開畫面時還在前方 3 m 多（水下視角），之後固定再直走 pass_s 秒就算閃過了，
+     不管看不看得到門、不估還差多遠。所以 pass_s 要照實際船速訂：約 4.5 m ÷ 船速。
+     途中又看到 flare：回到 1、2 照畫面走，之後重新計時。
+繞完回到門中線靠 CenterGate；outputs['gate_bearing'] 告訴它看不到門時往哪邊找（gate_now）。
 
-速度：送 surge、sway 的比例讓「推算的速度」朝向目前的點，兩軸都不超過 surge、sway。
-船停推之後還會滑（速度一階延遲 tau），所以用「位置 + 速度 × tau」（預估停下來的位置）來算方向和到了沒；
-接手時的速度從推算位置帶進來（前一個動作可能正在橫移）。橫向差 lat_tol 以內不修；要修就至少 sway_min
-（剛好超過死區的小推力，推算以為幾乎不動，Gazebo 裡會推著船漂）。障礙物看不到時（太近、出了畫面），
-還沒過它、已經在它旁邊時不往它那邊橫移，旁邊那段多走 blind_extra 才斜回去。障礙物的位置以最近的觀測為主。
-距離用框下緣（池底）的俯角估（flare.py 的 flare_distance，橘色高 1.5 m），太近、框下緣出畫面時估不出來，
-那時就不更新障礙物的位置，用之前的。位移都是推算的（config/orca.yaml 的 odometry），實機要先校正。
+超過 timeout 秒不算失敗，一樣回去對準門、繼續任務（往前時還擋路，AvoidObstacle 會再避一次）。
+但 flare 已經離開畫面時它可能就在船旁邊，這時往門平移會撞上，所以先照 1～3 走完才結束
+（不會沒完沒了：看不到 flare 時最多再橫移 sway_s、直走 pass_s 秒）。
 """
 import dataclasses
 import math
+import statistics
 
 from ..vehicle import Command
 from .base import Task, _labels
-from .flare import flare_distance
 
-ORANGE_SIZE = 1.5       # 橘色 flare 的實際高度 [m]
 GATE_LABELS = ['gate', 'qualification_gate']
 
 
-def axes(yaw):
-    h = math.radians(yaw)
-    return (math.cos(h), math.sin(h)), (-math.sin(h), math.cos(h))
+def lane_of(offset_x, width):
+    """目標中心離船頭正前方那條線幾個「目標寬」（右正左負）。跟距離、焦距都無關。"""
+    return offset_x / (2.0 * width) if width > 0 else math.copysign(math.inf, offset_x)
 
 
-def to_ab(p, yaw):
-    u, r = axes(yaw)
-    return p[0] * u[0] + p[1] * u[1], p[0] * r[0] + p[1] * r[1]
+def side_clipped(s, edge=0.98):
+    """框碰到畫面左右緣：寬度變窄，不能拿來算比例。"""
+    return s.offset_x - s.width <= -edge or s.offset_x + s.width >= edge
 
 
-def obstacles(snap, labels, camera, min_score, max_age, see_dist, floor, cam_offset, near_guess=None):
-    """前視看到的障礙物 → [(Sighting, 估的距離, zero 框的 (x, y))]，近的在前。
-    只看偵測模型給的 label（在 labels 裡的），不用框的幾何猜顏色；距離估得出來、≤ see_dist。
-    near_guess：框下緣出了畫面（太近、估不出距離）時當作在這個距離 [m]；None = 這種不算
-    （例如平移到門中線之後，flare 才從畫面邊緣進來、已經在前面 2.5 m）。"""
-    cam = snap.depth + cam_offset
-    out = []
-    for s in snap.sightings(_labels(labels), camera, max_age, min_score):
-        d = flare_distance(s, cam, floor, ORANGE_SIZE)
-        if not math.isfinite(d) and near_guess is not None and s.clip_bottom:
-            d = near_guess
-        b = s.abs_bearing if math.isfinite(s.abs_bearing) else snap.heading + s.bearing
-        if not (math.isfinite(d) and d <= see_dist and math.isfinite(b)):
-            continue
-        b = math.radians(b)
-        out.append((s, d, (snap.pose[0] + d * math.cos(b), snap.pose[1] + d * math.sin(b))))
-    return sorted(out, key=lambda o: o[1])
-
-
-def gate_lateral(snap, yaw, labels, camera, min_score, max_age, gate_width, max_frame_width=0.8):
-    """看得到門：門中線的橫向座標 gb（同 to_ab 的 b）；看不到、或門框太寬（太近、被切到）：None。
-    門中心離船的橫向距離 = offset_x / (2 × 框寬) × 門寬（CenterGate 的算法，跟距離、內參無關）。
-    框碰到畫面左右緣（offset_x ± 框寬 到 ±1）也不算。"""
+def gate_lane(snap, labels, camera, min_score, max_age, gate_ratio, max_frame_width=0.8):
+    """門中線在船的哪邊，換成「幾個 flare 寬」；看不到、太近、或門框被切到就 None。"""
     s = snap.best(_labels(labels), camera, max_age, min_score)
-    if s is None or not 0 < s.width <= max_frame_width:
+    if s is None or not 0 < s.width <= max_frame_width or side_clipped(s, 0.93):
         return None
-    if s.offset_x - s.width <= -0.98 or s.offset_x + s.width >= 0.98:
-        return None                 # 框碰到畫面左右緣：門被切掉一部分，框變窄，算出來的偏移會爆掉
-    return to_ab(snap.pose, yaw)[1] + s.offset_x / (2.0 * s.width) * gate_width
+    return lane_of(s.offset_x, s.width) * gate_ratio
 
 
-def seg_dist(p, a, b):
-    """點 p 到線段 ab 的距離。"""
-    ax, ay = b[0] - a[0], b[1] - a[1]
-    n = ax * ax + ay * ay
-    t = 0.0 if n == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / n))
-    return math.hypot(p[0] - a[0] - t * ax, p[1] - a[1] - t * ay)
+def in_the_way(lane, gate, lane_min):
+    """從船現在的位置（0）平移到門中線（gate）、再往前走，這條帶子左右各 lane_min 以內有沒有 flare。"""
+    return min(0.0, gate) - lane_min < lane < max(0.0, gate) + lane_min
 
 
-def needs_dodge(start, obstacle, gb, clearance):
-    """(a, b) 座標：從 start 直直往門中線（障礙物旁邊的 (fa, gb)）走，會不會離障礙物 < clearance。
-    障礙物已經在後面（fa ≤ start 的 a）：不用閃。"""
-    fa, fb = obstacle
-    if fa <= start[0]:
-        return False
-    return seg_dist(obstacle, start, (fa, gb)) < clearance
+def pick_side(lane, gate, lane_min, prefer=1.0):
+    """+1 往右、-1 往左：挑橫移總量（繞出去 + 回門中線）小的那邊；差不到半個 flare 寬就照 prefer。"""
+    cost = {s: abs(lane + s * lane_min) + abs(lane + s * lane_min - gate) for s in (1.0, -1.0)}
+    if abs(cost[1.0] - cost[-1.0]) <= 0.5:
+        return prefer
+    return min(cost, key=cost.get)
 
 
-def plan(start, obstacle, gb, side, clearance, pass_len, merge):
-    """(a, b) 座標的三個點 [W1, W2, G]。"""
-    fa, fb = obstacle
-    off = fb + side * clearance
-    return [(fa - pass_len, off), (fa + pass_len, off), (fa + pass_len + merge, gb)]
+class FlareTrack:
+    """最近幾幀的橘色 flare：寬度、lane 取中位數。每一幀偵測只用一次。"""
 
+    def __init__(self, window=5):
+        self.window = window
+        self.items = []             # (t, offset_x, width, lane)
+        self.frame = None
+        self.width = 0.0            # 最近一次沒被左右緣切到的寬（中位數）
 
-def path_time(start, points, u_max, v_max):
-    t, prev = 0.0, start
-    for p in points:
-        t += max(abs(p[0] - prev[0]) / u_max, abs(p[1] - prev[1]) / v_max)
-        prev = p
-    return t
+    def update(self, snap, labels, camera, min_score, max_age, see_width, near=None):
+        """這次有新的觀測就回傳它的 Sighting，否則 None。near：只收 offset_x 在它附近的（鎖定同一支）。"""
+        found = [s for s in snap.sightings(_labels(labels), camera, max_age, min_score)
+                 if s.width >= see_width]
+        if near is not None:
+            found = [s for s in found if abs(s.offset_x - near) <= 0.4]
+        if not found:
+            return None
+        s = max(found, key=lambda s: s.width)       # 框最寬 = 最近
+        if s.frame == self.frame:
+            return None
+        self.frame = s.frame
+        w = s.width
+        if side_clipped(s):
+            w = max(w, self.width)                  # 切到的框變窄：用之前的寬，lane 才不會假的變大
+        self.items = [i for i in self.items if s.t - i[0] <= 1.0][-(self.window - 1):]
+        self.items.append((s.t, s.offset_x, w, lane_of(s.offset_x, w)))
+        self.width = statistics.median(i[2] for i in self.items)
+        return s
 
+    @property
+    def n(self):
+        return len(self.items)
 
-def lateral_travel(start, points):
-    total, prev = 0.0, start
-    for p in points:
-        total += abs(p[1] - prev[1])
-        prev = p
-    return total
+    @property
+    def lane(self):
+        return statistics.median(i[3] for i in self.items)
 
-
-def pick_side(start, obstacle, gate_b, clearance, pass_len, merge, u_max, v_max, prefer=1.0):
-    """+1 右舷、−1 左舷：先比時間（差 5% 以內算一樣），一樣就比橫移的總距離（差 5 cm 以內算一樣），
-    再一樣就照 prefer。前進比較慢時兩邊的時間常常一樣（都是前進決定的），這時橫移少的那邊離障礙物、門中線都比較順。"""
-    cost = {}
-    for s in (1.0, -1.0):
-        pts = plan(start, obstacle, gate_b, s, clearance, pass_len, merge)
-        cost[s] = (path_time(start, pts, u_max, v_max), lateral_travel(start, pts))
-    (tr, lr), (tl, ll) = cost[1.0], cost[-1.0]
-    if abs(tr - tl) > 0.05 * min(tr, tl):
-        return 1.0 if tr < tl else -1.0
-    if abs(lr - ll) > 0.05:
-        return 1.0 if lr < ll else -1.0
-    return prefer
-
-
-def speed_of(cmd, scale, deadband):
-    """推力 → 推算的速度（同 localizer.py）。"""
-    if abs(cmd) <= deadband:
-        return 0.0
-    return scale * (cmd - math.copysign(deadband, cmd)) / (1.0 - deadband)
-
-
-def cmd_of(speed, scale, deadband):
-    """推算的速度 → 推力（speed_of 的反函數）；速度很小時 0。"""
-    if abs(speed) < 1e-3 or scale <= 0:
-        return 0.0
-    return math.copysign(deadband + abs(speed) * (1.0 - deadband) / scale, speed)
+    @property
+    def offset(self):
+        return self.items[-1][1]
 
 
 class Dodge(Task):
-    """規劃路徑繞過障礙物、回到門中線，航向不動。見檔頭。
-
-    obstacle_x、obstacle_y：開始時估的障礙物位置（zero 框）；gate_b：門中線的橫向座標（NaN = 看不到門，
-    回到開始時的橫向）。side：0 自己挑（pick_side），+1／−1 指定。"""
+    """往旁邊讓開、直走過去，航向不動。見檔頭。寬度都是框寬 / 畫面寬。"""
 
     @dataclasses.dataclass
     class Params:
-        obstacle_x: float
-        obstacle_y: float
-        gate_b: float = math.nan
-        side: float = 0.0
-        prefer: float = 1.0             # 兩邊差不多時往哪邊（+1 右、−1 左）
-        clearance: float = 1.2          # 經過障礙物旁邊時，船中心離它的橫向距離 [m]
-        pass_len: float = 0.8           # 障礙物前後各這麼長要保持在旁邊 [m]
-        merge: float = 1.0              # 過了之後斜著回到門中線的前進距離 [m]
-        surge: float = 0.2              # 推力上限
+        lane: float                     # 開始時 flare 在哪（幾個 flare 寬，右正左負）
+        width: float                    # 開始時的框寬 / 畫面寬
+        offset: float = 0.0
+        gate: float = math.nan          # 門中線（幾個 flare 寬）；NaN = 沒看到
+        side: float = 0.0                       # 0 自己挑，+1／−1 指定
+        prefer: float = 1.0                     # 兩邊差不多時往哪邊（+1 右、−1 左）
+        lane_min: float = 8.0                   # flare 要在旁邊幾個 flare 寬才往前過（8 × 15 cm = 1.2 m）
+        lane_keep: float = 0.85                 # 夠了之後，掉到 lane_min × 這個以下才再橫移（避免來回切換）
+        slow_lane: float = 2.0                  # 還差這麼多個寬以內就用 sway_slow，減少滑過頭
+        sway_slow: float = 0.15                 # 要比 T200 死區大
+        near_width: float = 0.045               # 框到這麼寬、空間還不夠：不前進
+        surge: float = 0.3                      # 實機水下定深 0.30 m/s（2026-12-12 的 DVL）
         sway: float = 0.3
-        tol: float = 0.15               # 到點的門檻（前進）[m]
-        lat_tol: float = 0.25           # 橫向差這麼多以內就不再修（不送 sway），也算到點 [m]
-        sway_min: float = 0.15          # 要修橫向時 sway 至少這麼大：剛好超過死區的小推力，推算以為幾乎不動，
-                                        # 實際（Gazebo）會推著船慢慢漂（2026-12-29：sway 0.092 五秒漂了 1.1 m）
-        lost_s: float = 0.5             # 障礙物這麼久沒看到算看不到
-        blind_extra: float = 1.0        # 看不到障礙物時，旁邊那段再多走這麼長才斜回去 [m]
-        vel_a: float = 0.0              # 開始時的速度（推算，前進、右舷）[m/s]：前一個動作可能還在橫移
-        vel_b: float = 0.0
-        timeout: float = 60.0
+        lost_s: float = 0.7                     # 這麼久沒看到才算看不到
+        sway_s: float = 7.0                     # 空間還不夠就跟丟：往外橫移累計到這麼多秒
+        pass_s: float = 15.0                    # flare 離開畫面後固定再直走幾秒（約 4.5 m；改 surge 要跟著改）
+        timeout: float = 90.0                   # 超過、而且 flare 還在前面看得到：結束，回去重新對準門
         labels: list = dataclasses.field(default_factory=lambda: ['orange_flare'])
         gate_labels: list = dataclasses.field(default_factory=lambda: list(GATE_LABELS))
-        gate_width: float = 1.5
+        gate_ratio: float = 10.0                # 門寬 / flare 寬 = 1.5 m / 0.15 m（用實際的框量過再改）
         camera: str = 'front'
         min_score: float = 0.5
         max_age: float = 0.5
-        see_dist: float = 8.0
-        assoc: float = 1.5              # 新的觀測離目前估的位置這麼近才算同一個障礙物 [m]
-        floor: float = None             # 以下不給就用 config/orca.yaml 的 odometry（TaskRunner.start 填）
-        cam_offset: float = None
-        tau: float = None
-        deadband: float = None
-        speed_surge: float = None
-        speed_sway: float = None
+        see_width: float = 0.018                # 框比這個窄不看
 
     @classmethod
     def check(cls, params):
         if params.get('side', 0.0) not in (0, 1, -1):
             raise ValueError(f'side 要是 0（自己挑）、1（右）或 -1（左），拿到 {params.get("side")!r}')
-        for k in ('clearance', 'surge', 'sway'):
+        for k in ('lane_min', 'surge', 'sway', 'pass_s', 'gate_ratio'):
             if k in params and params[k] <= 0:
                 raise ValueError(f'{k} 要是正數')
 
     def on_start(self, snap):
         p = self.p
         self.yaw = self.hold.target_yaw
-        self.obs = to_ab((p.obstacle_x, p.obstacle_y), self.yaw)
-        self.n_obs = 1
-        here = to_ab(snap.pose, self.yaw)
-        self.gate_seen = math.isfinite(p.gate_b)
-        self.gb = p.gate_b if self.gate_seen else here[1]
-        self.u_max = speed_of(p.surge, p.speed_surge, p.deadband)
-        self.v_max = speed_of(p.sway, p.speed_sway, p.deadband)
-        self.side = p.side or pick_side(here, self.obs, self.gb, p.clearance, p.pass_len, p.merge,
-                                        self.u_max, self.v_max, p.prefer)
-        self.i = 0
-        self.prev = (snap.now, here)
-        self.vel = (p.vel_a, p.vel_b)  # 接手時船可能還在動（例如 CenterGate 正在橫移），慣性要算進去
-        self.seen_t = snap.now
-        self.closest = math.inf
+        g = p.gate if math.isfinite(p.gate) else 0.0
+        self.side = p.side or pick_side(p.lane, g, p.lane_min, p.prefer)
         self.where = '右' if self.side > 0 else '左'
+        self.gate = p.gate if math.isfinite(p.gate) else None   # 最後看到的門中線
+        self.gate_ref = p.lane                                  # 那時 flare 的 lane
+        self.track = FlareTrack()
+        self.track.width = p.width
+        self.last_lane, self.last_offset, self.seen_t = p.lane, p.offset, snap.now
+        self.clear = False              # 旁邊的空間夠了
+        self.pass_t = None              # 開始盲走的時間
+        self.swayed = 0.0               # 累計往外橫移幾秒
+        self.t_prev = snap.now
 
-    def observe(self, snap):
-        """障礙物、門還看得到：更新它們的位置。"""
-        p = self.p
-        for s, d, xy in obstacles(snap, p.labels, p.camera, p.min_score, p.max_age, p.see_dist,
-                                  p.floor, p.cam_offset):
-            ab = to_ab(xy, self.yaw)
-            if math.hypot(ab[0] - self.obs[0], ab[1] - self.obs[1]) > p.assoc:
-                continue
-            self.n_obs = min(self.n_obs + 1, 20)
-            k = max(1.0 / self.n_obs, 0.3)  # 近的觀測比較重要：推算位置會漂，舊的觀測換算過來不準
-            self.seen_t = snap.now
-            self.obs = (self.obs[0] + (ab[0] - self.obs[0]) * k, self.obs[1] + (ab[1] - self.obs[1]) * k)
-            break
-        g = gate_lateral(snap, self.yaw, p.gate_labels, p.camera, p.min_score, p.max_age, p.gate_width)
-        if g is not None:
-            self.gb = self.gb + (g - self.gb) * 0.2 if self.gate_seen else g
-            self.gate_seen = True
+    def gate_now(self):
+        """門中線現在在船的哪邊（幾個 flare 寬，右正左負）；沒看過門就 None。
+        最後看到門之後船又橫移了多少，用 flare 的 lane 變化補回來（橫移時兩者變一樣多）。"""
+        return None if self.gate is None else self.gate + self.last_lane - self.gate_ref
+
+    def set_gate_bearing(self):
+        g = self.gate_now()
+        if g is not None:               # 沒看過門就不輸出：沿用 FindGate 找到的方位。CenterGate 只看正負
+            side = -self.side if abs(g) < 1.0 else math.copysign(1.0, g)    # 幾乎在正前方、分不出來：往反側
+            self.outputs = {'gate_bearing': self.yaw + 45.0 * side}
 
     def step(self, snap):
         p = self.p
         depth = self.hold.target_depth
+        dt, self.t_prev = snap.now - self.t_prev, snap.now
         stop = Command(0.0, 0.0, depth, self.yaw)
-        here = to_ab(snap.pose, self.yaw)
-        t0, prev = self.prev
-        if snap.now > t0:
-            dt = snap.now - t0
-            vel = ((here[0] - prev[0]) / dt, (here[1] - prev[1]) / dt)
-            self.vel = tuple(v + (w - v) * 0.5 for v, w in zip(self.vel, vel))
-            self.prev = (snap.now, here)
-        tau = p.tau or 0.0
-        ahead = (here[0] + self.vel[0] * tau, here[1] + self.vel[1] * tau)     # 現在停推會停在哪
-        self.observe(snap)
-        self.closest = min(self.closest, math.hypot(here[0] - self.obs[0], here[1] - self.obs[1]))
-        blind = snap.now - self.seen_t > p.lost_s
-        points = plan(here, self.obs, self.gb, self.side, p.clearance, p.pass_len, p.merge)[:2]
-        if blind:                       # 看不到障礙物：旁邊那段多走 blind_extra 才算過了它
-            points[1] = (points[1][0] + p.blind_extra, points[1][1])
-        while self.i < len(points):
-            wa, wb = points[self.i]
-            if ahead[0] >= wa - p.tol and abs(ahead[1] - wb) <= p.lat_tol:
-                self.i += 1
-            elif self.i < 2 and ahead[0] >= wa + p.tol and abs(ahead[1] - points[1][1]) <= p.lat_tol:
-                self.i += 1             # 已經在旁邊、往前超過了（例如重新估的位置往後移）
-            else:
-                break
-        if self.i >= len(points):
-            gate = '沒看到門，照原來的方位找'
-            if self.gate_seen:          # 沒看過門就不輸出：不能蓋掉前面（FindGate）找到的方位
-                diff = self.gb - here[1]
-                self.outputs = {'gate_bearing': self.yaw + (0.0 if abs(diff) <= p.lat_tol else math.copysign(45.0, diff))}
-                gate = f'門中線約在{"右" if diff > 0 else "左"}邊 {abs(diff):.1f} m'
-            return self.succeed(f'閃過了：往{self.where}繞，離障礙物最近 {self.closest:.1f} m（推算），{gate}', stop)
-        if self.elapsed(snap) > p.timeout:
-            return self.fail(f'{p.timeout:g} 秒還沒繞過（第 {self.i + 1}/2 點）', stop)
-        wa, wb = points[self.i]
-        da, db = wa - ahead[0], wb - ahead[1]
-        da = max(da, 0.0)               # 前進已經超過這個點、橫向還沒到：只橫移，不倒退
-        scale = min(self.u_max / abs(da) if abs(da) > 1e-6 else math.inf,
-                    self.v_max / abs(db) if abs(db) > 1e-6 else math.inf)
-        if not math.isfinite(scale):
-            return stop
-        surge = cmd_of(da * scale, p.speed_surge, p.deadband)
-        sway = cmd_of(db * scale, p.speed_sway, p.deadband)
-        if abs(db) <= p.lat_tol:
-            sway = 0.0                  # 差一點點就不修
-        elif abs(sway) < p.sway_min:
-            sway = math.copysign(p.sway_min, sway)
-        inside = self.side * (ahead[1] - self.obs[1]) < p.clearance + p.lat_tol
-        if blind and self.i < 2 and sway * self.side < 0 and inside:
-            sway = 0.0                  # 看不到障礙物、還沒過它、已經在它旁邊：不往它那邊靠
-                                        # （還在 clearance 外面就可以靠過去：到旁邊那條線就停，不會更近）
-        names = ('偏到旁邊', '從旁邊經過')
-        self.feedback = (f'往{self.where}繞，{names[self.i]}{"（看不到）" if blind else ""}：還差前進 {da:+.2f}、橫移 {db:+.2f} m'
-                         f'（障礙物 a {self.obs[0]:.1f} b {self.obs[1]:+.2f}，門中線 b {self.gb:+.2f}）')
-        return Command(max(-p.surge, min(p.surge, surge)), max(-p.sway, min(p.sway, sway)), depth, self.yaw)
+        out = Command(0.0, self.side * p.sway, depth, self.yaw)
+        ahead = Command(p.surge, 0.0, depth, self.yaw)
+        s = self.track.update(snap, p.labels, p.camera, p.min_score, p.max_age, p.see_width, self.last_offset)
+        if s is not None:
+            self.seen_t, self.last_offset, self.last_lane = snap.now, self.track.offset, self.track.lane
+            self.pass_t = None          # 又看到了：回去照畫面走
+        g = gate_lane(snap, p.gate_labels, p.camera, p.min_score, p.max_age, p.gate_ratio)
+        if g is not None:
+            self.gate, self.gate_ref = g, self.last_lane
+        if self.elapsed(snap) > p.timeout and self.pass_t is None and snap.now - self.seen_t <= p.lost_s:
+            self.set_gate_bearing()
+            return self.succeed(f'{p.timeout:g} 秒還沒繞過，flare 還在前面：重新對準門，繼續任務', stop)
+        room = -self.side * self.last_lane      # flare 在繞行方向的反側有幾個 flare 寬
+        if self.pass_t is None and snap.now - self.seen_t > p.lost_s:
+            # 看不到：從該出去的那一側離開畫面（或空間已經夠）才算正常
+            if self.clear or self.swayed >= p.sway_s:
+                self.pass_t = snap.now
+            else:                       # 空間還不夠就跟丟：不前進，橫移補滿 sway_s 秒
+                self.swayed += dt
+                self.feedback = f'往{self.where}繞，看不到 flare，再橫移（{self.swayed:.1f}/{p.sway_s:g} s）'
+                return out
+        if self.pass_t is not None:
+            left = p.pass_s - (snap.now - self.pass_t)
+            self.feedback = f'從旁邊經過，剩 {left:.1f} s'
+            if left > 0:
+                return ahead
+            self.set_gate_bearing()
+            return self.succeed(f'閃過了：往{self.where}繞', stop)
+        self.clear = room >= p.lane_min * (p.lane_keep if self.clear else 1.0)
+        self.feedback = f'往{self.where}繞：flare 在旁邊 {room:.1f}/{p.lane_min:g} 個寬、框寬 {self.track.width:.3f}'
+        if self.clear:
+            return ahead
+        self.swayed += dt
+        sway = p.sway_slow if p.lane_min - room < p.slow_lane else p.sway
+        surge = 0.0 if self.track.width >= p.near_width else p.surge
+        return Command(surge, self.side * sway, depth, self.yaw)
