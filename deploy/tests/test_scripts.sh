@@ -84,7 +84,10 @@ case "$*" in
   'inspect -f {{.Config.Cmd}} orca.kill_switch') echo "[kill_switch disabled:=$(cat "$STATE/kill_disabled")]" ;;
   'ps --filter name=^orca-foxglove'*) echo 'Up 3 minutes' ;;
   'ps -q --filter name=^orca-mission$') cat "$STATE/controllers.orca" 2> /dev/null | cut -d' ' -f1 ;;
-  'stop -t 15 '[!o]*) rm -f "$STATE"/controllers.* "$STATE/armed" ;;
+  'stop -t 15 '[!o]*)       # already_gone：剛好自己結束，容器已經不在了。stop_fails：停不掉，還在跑
+    if [[ -f $STATE/stop_fails ]]; then echo 'cannot stop container' >&2; exit 1; fi
+    if [[ -f $STATE/already_gone ]]; then rm -f "$STATE"/controllers.*; echo 'No such container' >&2; exit 1; fi
+    rm -f "$STATE"/controllers.* "$STATE/armed" ;;
   'exec '*' pkill -TERM -f /orca/tools/pool_tests/') [[ -f $STATE/pool ]] && rm "$STATE/pool" ;;
   'exec '*' pgrep -f /orca/tools/pool_tests/'*) [[ -f $STATE/pool ]] ;;
   'exec '*'/mavros/state')
@@ -967,6 +970,8 @@ test_sync() {
   done
   echo KILL_SWITCH_LINE=112 > "$dst/deploy/jetson/.env"
   touch "$dst/old/f" "$dst/deploy/jetson/logs/session/$SESSION/x.csv" "$BOX"/deploy/mac/{.pixi,.native}/big "$BOX/.claude/big"
+  mkdir -p "$BOX"/ml/rfdetr/v3/{data/pool,runs/full,.venv}
+  touch "$BOX"/ml/rfdetr/v3/{train.py,data/pool/1.jpg,runs/full/checkpoint.ckpt,.venv/big}
   rm "$BOX"/ml/rfdetr/weights/{rfdetr-large.json,check_reference.json}
   echo 'laptop 的新模型' > "$BOX/ml/rfdetr/weights/rfdetr-large.onnx"
   git -C "$BOX" init -q
@@ -982,7 +987,10 @@ test_sync() {
   for f in rfdetr-large.json check_reference.json x.engine x.engine.checked; do
     ok "同步：Jetson 上的 $f 還在" test -f "$dst/ml/rfdetr/weights/$f"
   done
-  for f in deploy/mac/.pixi deploy/mac/.native .claude; do ok "同步：不帶 $f" not test -e "$dst/$f"; done
+  for f in deploy/mac/.pixi deploy/mac/.native .claude ml/rfdetr/v3/{data,runs,.venv}; do
+    ok "同步：不帶 $f" not test -e "$dst/$f"
+  done
+  ok '同步：訓練的程式有過去' test -f "$dst/ml/rfdetr/v3/train.py"
   git -C "$BOX" worktree add -q "$BOX.worktree"
   run ../../repo.worktree/deploy/update.sh
   ok '從 worktree 同步：擋下來' rc 1
@@ -1028,6 +1036,17 @@ test_rpi_deploy() {
   run rpi-relay/deploy.sh
   ok '更新：成功' rc 0
   ok '更新：在跑的是新的' cmp "$BOX/deploy/rpi-relay/cam_relay.py" "$STATE/cam_relay"
+  ok '更新：套件都在，不重裝' not called '^pip'
+
+  # 上次裝到一半斷網：.venv 在，套件不在
+  local venv=$REMOTE/workspace/cam-relay/.venv/bin PATH=$STATE/bin:$PATH
+  mkdir "$STATE/bin"
+  printf '#!/bin/bash\necho "python3 $*" >> "$STATE/log"\n' > "$STATE/bin/python3"
+  printf '#!/bin/bash\nexit 1\n' > "$venv/python"
+  printf '#!/bin/bash\necho "pip $*" >> "$STATE/log"\n' > "$venv/pip"
+  chmod +x "$STATE/bin/python3" "$venv/pip"
+  run rpi-relay/deploy.sh
+  ok '套件沒裝完：再裝一次' called '^pip install .*pyrealsense2'
 }
 
 # 模擬：就緒的那行後面還有很多輸出時，也要判斷成就緒
@@ -1504,7 +1523,19 @@ test_stop() {
   on mac stop.sh
   ok '還是解鎖：失敗' rc 1
   ok '還是解鎖：叫人用 kill switch' said 'kill switch'
-  rm "$STATE/armed"
+  echo 'm mission "/entrypoint.sh mission gate_pass"' > "$STATE/controllers.orca"
+  touch "$STATE/already_gone" "$STATE/pool"
+  on mac stop.sh
+  ok '停的時候剛好自己結束：水池測試照樣停' not test -f "$STATE/pool"
+  ok '停的時候剛好自己結束：照樣問飛控，叫人用 kill switch' said 'kill switch'
+  rm "$STATE/armed" "$STATE/already_gone"
+  echo 'm mission "/entrypoint.sh mission gate_pass"' > "$STATE/controllers.orca"
+  touch "$STATE/stop_fails"
+  on mac stop.sh
+  ok '停不掉：失敗，就算飛控現在是上鎖的' rc 1
+  ok '停不掉：說還在跑' said '任務還在跑'
+  ok '停不掉：不說已中止' not said '已中止'
+  rm "$STATE/stop_fails" "$STATE/controllers.orca"
 
   rm "$REMOTE/workspace/orca/deploy/"{stop,down,mission}.sh
   printf '#!/bin/bash\necho OLD_STOP >> "$STATE/log"\n' > "$REMOTE/workspace/orca/deploy/jetson/stop.sh"
@@ -1615,6 +1646,23 @@ test_status() {
   ok 'setup.sh 有缺的：說怎麼辦' said 'ssh-copy-id orin'
 }
 
+# 錄影不錄沒壓縮的影像（一路約 50 GB／小時）；-a 一訂閱，平常沒人看的也會開始發，所以每一路都要列在 -x
+test_recorder_topics() {
+  setup
+  local m skip t
+  skips() { grep -qE -- "$skip" <<< "$1"; }
+  for m in jetson laptop sim; do
+    skip=$(sed -n "s/^ *-x '\(.*\)'\$/\1/p" "$REPO/deploy/$m/compose.yaml" | sed 's/\$\$/$/g')
+    ok "${m}：找得到 -x" test -n "$skip"
+    for t in /camera/camera/color/image_raw /bottom_camera/image_raw /detections{,/mat}/{,bottom_}image; do
+      ok "${m}：不錄 $t" skips "$t"
+    done
+    for t in /detections /detections/mat /detections/stable /detections{,/mat}/{,bottom_}image/compressed /mavros/state; do
+      ok "${m}：要錄 $t" not skips "$t"
+    done
+  done
+}
+
 # 靜態檢查：變數後面直接接全形標點、中文的話要有大括號。macOS 的 UTF-8 語系把那些位元組當成字母，整串會變成變數名稱
 test_braces() {
   setup
@@ -1628,7 +1676,7 @@ LAPTOP=(test_braces test_latest_session test_fc_logs_usage test_fetch_weights te
         test_commands test_mission_ctrl_c test_stop test_update test_status test_sim)
 ALL=(test_engine test_stale_onnx test_recreate test_up_record test_no_camera test_no_kill_switch test_fc_params test_fc_logs test_git_version
      test_pool_test test_pool_bg test_motor test_qgc test_jetson_teleop test_mission_start
-     "${LAPTOP[@]}" test_rpi_deploy)
+     "${LAPTOP[@]}" test_rpi_deploy test_recorder_topics)
 case ${1:-} in
   '') set -- "${ALL[@]}" ;;
   laptop) set -- "${LAPTOP[@]}" ;;

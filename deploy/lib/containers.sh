@@ -147,7 +147,7 @@ status_details() {
 
 # 中止：停掉正在控制船的程式，確認飛控上鎖。模擬、Jetson、舊機體都一樣
 env_stop() {
-  local ids what adapter state=unknown
+  local ids what adapter left='' state=unknown
   docker_ok || die '連不到 Docker，沒有東西在跑'
   trap '' HUP                       # 中止到一半斷線也要做完
 
@@ -156,12 +156,19 @@ env_stop() {
   adapter=$(container "$PROJECT" fc_adapter)
   # 送 SIGTERM，程式自己收尾（MANUAL、全 0、上鎖），最多等 15 秒
   if [[ -n $ids ]]; then
+    # 剛好自己結束、容器已經不在的話 docker stop 也會失敗，所以再看一次是不是真的還在跑。
+    # 不管哪一種，下面的都要做：要問過飛控才知道有沒有上鎖
     # shellcheck disable=SC2086
-    docker stop -t 15 $ids > /dev/null
+    if ! docker stop -t 15 $ids > /dev/null; then
+      left=$(controllers "$PROJECT" | sed 's/^[^ ]* //' | LC_ALL=C sort -u | tr '\n' ' ') || left=$what
+      left=${left% }
+    fi
   fi
   if [[ -n $adapter ]]; then docker exec "$adapter" pkill -TERM -f /orca/tools/pool_tests/ > /dev/null 2>&1 || true; fi
 
-  if [[ -n $what ]]; then echo "已中止：$what"; else echo '沒有任務、鍵盤操控、水池測試在跑'; fi
+  if [[ -n $left ]]; then echo "停不掉：$left" >&2
+  elif [[ -n $what ]]; then echo "已中止：$what"
+  else echo '沒有任務、鍵盤操控、水池測試在跑'; fi
   if [[ -n ${MISSION_NAME:-} && $what == *任務* ]]; then docker logs --tail 15 "$MISSION_NAME" 2>&1 || true; fi
 
   # 不只相信程式有收尾，直接問飛控。adapter 5 秒收不到指令也會上鎖，所以多看幾次
@@ -178,4 +185,9 @@ env_stop() {
       die '警告：飛控還沒上鎖！馬上用 kill switch（拿掉磁鐵）' ;;
     *) echo '飛控：讀不到狀態（服務沒開，或飛控沒連上），沒辦法確認有沒有上鎖' >&2 ;;
   esac
+  # 現在上鎖也不算中止：例如還在倒數的任務，等一下會解鎖
+  if [[ -n $left ]]; then
+    if [[ $TARGET == sim ]]; then die "警告：${left}還在跑。./down.sh sim 全部關掉"; fi
+    die "警告：${left}還在跑，隨時可能解鎖！再跑一次 ./stop.sh，還是停不掉就斷推進器的電"
+  fi
 }
