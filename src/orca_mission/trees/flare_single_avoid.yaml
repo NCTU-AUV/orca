@@ -1,0 +1,111 @@
+# 撞柱測試，只撞一支、途中會避障（行為樹）。流程圖：flare_single_avoid.md（render_tree 產生）
+# 撞法跟 flare_single.yaml 一樣，避障跟 avoid_test.yaml 一樣（AvoidObstacle、tasks/avoid.py），改那邊要一起改
+# （test/test_flare_single_avoid_flow.py 會檢查）。
+#
+#   deploy/mission.sh flare_single_avoid                                          # 紅黃藍先看到哪支就撞哪支，閃橘色
+#   deploy/mission.sh flare_single_avoid -p flare=blue_flare                      # 只撞藍的
+#   deploy/mission.sh flare_single_avoid -p flare=blue_flare -p avoid=red_flare   # 撞藍的、閃紅的（兩個不要給同一種）
+#
+# 跟 flare_single 的差別：
+# - 橘色 flare 是障礙物，不撞。紅黃藍只當目標，路上有別支也不閃。
+# - 往前撞的途中橘色擋路（左右 1.2 m 以內、而且比柱子近）：往旁邊平移讓開、直走過去，然後在那裡重新轉 yaw 找柱子，
+#   從新的位置直接走過去，不平移回原來的線。往右繞就先往左找，往左繞就先往右找。最多繞 2 次，還擋路就失敗、上浮。
+# - 船頭還在轉向柱子、橘色在柱子後面、已經到柱子前面時不閃（ChaseFlare 的 ignores）。轉頭找的時候船不往前，也不閃。
+# - 繞完直走的秒數 avoid_pass_s 是 6（avoid_test 是 12）：只要走到橘色旁邊，走太多會超過柱子。
+# - 找柱子一次轉 30 度（flare_single 是 45）：水下視角可能只有 43 度（D435i），轉 45 度中間會漏掉一塊。
+#
+# 做不到的：
+# - 橘色把柱子完全擋住時找不到，轉一圈就上浮。擺的時候柱子要偏開「船到橘色」的連線至少 30 cm。
+# - 橘色被認成 yellow_flare 時會被當成目標撞上去。下水先用 -p flare=red_flare 或 blue_flare。
+# 這棵樹只給單獨測試用：決賽場地的橘色 flare 在導航門之前，不在撞柱的區域，比賽跑的 flare_hit 不會繞。
+# 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
+name: flare_single_avoid
+description: >
+  歸零 → 解鎖 → 下潛 → 原地轉 yaw 找 flare（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間
+  （橘色 flare 擋路就往旁邊讓開、直走過去，再從轉 yaw 找柱子重來）→ 柱子離開畫面後再往前 ram_s 秒 →
+  記成撞過 → 上浮（上鎖）。只撞一支，不估距離，深度全程固定，任何一步失敗就上浮。
+
+vars:
+  flare: [red_flare, yellow_flare, blue_flare]   # 要撞的，先看到哪支就撞哪支
+  avoid: [orange_flare]                          # 要閃的，不能跟 flare 重複
+  # 撞法：跟 flare_single.yaml 一樣，說明寫在那裡
+  depth: 1.0
+  min_score: 0.5
+  track_min_score: 0.4
+  track_gate: 5.0
+  surge: 0.2
+  ram_s: 6.0
+  ready_timeout: 60
+  find_step: 30.0           # 找柱子時每次轉幾度
+  # 避障：跟 avoid_test.yaml 一樣（avoid_pass_s 除外），說明寫在那裡
+  avoid_see_width: 0.018
+  avoid_lane_min: 8.0
+  avoid_near_width: 0.045
+  avoid_surge: 0.3
+  avoid_pass_s: 6.0         # 橘色離開畫面後再直走幾秒（約 1.8 m），然後重新找柱子
+  avoid_timeout: 90.0
+
+root:
+  type: Sequence
+  name: 撞一支柱子（會避障）
+  children:
+    - type: WaitReady
+      name: 等就緒
+      cameras: [front]
+      detections: true
+      timeout: $ready_timeout
+
+    - type: Confirm
+      name: 檢查清單
+      checklist:
+        - 船浮在水面、靜止，在認得到目標柱子的距離內（模擬裡紅的 2 m 外常常認不到，黃的、藍的約 5 m）
+        - 目標柱子偏開「船到橘色 flare」的連線至少 30 cm，沒有被擋住
+        - 船原地轉一圈不會碰到東西；橘色 flare 左右各留 3 m，目標柱子後面至少還有 3 m
+        - 繩子綁好（船會轉最多一圈），kill switch 在手邊
+        - QGC 的 joystick 關閉
+
+    - {type: Zero, name: 歸零}
+    - {type: Arm, name: 解鎖, depth: $depth}
+
+    - type: Sequence
+      name: 下水之後
+      timeout: 300      # 從解鎖後算，整段的上限（含繞 2 次）
+      children:
+        - type: Dive
+          name: 下潛
+          depth: $depth
+          tol: 0.05
+          stable_s: 2.0
+          timeout: 60
+
+        # 繞完從頭重跑裡面的動作：重新找柱子、再往前撞
+        - type: AvoidObstacle
+          name: 閃橘色 flare
+          labels: $avoid
+          gate_labels: []
+          see_width: $avoid_see_width
+          lane_min: $avoid_lane_min
+          near_width: $avoid_near_width
+          pass_s: $avoid_pass_s
+          dodge_timeout: $avoid_timeout
+          surge: $avoid_surge
+          child:
+            type: Sequence
+            name: 找柱子、撞
+            children:
+              # floor: 0 = 不估距離（同一個方向看到好幾支時比框高）
+              - {type: ScanFor, name: 轉 yaw 找, labels: $flare, min_score: $min_score, stop_on_seen: true, floor: 0,
+                 step: $find_step, away_from: '@dodge_side'}
+
+              - type: ChaseFlare
+                name: 對準中間往前撞
+                labels: $flare
+                min_score: $min_score
+                track_min_score: $track_min_score
+                track_gate: $track_gate
+                surge: $surge
+                after_s: $ram_s
+                timeout: 90
+
+        - {type: MarkHit, name: 記成撞過}
+        - {type: Finish, name: 上浮（上鎖）}

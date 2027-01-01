@@ -154,6 +154,7 @@ class Dodge(Task):
         self.pass_t = None              # 開始盲走的時間
         self.swayed = 0.0               # 累計往外橫移幾秒
         self.t_prev = snap.now
+        self.outputs = {'dodge_side': self.side}        # 往哪邊繞的：繞完要重新找目標時，從反方向找（ScanFor）
 
     def gate_now(self):
         """門中線現在在船的哪邊（幾個 flare 寬，右正左負）；沒看過門就 None。
@@ -164,7 +165,7 @@ class Dodge(Task):
         g = self.gate_now()
         if g is not None:               # 沒看過門就不輸出：沿用 FindGate 找到的方位。CenterGate 只看正負
             side = -self.side if abs(g) < 1.0 else math.copysign(1.0, g)    # 幾乎在正前方、分不出來：往反側
-            self.outputs = {'gate_bearing': self.yaw + 45.0 * side}
+            self.outputs['gate_bearing'] = self.yaw + 45.0 * side
 
     def step(self, snap):
         p = self.p

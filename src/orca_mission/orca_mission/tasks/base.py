@@ -61,6 +61,11 @@ class Task:
     def resume_from(self, prev):
         """行為樹的同一個節點上次被中斷（取消），現在重新開始：start 之前呼叫，prev 是上次的執行器。預設從頭來。"""
 
+    def ignores(self, snap, obstacles):
+        """外面包了 AvoidObstacle 時，每次判斷擋不擋路之前問一次：True = 現在不用閃（之前累積的觀測也丟掉）。
+        obstacles：這一幀看到的障礙物（Sighting 的列表，可能是空的）。預設都交給 AvoidObstacle 判斷。"""
+        return False
+
     def tick(self, snap):
         """TaskRunner 每一步呼叫這個（不要覆寫）。"""
         self.last = self.step(snap)
