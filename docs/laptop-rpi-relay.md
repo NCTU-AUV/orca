@@ -130,7 +130,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - 來源：
   - `deploy/mark.sh old <文字>`。
   - 鍵盤操控按 M，內容是編號 `#1`、`#2`…；開始、結束也各一筆，開頭是 `teleop_<時間>`。
-  - 行為樹和水池測試：開始一筆，帶程式版本（commit 前 7 碼，有未提交的修改加 `+dirty`）；結束一筆，帶結果。
+  - 行為樹和水池測試：開始一筆，帶程式版本（commit 前 7 碼，有未提交的修改加 `+dirty`）；結束一筆，帶結果。行為樹另外每換一個步驟一筆，例如 `gate_pass_20261120_101500 → 下潛`。
   - 場次開始、場次結束。
 - 容器裡沒有 `.git`，程式版本是主機上的腳本算好傳進去的。所以水池測試要用 `deploy/pool_test.sh` 跑，直接 `docker compose exec` 跑的話，標記裡的版本是「未知」。
 
@@ -139,6 +139,7 @@ docker compose run --rm gui_tools ros2 run rqt_image_view rqt_image_view /camera
 - 用 [Foxglove](https://foxglove.dev) 開 `.mcap`，layout 用 [`tools/foxglove/orca_mission_v2.json`](../tools/foxglove/orca_mission_v2.json)。
 - 只要某一段（例如一次任務）就先切出來：`deploy/slice.sh old --match <文字>` 從 `markers.csv` 找含這段文字的標記，從第一筆切到最後一筆（前後各多 2 秒），存成 `<場次>/slices/<名稱>/` 底下一個獨立的 `.mcap`。
   - 給行為樹的 run 名稱（`<樹>_<時間>`，`mission.sh` 結束時會印出整行指令）就是整次任務。
+  - 只要任務裡的一個步驟：`deploy/slice.sh old --match 'gate_pass_20261120_101500 → 下潛' --duration 10`，從進入這個步驟開始切 10 秒。步驟的名稱和時間看 `markers.csv`。
   - 其他用法：`deploy/slice.sh old --match 'keyboard: #3' --duration 60`、`deploy/slice.sh old --start 10:15 --end 10:18:30`。不是目前場次的話，場次名稱放第一個參數。
   - 範圍裡有超過 1 秒沒有任何訊息的區間（斷電、recorder 重開）會列出來，切片照樣產生。
   - 正在錄的 `.mcap` 最後幾秒還在緩衝區、沒寫進檔案，切到「剛剛」會被拒絕，等一下或收工後再切。確定只要到目前為止的部分就加 `--partial`。

@@ -1,5 +1,5 @@
 """中斷（Ctrl-C、Ctrl-Z、Ctrl-\\、終端機關掉、SIGTERM）、程式出錯、飛控自己上鎖時，mission 一定要送出 MANUAL＋DISARM；
-stdout 或 CSV 寫不出去、別的程式也在送 /auv_control 時該怎樣，也在這裡測。
+stdout 或 CSV 寫不出去、別的程式也在送 /auv_control 時該怎樣，還有 /session/marker 的標記，也在這裡測。
 
 跑真的 mission（子行程，mission_child.py）對一個假的飛控＋adapter，經過真的 ROS，所以要在 mission 容器裡跑；
 缺套件的環境整個檔案跳過，但 ORCA_REQUIRE_ROS_TESTS=1（CI 有設）時缺套件就是錯誤：上鎖的路徑只有這裡在測，
@@ -18,7 +18,7 @@ import time
 import pytest
 
 try:
-    import orca_session.session  # noqa: F401
+    from orca_session.session import MARKER_QOS, MARKER_TOPIC
     import py_trees_ros  # noqa: F401
     import rclpy
     from mavros_msgs.msg import ManualControl, State
@@ -230,6 +230,14 @@ def start(tmp_path):
         m.close()
 
 
+def listen_markers(vehicle, n=2):
+    """像 recorder、marker_log 那樣訂閱標記。回傳 n 個列表，各是一個訂閱者收到的內容。"""
+    got = [[] for _ in range(n)]
+    for lines in got:
+        vehicle.node.create_subscription(String, MARKER_TOPIC, lambda m, lines=lines: lines.append(m.data), MARKER_QOS)
+    return got
+
+
 def dive(vehicle, mission):
     """等到解鎖、下潛，行為樹跑到最後一個節點。"""
     mission.wait_for('--- Hold 開始')
@@ -248,6 +256,35 @@ def test_normal_finish(vehicle, start):
     check_disarmed(vehicle, m)
     assert '已浮上水面' in m.text
     assert m.text.count('相機 bottom 沒校正') == 1 and '標稱視角 120°' in m.text, m.text
+
+
+def test_marks_every_step(vehicle, start):
+    """標記：開始、每換一個步驟一筆、結束，都有 run 的名稱（slice.sh --match 靠它找整次任務）。"""
+    got = listen_markers(vehicle)
+    m = start(seconds=1, args=['--run-name', 'run1'])
+    assert m.finish(40.0) == 0, m.text
+    for lines in got:
+        assert lines[0].startswith('mission: run1 開始（') and lines[-1].startswith('mission: run1 結束：完成'), lines
+        steps = [x.partition(' → ')[2] for x in lines[1:-1]]
+        assert all(x.startswith('mission: run1 → ') for x in lines[1:-1]), lines
+        assert steps == ['等就緒', '歸零', '解鎖', '停住'], lines       # 檢查清單沒等人就過了，不算一個步驟
+
+
+def test_start_marker_waits_for_slow_recorder(vehicle, start, tmp_path, monkeypatch):
+    """真船（有場次）：recorder、marker_log 過了 2 秒才接上，開始的標記還是兩邊都收得到。
+    2026-12-30 在 Jetson 上只等 1 秒，兩邊都漏掉。"""
+    (tmp_path / 'current').write_text('20261230_195536\n')
+    monkeypatch.setenv('ORCA_SESSIONS_DIR', str(tmp_path))
+    m = start(args=['--run-name', 'run1'])
+    m.wait_for('記錄到 ')
+    time.sleep(2.0)
+    got = listen_markers(vehicle)
+    dive(vehicle, m)
+    for lines in got:
+        assert lines and lines[0].startswith('mission: run1 開始（'), (lines, m.text)
+    m.proc.send_signal(signal.SIGINT)
+    assert m.finish() == 1, m.text
+    check_disarmed(vehicle, m)
 
 
 @pytest.mark.parametrize('sig, why', [('SIGINT', 'Ctrl-C'), ('SIGTSTP', 'Ctrl-C'), ('SIGTERM', 'SIGTERM'),
