@@ -54,11 +54,13 @@ class FakeMavros:
     """假的 mavros＋飛控，同時當上層：self.sending 時以 20 Hz 送 /auv_control。
 
     /mavros/state 只在 send_state() 時發：真的 mavros 收到飛控心跳才發，1 Hz，這裡用「還沒發」重現狀態是舊的。
-    解鎖／上鎖請求跟真的 mavros 一樣一次處理一個，每個花 self.delay 秒（等飛控回 ACK）。"""
+    解鎖／上鎖請求跟真的 mavros 一樣一次處理一個，每個花 self.delay 秒（等飛控回 ACK）。
+    self.lost：收到請求，但什麼都沒做、也不回覆（mavros 在這時候當掉）。"""
 
     def __init__(self):
-        self.armed, self.mode, self.delay = False, 'ALT_HOLD', 0.0
+        self.armed, self.mode, self.delay, self.lost = False, 'ALT_HOLD', 0.0, False
         self.requests = []          # 解鎖／上鎖請求：(time.time(), True／False)
+        self.mode_requests = []     # 切模式的請求：time.time()
         self.sticks = []            # MANUAL_CONTROL：(time.time(), 是不是中位)
         self.sending, self.arm_command, self.once = False, NO_CHANGE, True
         self.context = rclpy.Context()
@@ -70,8 +72,9 @@ class FakeMavros:
         self.cmd_pub = n.create_publisher(AuvControl, '/auv_control', 10)
         n.create_subscription(ManualControl, '/mavros/manual_control/send', self.on_stick, 10,
                               callback_group=others)
-        n.create_service(CommandBool, '/mavros/cmd/arming', self.on_arming, callback_group=services)
-        n.create_service(SetMode, '/mavros/set_mode', self.on_mode, callback_group=services)
+        for service in (n.create_service(CommandBool, '/mavros/cmd/arming', self.on_arming, callback_group=services),
+                        n.create_service(SetMode, '/mavros/set_mode', self.on_mode, callback_group=services)):
+            self.can_lose(service)
         n.create_timer(0.05, self.on_timer, callback_group=others)
         self.executor = MultiThreadedExecutor(3, context=self.context)
         self.executor.add_node(n)
@@ -84,15 +87,22 @@ class FakeMavros:
         except ExternalShutdownException:
             pass
 
+    def can_lose(self, service):
+        send = service.send_response
+        service.send_response = lambda response, header: None if self.lost else send(response, header)
+
     def on_arming(self, req, res):
         self.requests.append((time.time(), req.value))
         time.sleep(self.delay)
-        self.armed = req.value
+        if not self.lost:
+            self.armed = req.value
         res.success = True
         return res
 
     def on_mode(self, req, res):
-        self.mode = req.custom_mode
+        self.mode_requests.append(time.time())
+        if not self.lost:
+            self.mode = req.custom_mode
         res.mode_sent = True
         return res
 
@@ -188,8 +198,8 @@ def run():
 @pytest.fixture
 def adapter(mavros, run, tmp_path):
     """→ 啟動 auv_adapter 的函式，回傳時它已經連上假的 mavros。signal_name：取訊息的途中收到的訊號。"""
-    def start(signal_name='none', **kw):
-        p = run([sys.executable, CHILD, signal_name, str(tmp_path / 'trigger')], **kw)
+    def start(signal_name='none', reply_s=6.0, **kw):
+        p = run([sys.executable, CHILD, signal_name, str(tmp_path / 'trigger'), str(reply_s)], **kw)
         connected(mavros, p)
         return p
     return start
@@ -260,6 +270,64 @@ def test_watchdog(mavros, adapter):
     pushing = [t for t, neutral in mavros.sticks if t0 - 0.4 < t and not neutral]
     assert pushing and 0.3 < pushing[-1] - t0 < 0.8
     assert 18 < len([t for t, _ in mavros.sticks if t0 < t < t0 + 5.0]) / 5.0 < 22
+
+
+# ---------- mavros 沒有回覆 ----------
+
+def gaps(times):
+    return [b - a for a, b in zip(times, times[1:])]
+
+
+def test_disarm_reply_lost(mavros, adapter):
+    """上鎖的回覆掉了，上層還在送別的指令（看門狗不會動）：REPLY_S 之後重送，直到上鎖。"""
+    p = adapter(reply_s=1.5)
+    arm(mavros, p)
+    mavros.lost, mavros.arm_command = True, DISARM
+    assert wait_until(lambda: len(mavros.requests) == 4, 7.0), p.text
+    assert mavros.values() == [True, False, False, False]
+    assert all(1.3 < g < 2.1 for g in gaps([t for t, _ in mavros.requests[1:]])), mavros.requests
+    mavros.lost = False
+    assert wait_until(lambda: '上鎖成功' in p.text, 3.0), p.text
+    mavros.send_state()
+    count = len(mavros.requests)
+    time.sleep(2.0)
+    assert not mavros.armed and len(mavros.requests) == count, p.text     # 上鎖了就不再送
+
+
+def test_watchdog_after_disarm_reply_lost(mavros, adapter):
+    """上層的 DISARM 沒有回覆、之後上層就結束了：看門狗不能因為還在等那個回覆就不送。"""
+    p = adapter()
+    arm(mavros, p)
+    mavros.lost, mavros.arm_command = True, DISARM
+    assert wait_until(lambda: mavros.values() == [True, False], 2.0), p.text
+    mavros.sending, mavros.lost = False, False
+    assert wait_until(lambda: not mavros.armed and '上鎖成功' in p.text, 8.0), p.text
+    # 上鎖後 /mavros/state 還沒更新（真的是 1 Hz），看門狗可能再送一次
+    assert mavros.values()[:3] == [True, False, False] and not any(mavros.values()[3:]), p.text
+
+
+def test_arm_after_reply_lost(mavros, adapter):
+    """解鎖的回覆掉了：之後再按一次解鎖要送得出去。"""
+    p = adapter(reply_s=1.0)
+    mavros.lost = True
+    arm(mavros, p, state=False)
+    time.sleep(1.3)
+    mavros.lost, mavros.arm_command = False, ARM
+    assert wait_until(lambda: mavros.armed and '解鎖成功' in p.text, 2.0), p.text
+    assert mavros.values() == [True, True]
+
+
+def test_mode_reply_lost(mavros, adapter):
+    """切模式的回覆掉了：REPLY_S 之後再切，不會停在原本的模式。"""
+    p = adapter(reply_s=1.5)
+    mavros.mode, mavros.lost = 'MANUAL', True
+    mavros.send_state()
+    time.sleep(0.2)
+    mavros.sending = True
+    assert wait_until(lambda: len(mavros.mode_requests) == 2, 5.0), p.text
+    assert 1.3 < gaps(mavros.mode_requests)[0] < 2.1
+    mavros.lost = False
+    assert wait_until(lambda: mavros.mode == 'ALT_HOLD', 3.0), p.text
 
 
 # ---------- 被停掉 ----------

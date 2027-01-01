@@ -28,6 +28,7 @@ import math
 import signal
 import time
 import traceback
+from typing import NamedTuple
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -47,6 +48,9 @@ RETRY_S = 1.0         # 模式沒切成功時，隔多久再送一次
 TARGET_RESEND_S = 1.0
 CMD_TIMEOUT_S = 0.5   # 上層都是 20 Hz 發送，連掉 10 筆才算逾時
 CMD_DISARM_S = 5.0    # 停送多久、飛控還解鎖著就上鎖
+# 送出去多久沒回覆就當成不會來了。mavros 等飛控的 ACK 最多 5 秒，之後會回失敗；它一次只處理一個，前面還有別的在等的話
+# 會更久，那時只是多送一次，沒有關係
+REPLY_S = 6.0
 
 MODE_NAMES = {
     AuvControl.MODE_MANUAL: 'MANUAL',
@@ -67,6 +71,14 @@ def wrap_deg(v):
     return (v + 180.0) % 360.0 - 180.0
 
 
+class Waiting(NamedTuple):
+    """還沒回覆的服務呼叫。"""
+    request: object
+    client: object
+    future: object
+    t: float                    # 送出的時間（monotonic）
+
+
 class Adapter(Node):
     def __init__(self):
         super().__init__('auv_adapter')
@@ -78,7 +90,7 @@ class Adapter(Node):
         self.yaw = None             # 目前航向，ROS 慣例（ENU）：rad，逆時針為正
         self.surface = None         # 歸零時的飛控深度
         self.yaw0 = None            # 歸零時的航向（ENU, rad）
-        self.busy = {'mode': None, 'arm': None}     # 還沒回覆的服務呼叫（最後送出的那個請求）
+        self.busy = {'mode': None, 'arm': None}     # 還沒回覆的服務呼叫（Waiting，最後送出的那個）
         self.last_mode_try = 0.0
         self.last_disarm_try = 0.0  # 看門狗上鎖的上一次嘗試
         self.sent = {}              # 'depth'／'yaw' → (上次送的目標, 時間)
@@ -124,7 +136,7 @@ class Adapter(Node):
             # 不能看 self.state 決定要不要送：mavros 收到飛控心跳才發 /mavros/state，只有 1 Hz，剛解鎖時還顯示
             # 上鎖，而上層的 DISARM 只有一筆，漏掉就要等看門狗。已經上鎖時再送一次，飛控照樣回成功。
             # 解鎖還沒回覆也照送，mavros 會依序執行。只有上鎖已經送出、還在等回覆時不重複送
-            if not pending or pending.value:
+            if not pending or pending.request.value:
                 self.call(self.arming, CommandBool.Request(value=False), 'arm')
 
     def on_state(self, msg):
@@ -162,12 +174,13 @@ class Adapter(Node):
             self.get_logger().warn(f'{client.srv_name} 還沒準備好，mavros 有在跑嗎？',
                                    throttle_duration_sec=2.0)
             return
-        self.busy[what] = request
         future = client.call_async(request)
+        self.busy[what] = Waiting(request, client, future, time.monotonic())
         future.add_done_callback(lambda f: self.on_done(what, request, f))
 
     def on_done(self, what, request, future):
-        if self.busy[what] is request:      # 解鎖還沒回覆就送了上鎖時，還要等上鎖的回覆
+        waiting = self.busy[what]
+        if waiting and waiting.future is future:    # 解鎖還沒回覆就送了上鎖時，還要等上鎖的回覆
             self.busy[what] = None
         result = future.result()
         if what == 'arm':
@@ -178,10 +191,25 @@ class Adapter(Node):
             ok = result is not None and result.mode_sent
             self.get_logger().info(f'切到 {request.custom_mode}：' + ('已送出' if ok else '失敗'))
 
+    def drop_lost(self, now):
+        """等太久的請求當成不會回覆了（回覆掉了，或 mavros 在回覆之前當掉），放棄它。
+        那個 future 永遠不會完成，一直等的話，之後的上鎖（包括看門狗）、切模式都不會再送。"""
+        for what, waiting in self.busy.items():
+            if not waiting or now - waiting.t < REPLY_S:
+                continue
+            self.busy[what] = None
+            waiting.client.remove_pending_request(waiting.future)
+            self.get_logger().error(f'{waiting.client.srv_name} 送出 {REPLY_S:.0f} 秒沒有回覆，不等了')
+            # 切模式由 on_timer 重試；解鎖不重送，要上層再送一次。上層的 DISARM 只有一筆，要在這裡重送
+            if what == 'arm' and not waiting.request.value and self.state.armed:
+                self.get_logger().warn('飛控還解鎖著，重送上鎖')
+                self.call(self.arming, CommandBool.Request(value=False), 'arm')
+
     # ---------- 主迴圈 ----------
 
     def on_timer(self):
         now = time.monotonic()
+        self.drop_lost(now)
         c = self.cmd
         if c is not None and now - self.cmd_time > CMD_TIMEOUT_S:
             if not self.stale:
