@@ -1,7 +1,8 @@
-# 避障測試（行為樹）：只測閃橘色 flare，不找門、不過門。流程圖：avoid_test.md（render_tree 產生）
+# 避障測試（行為樹）：只測閃紅色柱子（red_flare），不找門、不過門。流程圖：avoid_test.md（render_tree 產生）
 # 避障（AvoidObstacle、tasks/avoid.py）和 avoid_* 的預設值都跟 gate_pass_yaw.yaml 一樣（只有 avoid_pass_s 比較短），
 # 改那邊要一起改（test/test_avoid_test_flow.py 會檢查）。差別：
-# - 下潛後沿歸零時的航向直走 cruise_s 秒，看到橘色 flare 擋路就繞。
+# - 閃的是紅色柱子，不是 gate_pass_yaw 的橘色 flare。這裡看到橘色柱子不會繞。
+# - 下潛後沿歸零時的航向直走 cruise_s 秒，看到紅色柱子擋路就繞。
 # - 繞完沒有門可以對準：不平移回原來的線，接續剛剛的直走，走完 cruise_s 秒剩下的部分就上浮。
 # - 不看門（gate_labels 是空的）：只看 flare 擋不擋正前方，兩邊差不多就往右繞。
 #
@@ -17,15 +18,15 @@
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: avoid_test
 description: >
-  歸零（浮在水面，船頭朝橘色 flare）→ 解鎖 → 下潛 → 鎖住歸零時的航向直走 cruise_s 秒
-  （看到橘色 flare 擋路就往旁邊讓開、直走過去，再接續直走，走完剩下的秒數）→ 停 → 上浮（上鎖）。
+  歸零（浮在水面，船頭朝紅色柱子）→ 解鎖 → 下潛 → 鎖住歸零時的航向直走 cruise_s 秒
+  （看到紅色柱子擋路就往旁邊讓開、直走過去，再接續直走，走完剩下的秒數）→ 停 → 上浮（上鎖）。
 
 vars:
   depth: 1.0            # 深度 [m]，跟 gate_pass_yaw 一樣是照池深 2 m 訂的；較淺的池子約設「池深 − 1.0」
   surge: 0.2            # 沒在繞的時候的前進推力
   cruise_s: 3.0         # 直走幾秒（surge 0.2 約 0.16～0.20 m/s，走約 0.5 m）。出發時就要看得到 flare；繞完接續，只走剩下的秒數（不含避障的時間）
   ready_timeout: 60     # 等飛控、adapter、相機、偵測就緒最多幾秒（模型第一次載入比較久）
-  # 閃橘色 flare 只看畫面比例（tasks/avoid.py）。「寬」都是框寬 / 畫面寬；lane 是「離船頭正前方幾個 flare 寬」
+  # 閃柱子只看畫面比例（tasks/avoid.py）。「寬」都是框寬 / 畫面寬；lane 是「離船頭正前方幾個 flare 寬」
   avoid_see_width: 0.018    # 框至少這麼寬才判斷擋不擋路（太遠時框只有幾個像素，比例不準）
   avoid_lane_min: 8.0       # flare 要在旁邊幾個 flare 寬（8 × 15 cm = 1.2 m）才往前過
   avoid_near_width: 0.045   # 框到這麼寬、旁邊空間還不夠：停止前進，只橫移
@@ -46,7 +47,7 @@ root:
     - type: Confirm
       name: 檢查清單
       checklist:
-        - 船浮在水面、靜止，船頭朝橘色 flare（這時的航向就是全程的航向），離它約 3 m
+        - 船浮在水面、靜止，船頭朝紅色柱子（這時的航向就是全程的航向），離它約 3 m
         - 船的左右各留 3 m、前方留 6 m，除了 flare 沒有池壁或別的東西（整趟往前約 4 m）
         - 繩子綁好，kill switch 在手邊
         - QGC 的 joystick 關閉
@@ -68,8 +69,8 @@ root:
 
         # 繞完接續裡面的「直走」（resume）；flare 還擋路就再繞一次（最多 2 次）
         - type: AvoidObstacle
-          name: 閃橘色 flare
-          labels: [orange_flare]
+          name: 閃紅色柱子
+          labels: [red_flare]
           gate_labels: []
           see_width: $avoid_see_width
           lane_min: $avoid_lane_min
