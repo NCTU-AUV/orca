@@ -50,7 +50,7 @@ def actual_height(label):
 
 def blocking(snap, target, p):
     """前進方向上比目標近的障礙物（avoid 的 label，例如橘色 flare），沒有就 None。
-    p：ApproachFlare 或 ChaseFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
+    p：ApproachFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
     for a in snap.sightings(_labels(p.avoid), p.camera, p.max_age, p.min_score):
         closer = a.height / p.avoid_size > target.height / p.target_size
         if abs(a.bearing) <= p.avoid_bearing and closer:
@@ -250,8 +250,8 @@ class Search(Task):
 
     走的時候（legs、往地圖上的點）一直看：
     - 看到目標持續 see_s 秒：停下來原地掃（掃到就成功）。
-    - 前方 ± block_bearing 度內、估約 block_dist 公尺內有別的 flare 或橘色 flare：
-      停下來原地掃，不撞它（深度固定時船身跟 flare 一樣高；照順序時順手撞掉別支會丟掉 60 分；橘色碰到就 abort）。
+    - 前方 ± block_bearing 度內、估約 block_dist 公尺內有別的 flare（紅黃藍）：
+      停下來原地掃，不撞它（深度固定時船身跟 flare 一樣高；照順序時順手撞掉別支會丟掉 60 分）。
       ignore 裡的（已經撞過的，行為樹給 '@flares_hit'）不擋：撞倒的 flare 躺在旁邊還認得出來，
       2026-12-03 模擬撞完藍的之後一直被它擋住、走不回黃的那邊。
     - 推算的位置再往前 look_ahead 公尺會出 bounds（arena 座標，見 Area）：這段不走了（不撞池壁、不回到門的另一邊）。
@@ -354,12 +354,11 @@ class Search(Task):
         cam = snap.depth + p.cam_offset
         found = None
         ignore = set(_labels(p.ignore))
-        for s in snap.sightings(FLARE_LABELS + ['orange_flare'], p.camera, 0.5, p.min_score):
-            orange = s.label == 'orange_flare'
-            if s.label in targets and not orange:
+        for s in snap.sightings(FLARE_LABELS, p.camera, 0.5, p.min_score):
+            if s.label in targets:
                 found = found or ('target', s)
                 continue
-            if s.label in ignore and not orange:
+            if s.label in ignore:
                 continue
             d = flare_distance(s, cam, p.floor)
             near = d <= p.block_dist if math.isfinite(d) else s.clip_bottom
@@ -580,8 +579,6 @@ class ChaseFlare(Task):
     差超過 follow_gate 度的是別支，不跟（撞完之後看到遠處的另一支，不會轉過去）。
     track_min_score、track_gate：分數只有 track_min_score～min_score 的，離目標航向 track_gate 度以內才收；
     track_skip 裡的 label 不放寬。
-    avoid：碰到會 abort 的障礙物（flare_hit 給橘色 flare）。看得到柱子時，它在前方 ± avoid_bearing 度內、而且比柱子近
-    （blocking，比框高）：停下來、失敗。預設不避開。
 
     外面包 AvoidObstacle 時（flare_single_avoid，繞過去而不是失敗），下面三種情形不用閃（ignores）：
     - 船頭離目標航向超過 dodge_yaw_tol 度：一看到柱子就邊走邊轉，還沒轉到時船頭前面的東西不在路上。
@@ -605,10 +602,6 @@ class ChaseFlare(Task):
         track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         follow_gate: float = 20.0       # 開始跟之後，方位離目標航向超過這個 [deg] 的當成別支柱子
         find_timeout: float = 10.0
-        avoid: list = dataclasses.field(default_factory=list)        # 擋在前面就停下來的 label
-        avoid_size: float = 1.5         # avoid、目標的實際高度 [m]，只用來比誰近
-        target_size: float = 0.8
-        avoid_bearing: float = 15.0
         dodge_yaw_tol: float = 5.0      # 以下兩個只有外面包 AvoidObstacle 時用到
         commit_s: float = 0.5
 
@@ -669,10 +662,6 @@ class ChaseFlare(Task):
             if math.isfinite(s.abs_bearing):
                 self.yaw = s.abs_bearing
             self.feedback = f'{s.label} 在畫面 {s.bearing:+.1f}°（{s.score:.2f}），目標航向 {self.yaw:+.1f}°'
-            blocker = blocking(snap, s, p)
-            if blocker is not None:
-                return self.fail(f'{blocker.label} 擋在前面（方位 {blocker.bearing:+.1f}°、框高 {blocker.height:.2f}）',
-                                 Command(0.0, 0.0, depth, self.yaw))
         elif self.seen is None:
             self.feedback = f'找 {"/".join(_labels(p.labels))}（{self.elapsed(snap):.1f} s 沒看到）'
             stop = Command(0.0, 0.0, depth, self.yaw)

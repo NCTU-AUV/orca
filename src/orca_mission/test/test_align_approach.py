@@ -334,22 +334,3 @@ def test_chase_track_skip_keeps_strict_threshold():
         task = chaser(track_min_score=0.4, track_skip=skip, find_timeout=2.0)
         run(task, lambda i, t: sighting(t, i, bearing=1.0, score=0.45), 3)
         assert task.status == status, (skip, task.message)
-
-
-@pytest.mark.parametrize('avoid, bearing, height, status', [
-    (['orange_flare'], 5.0, 0.8, Status.FAILED),      # 在前面、比較近
-    (['orange_flare'], 5.0, 0.3, Status.RUNNING),     # 比柱子遠
-    (['orange_flare'], 25.0, 0.8, Status.RUNNING),    # 在旁邊
-    ([], 5.0, 0.8, Status.RUNNING),                   # 預設不避開（flare_single）
-])
-def test_chase_stops_for_avoided_label_in_the_way(avoid, bearing, height, status):
-    task = ChaseFlare(labels=['red_flare'], avoid=avoid)
-    task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
-    for i in range(40):
-        t = round(i * DT, 6)
-        orange = sighting(t, i, 'orange_flare', bearing=bearing, height=height)
-        cmd = task.tick(FakeSnap(t, [sighting(t, i), orange]))
-        if task.status != Status.RUNNING:
-            break
-    assert task.status == status, task.message
-    assert status == Status.RUNNING or cmd.surge == 0.0
