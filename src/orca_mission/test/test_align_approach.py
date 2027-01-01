@@ -258,7 +258,7 @@ def test_track_ignores_low_score_off_bearing():
 
 
 def test_track_skip_keeps_strict_threshold():
-    """track_skip 裡的 label（flare_hit 給 yellow_flare：0.4～0.5 的黃框多半是橘色 flare）不放寬。"""
+    """track_skip 裡的 label 不放寬。"""
     frames = lambda i, t: sighting(t, i, label='yellow_flare', bearing=1.0, score=0.45)  # noqa: E731
     task = AlignTo(labels=['yellow_flare'], track_min_score=0.4, track_skip=['yellow_flare'], find_timeout=5.0)
     run(task, frames, 10)

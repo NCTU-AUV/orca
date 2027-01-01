@@ -37,10 +37,6 @@ vars:
   track_min_score: 0.4   # 往前撞的時候放寬到這個，但只收目標航向 ± track_gate 度內的框。
                          # 2026-12-10 模擬：flare 在 2～3 m 時分數常在 0.5 上下，門檻 0.5 時時有時無、一直跟丟
   track_gate: 5.0
-  # 黃的不放寬：2026-12-10 用 6 趟模擬的 bag 對真值，分數 0.4～0.5 的框 18.6% 方位對不上，幾乎都是標成
-  # yellow_flare 的（729 幀其實是橘色 flare，124 幀是紅 flare）；紅、藍在 0.4～0.5 幾乎沒有誤判（5、3 幀）。
-  # 黃的認錯會撞到橘色（abort）或紅的（順序亂掉）
-  track_skip: [yellow_flare]
   order_wait_s: 3.0     # 下潛後等 flare 順序最多幾秒（投球之前就收到的話馬上往下走）
   default_order: R-Y-B  # 等不到（或看不懂）水下通訊的順序時用這個；之後才收到的會蓋過它。
                         # 空字串（-p default_order=""）：改成最近的先撞
@@ -119,7 +115,7 @@ root:
                     name: 撞
                     children:
                       - {type: ChaseFlare, name: 對準中間往前撞, labels: '@flare_target', min_score: $min_score,
-                         track_min_score: $track_min_score, track_gate: $track_gate, track_skip: $track_skip,
+                         track_min_score: $track_min_score, track_gate: $track_gate,
                          surge: $surge, after_s: $ram_s, avoid: [orange_flare], find_timeout: 15.0, timeout: 90}
                       - {type: MarkHit, name: 記成撞過}
                   - type: Sequence
