@@ -108,6 +108,7 @@ root:
                 track_gate: $track_gate
                 surge: $surge
                 after_s: $ram_s
+                scan_step: $find_step
                 timeout: 90
 
         - {type: MarkHit, name: 記成撞過}

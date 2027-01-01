@@ -12,7 +12,7 @@
 | `drop_ball_mat` | 投球，給傳統 CV（[`tools/cv/drum_cv.py`](../../tools/cv/drum_cv.py)）用：前視只對準、接近綠墊（`target_mat`），到了用底部相機沿綠墊左右平移掃出 drum → 停在正上方 → 放球 | [drop_ball_mat.md](trees/drop_ball_mat.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
 | `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 撞（跟 `flare_single` 一樣：往前走，同時轉 yaw 把柱子放在畫面正中間，柱子離開畫面後再往前 `ram_s` 秒；不估距離），接著找下一支。只撞這次決定的顏色，不看橘色（規則上它在導航門之前，不在撞柱的區域） | [flare_hit.md](trees/flare_hit.md) |
-| `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`，任何一步失敗就上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |
+| `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`。找到之後又看不到、還沒開始往前時，5 秒後重新轉一圈找（`flare_hit`、`flare_single_avoid` 也是），都沒有就上浮；其他任何一步失敗也上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |
 | `flare_single_avoid` | 撞柱測試，只撞一支、途中會避障：撞法跟 `flare_single` 一樣，但只撞紅黃藍。往前撞時看到橘色 flare 擋路、而且比柱子近，就往旁邊讓開、直走過去（`avoid_pass_s` 預設 2 秒，照約 4～5 cm 的細柱子訂的；閃約 15 cm 的橘色建議 `-p avoid_pass_s=6`），在那裡重新轉 yaw 找柱子（往右繞就先往左找），直接走過去，不平移回原來的線。繞 2 次還擋路就失敗、上浮。`-p flare=…` 換目標，`-p avoid=…` 換要閃的 | [flare_single_avoid.md](trees/flare_single_avoid.md) |
 | `qual_video` | 資格影片（Rulebook 第 6 節）：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等潛水員按 kill switch。距離用推算位置，不需要相機 | [qual_video.md](trees/qual_video.md) |
 

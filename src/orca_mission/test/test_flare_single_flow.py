@@ -101,6 +101,24 @@ def test_lost_far_away_still_goes_forward_then_surfaces():
     assert 1.3 < w.x < 3.0
 
 
+def test_unseen_after_scan_looks_around_again():
+    """掃到之後柱子就看不見 8 秒：不往前，自己重新轉頭找，再看到就接著撞到。"""
+    w = FlareWorld({'blue_flare': (0.5, 3.4)}, near=1.0)
+    detect, t0 = w.detect, []
+
+    def blackout():
+        if not t0 and h.runner.running() is not None and h.runner.running().name == 'ChaseFlare':
+            t0.append(h.t)
+            h.frames.clear()          # 還在路上的也丟掉：只剩掃描時已經收到的舊畫面
+        return {} if t0 and h.t - t0[0] < 8.0 else detect()
+    w.detect = blackout
+    h = Harness(w, read(TREE, {}))
+    h.run(max_s=400.0)
+    assert t0 and h.status == Status.SUCCESS and w.drops == ['blue_flare'], h.logs
+    assert h.task_order() == ['Dive', 'ScanFor', 'ChaseFlare'], h.task_order()
+    assert all(c.surge == 0.0 for t, c in chase(h) if t - t0[0] < 8.0)
+
+
 def test_works_without_distance(monkeypatch):
     """估不出距離（一律 NaN）也照樣撞到。"""
     monkeypatch.setattr('orca_mission.tasks.flare.flare_distance', lambda *a, **k: math.nan)

@@ -61,7 +61,7 @@ flowchart TD
   n16 -->|1| n17
   n18{{"⏱ 90 s"}}:::dec
   n17 -->|1| n18
-  n19(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n19(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n18 --> n19
   n20["<b>記成撞過（MarkHit）</b>"]:::mission
   n17 -->|2| n20
@@ -75,7 +75,7 @@ flowchart TD
   n21 -->|2| n24
   n25{{"⏱ 90 s"}}:::dec
   n24 -->|1| n25
-  n26(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n26(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n25 --> n26
   n27["<b>記成撞過（MarkHit）</b>"]:::mission
   n24 -->|2| n27
@@ -95,7 +95,7 @@ flowchart TD
   n33 -->|1| n34
   n35{{"⏱ 90 s"}}:::dec
   n34 -->|1| n35
-  n36(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n36(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n35 --> n36
   n37["<b>記成撞過（MarkHit）</b>"]:::mission
   n34 -->|2| n37
@@ -109,7 +109,7 @@ flowchart TD
   n38 -->|2| n41
   n42{{"⏱ 90 s"}}:::dec
   n41 -->|1| n42
-  n43(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n43(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n42 --> n43
   n44["<b>記成撞過（MarkHit）</b>"]:::mission
   n41 -->|2| n44
@@ -129,7 +129,7 @@ flowchart TD
   n50 -->|1| n51
   n52{{"⏱ 90 s"}}:::dec
   n51 -->|1| n52
-  n53(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n53(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n52 --> n53
   n54["<b>記成撞過（MarkHit）</b>"]:::mission
   n51 -->|2| n54
@@ -143,7 +143,7 @@ flowchart TD
   n55 -->|2| n58
   n59{{"⏱ 90 s"}}:::dec
   n58 -->|1| n59
-  n60(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n60(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n59 --> n60
   n61["<b>記成撞過（MarkHit）</b>"]:::mission
   n58 -->|2| n61
@@ -163,7 +163,7 @@ flowchart TD
   n67 -->|1| n68
   n69{{"⏱ 90 s"}}:::dec
   n68 -->|1| n69
-  n70(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n70(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n69 --> n70
   n71["<b>記成撞過（MarkHit）</b>"]:::mission
   n68 -->|2| n71
@@ -177,7 +177,7 @@ flowchart TD
   n72 -->|2| n75
   n76{{"⏱ 90 s"}}:::dec
   n75 -->|1| n76
-  n77(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6<br/>find_timeout = 15"]):::task
+  n77(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = @flare_target<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
   n76 --> n77
   n78["<b>記成撞過（MarkHit）</b>"]:::mission
   n75 -->|2| n78

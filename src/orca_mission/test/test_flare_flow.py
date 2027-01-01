@@ -74,11 +74,11 @@ def nodes(tree, kind):
 
 
 def test_hits_every_flare_the_same_way_as_flare_single():
-    """每一支的撞法、數值都跟 flare_single 一樣。只差在：只跟決定的那個顏色、找不到時多等幾秒。"""
+    """每一支的撞法、數值都跟 flare_single 一樣。只差在：只跟決定的那個顏色。"""
     full, (single,) = nodes('flare_hit.yaml', 'ChaseFlare'), nodes('flare_single.yaml', 'ChaseFlare')
     assert len(full) == 8 and all(n == full[0] for n in full)     # 三支＋補撞，各有「再找一次」
     differ = {k for k in {*full[0], *single} if full[0].get(k) != single.get(k)}
-    assert differ == {'labels', 'find_timeout'}, differ
+    assert differ == {'labels'}, differ
     assert full[0]['labels'] == '@flare_target'
 
 
