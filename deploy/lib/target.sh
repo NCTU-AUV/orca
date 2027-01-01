@@ -29,6 +29,19 @@ usage_error() { echo "$*" >&2; echo "用法：$0 --help" >&2; exit 2; }
 # 檔頭的註解就是說明
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$SELF"; }
 
+# ---------- 偵測模型的版本 ----------
+
+# wanted_model：repo 指定的權重（ml/rfdetr/fetch_weights.sh）的 sha256。沒有那支就是空的
+wanted_model() { sed -n 's/^SHA256=//p' "$ROOT/ml/rfdetr/fetch_weights.sh" 2> /dev/null || true; }
+
+# exported_model < rfdetr-large.json：ONNX 是從哪份權重匯出的（sha256）。
+# 沒有 weights_sha256 的是舊版 export_onnx.sh 匯出的，權重都是 rfdetr-v2 那一份
+exported_model() {
+  local sha
+  sha=$(sed -n 's/.*"weights_sha256": *"\([0-9a-f]*\)".*/\1/p')
+  echo "${sha:-0c8eccf88c103515d8616087738252aef2e6c69e9a1ff06bb184a28adba9c2c8}"
+}
+
 # ---------- 這台電腦、要操作誰 ----------
 
 # 測試時用 ORCA_MACHINE 指定

@@ -2,8 +2,8 @@
 # 下載 RF-DETR 權重到 ml/rfdetr/weights/，並檢查 sha256。detector 容器把這個目錄掛成 /model。
 set -euo pipefail
 cd "$(dirname "$0")"
-URL=https://github.com/NCTU-AUV/orca/releases/download/rfdetr-v2/checkpoint_best_total.pth
-SHA256=0c8eccf88c103515d8616087738252aef2e6c69e9a1ff06bb184a28adba9c2c8
+URL=https://github.com/NCTU-AUV/orca/releases/download/rfdetr-v3/checkpoint_best_total.pth
+SHA256=003530903233c26b3ffa8aefe67f9101b76f0c6cbc6b246f9f069cb6918ea477
 OUT=weights/checkpoint_best_total.pth
 
 mkdir -p weights

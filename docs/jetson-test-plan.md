@@ -358,6 +358,8 @@ ml/rfdetr/export_onnx.sh 640
 deploy/update.sh
 ```
 
+問到模型時輸入 `m`。
+
 ```bash
 deploy/up.sh
 ```

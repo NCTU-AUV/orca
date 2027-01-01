@@ -13,7 +13,7 @@
 #   env PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash deploy/tests/test_scripts.sh laptop      # 內建的 bash 3.2、BSD 工具
 #   docker run --rm -v "$PWD:/w:ro" ros:humble bash /w/deploy/tests/test_scripts.sh           # 全部，Linux
 #
-# test_sync、test_update 要 rsync，沒裝就跳過（ros:humble 沒有，CI 會先裝）。
+# test_sync、test_update、test_update_model 要 rsync，沒裝就跳過（ros:humble 沒有，CI 會先裝）。
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 TMP=$(mktemp -d)
@@ -954,7 +954,7 @@ test_pool_bg() {
   ok '水池測試在跑：沒有關' not called 'compose .*down'
 }
 
-# 更新船上的程式、拉回紀錄：哪些檔案過去、哪些不動。這台的 weights/ 沒有 ONNX（沒跑過 export_onnx.sh 的電腦）
+# 更新船上的程式、拉回紀錄：哪些檔案過去、哪些不動。這台的 weights/ 少了檔案，不能拿去換船上的模型
 test_sync() {
   if ! command -v rsync > /dev/null; then
     echo '  跳過：沒有 rsync'
@@ -973,7 +973,7 @@ test_sync() {
   mkdir -p "$BOX"/ml/rfdetr/v3/{data/pool,runs/full,.venv}
   touch "$BOX"/ml/rfdetr/v3/{train.py,data/pool/1.jpg,runs/full/checkpoint.ckpt,.venv/big}
   rm "$BOX"/ml/rfdetr/weights/{rfdetr-large.json,check_reference.json}
-  echo 'laptop 的新模型' > "$BOX/ml/rfdetr/weights/rfdetr-large.onnx"
+  echo laptop > "$BOX/ml/rfdetr/weights/rfdetr-large.onnx"
   git -C "$BOX" init -q
   git -C "$BOX" add docker deploy
   git -C "$BOX" -c user.name=t -c user.email=t@t commit -qm t
@@ -983,9 +983,9 @@ test_sync() {
   ok '同步：來源沒有的程式刪掉' not test -e "$dst/old/f"
   ok '同步：那台的 .env 不動' grep -qx KILL_SWITCH_LINE=112 "$dst/deploy/jetson/.env"
   ok '同步：紀錄不動' test -f "$dst/deploy/jetson/logs/session/$SESSION/x.csv"
-  ok '同步：有新模型就更新' grep -q laptop "$dst/ml/rfdetr/weights/rfdetr-large.onnx"
-  for f in rfdetr-large.json check_reference.json x.engine x.engine.checked; do
-    ok "同步：Jetson 上的 $f 還在" test -f "$dst/ml/rfdetr/weights/$f"
+  ok '同步：這台的模型不完整，有說' said '這台少了 rfdetr-large.json'
+  for f in rfdetr-large.onnx rfdetr-large.json check_reference.json x.engine x.engine.checked; do
+    ok "同步：Jetson 上的 $f 沒動" grep -qx jetson "$dst/ml/rfdetr/weights/$f"
   done
   for f in deploy/mac/.pixi deploy/mac/.native .claude ml/rfdetr/v3/{data,runs,.venv}; do
     ok "同步：不帶 $f" not test -e "$dst/$f"
@@ -1614,6 +1614,78 @@ test_update() {
   unset ORCA_MACHINE
 }
 
+# 偵測模型不跟著程式更新：兩邊不一樣就列出版本另外問，預設不換
+put_model() {        # put_model <repo> <權重的 sha256，空的是舊版匯出的> <內容，每份長度要不同：rsync 看大小和時間>
+  local dir=$1/ml/rfdetr/weights
+  mkdir -p "$dir"
+  echo "$3" | tee "$dir/rfdetr-large.onnx" "$dir/check_reference.json" > "$dir/checkpoint_best_total.pth"
+  echo "{\"resolution\": 704${2:+, \"weights_sha256\": \"$2\"}, \"x\": \"$3\"}" > "$dir/rfdetr-large.json"
+}
+model_is() {         # model_is <repo> <內容>：四個檔都是同一份
+  local f
+  for f in rfdetr-large.onnx check_reference.json checkpoint_best_total.pth rfdetr-large.json; do
+    grep -q -- "$2" "$1/ml/rfdetr/weights/$f" || return 1
+  done
+}
+test_update_model() {
+  if ! command -v rsync > /dev/null; then
+    echo '  跳過：沒有 rsync'
+    return
+  fi
+  setup_commands
+  export ORCA_MACHINE=mac
+  local boat=$REMOTE/workspace/orca ask='就輸入 m 再按 Enter' go='要更新就輸入 y' new=abcdef0123 f
+  for f in "$BOX" "$boat"; do
+    printf 'URL=https://x/releases/download/rfdetr-v9/a.pth\nSHA256=%s\n' "$new" > "$f/ml/rfdetr/fetch_weights.sh"
+  done
+
+  # 2027-01-01 的狀況：船上是指定的新模型，這台還放著舊的
+  put_model "$boat" "$new" 新模型
+  put_model "$BOX" '' 舊的模型
+  run update.sh
+  ok '只有模型不同、沒有終端機：不用更新' said '不用更新'
+  ok '只有模型不同、沒有終端機：船上的模型沒動' model_is "$boat" 新模型
+  echo '# 這台改的' >> "$BOX/deploy/up.sh"
+  THEN="$go=y" tty_run '' "$ask" update.sh
+  ok '這台是舊模型、按 Enter：成功' rc 0
+  ok '這台是舊模型、按 Enter：程式有更新' cmp "$BOX/deploy/up.sh" "$boat/deploy/up.sh"
+  ok '這台是舊模型、按 Enter：船上的模型沒動' model_is "$boat" 新模型
+  ok '列出船上的版本' said '船上：rfdetr-v9（repo 指定的版本），輸入 704'
+  ok '列出這台的版本' said '這台：權重 0c8eccf，不是 repo 指定的 rfdetr-v9'
+  ok '不換的話，不列在會蓋掉的檔案裡' not said '  ml/rfdetr/weights/'
+
+  # 反過來：這台的比較新
+  put_model "$boat" '' 舊的模型
+  put_model "$BOX" "$new" 新模型
+  echo 引擎 > "$boat/ml/rfdetr/weights/x.engine"
+  THEN="$go=n" tty_run m "$ask" update.sh
+  ok '要換、最後回答 n：船上的模型沒動' model_is "$boat" 舊的模型
+  ok '要換：列在會蓋掉的檔案裡' said '  ml/rfdetr/weights/rfdetr-large.onnx'
+  THEN="$go=y" tty_run m "$ask" update.sh
+  ok '要換：成功' rc 0
+  ok '要換：船上的換了' model_is "$boat" 新模型
+  ok '要換：船上的引擎還在' test -f "$boat/ml/rfdetr/weights/x.engine"
+  run update.sh
+  ok '換完：不用更新' said '不用更新'
+  ok '換完：不再問模型' not said 偵測模型
+
+  # 這台只有 .pth（沒匯出過 ONNX）
+  rm "$BOX"/ml/rfdetr/weights/{rfdetr-large.onnx,rfdetr-large.json,check_reference.json}
+  echo 別的 > "$BOX/ml/rfdetr/weights/checkpoint_best_total.pth"
+  echo '# 又改了' >> "$BOX/deploy/up.sh"
+  tty_run y "$go" update.sh
+  ok '這台沒有 ONNX：程式有更新' cmp "$BOX/deploy/up.sh" "$boat/deploy/up.sh"
+  ok '這台沒有 ONNX：船上的模型沒動' model_is "$boat" 新模型
+
+  # 船上還沒有模型：不用問，一起帶過去
+  rm -r "$boat/ml/rfdetr/weights"
+  put_model "$BOX" "$new" 新模型
+  tty_run y "$go" update.sh
+  ok '船上還沒有：有說' said '船上還沒有，會帶過去：rfdetr-v9'
+  ok '船上還沒有：帶過去了' model_is "$boat" 新模型
+  unset ORCA_MACHINE
+}
+
 # 狀態、新電腦的檢查：連不到船、Docker 沒開也要跑得完
 test_status() {
   setup_commands
@@ -1673,7 +1745,7 @@ test_braces() {
 
 # 筆電上會用到的：用 macOS 內建的 bash 3.2、BSD 工具也要能跑
 LAPTOP=(test_braces test_latest_session test_fc_logs_usage test_fetch_weights test_view test_sync
-        test_commands test_mission_ctrl_c test_stop test_update test_status test_sim)
+        test_commands test_mission_ctrl_c test_stop test_update test_update_model test_status test_sim)
 ALL=(test_engine test_stale_onnx test_recreate test_up_record test_no_camera test_no_kill_switch test_fc_params test_fc_logs test_git_version
      test_pool_test test_pool_bg test_motor test_qgc test_jetson_teleop test_mission_start
      "${LAPTOP[@]}" test_rpi_deploy test_recorder_topics)

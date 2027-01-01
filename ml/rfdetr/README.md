@@ -1,6 +1,8 @@
-# RF-DETR v2（SAUVC 物件偵測）
+# RF-DETR（SAUVC 物件偵測）
 
-RF-DETR Large（DINOv2 small windowed backbone，輸入解析度 704），8 類。在 Colab A100 上訓練（2026-11-07）。
+RF-DETR Large（DINOv2 small windowed backbone，輸入解析度 704），8 類。`fetch_weights.sh` 指定的是 **v3**（2026-12-31 訓練完，Release [`rfdetr-v3`](https://github.com/NCTU-AUV/orca/releases/tag/rfdetr-v3)），做法見 [v3/HANDOFF.md](v3/HANDOFF.md)。v2 把我們自己的資格門認成兩根橘色 flare，所以換掉。
+
+v3 還沒做完驗收：去掉紅色的測試圖上，橘色 flare 的 mAP@50 是 0.833，比 v2 的 0.876 低。下面除了寫明 v3 的，都是 v2（2026-11-07 在 Colab A100 上訓練）的紀錄。
 
 v3 已經訓練完，還沒通過驗收，見 [v3/HANDOFF.md](v3/HANDOFF.md)。
 
@@ -8,7 +10,7 @@ v3 已經訓練完，還沒通過驗收，見 [v3/HANDOFF.md](v3/HANDOFF.md)。
 
 `gate`、`qualification_gate`、`orange_flare`、`red_flare`、`yellow_flare`、`blue_flare`、`red_drum`、`blue_drum`
 
-## 結果（valid）
+## 結果（v2，valid）
 
 最佳 epoch 13：mAP@50 0.867、mAP@50:95 0.631。分數在第 3 個 epoch 左右就到平台。test 集的 mAP@50 是 0.814，見[輸入解析度](#輸入解析度)。
 
@@ -16,7 +18,7 @@ v3 已經訓練完，還沒通過驗收，見 [v3/HANDOFF.md](v3/HANDOFF.md)。
 
 | 路徑 | 內容 |
 |---|---|
-| `fetch_weights.sh` | 從 GitHub Releases（tag `rfdetr-v2`）下載 `checkpoint_best_total.pth` 到 `weights/`，並檢查 sha256 |
+| `fetch_weights.sh` | 從 GitHub Releases（tag `rfdetr-v3`）下載 `checkpoint_best_total.pth` 到 `weights/`，並檢查 sha256 |
 | `export_onnx.sh` | 匯出 ONNX 給 Jetson 轉 TensorRT（`weights/rfdetr-large.onnx`、`.json`），並跟 PyTorch 版比對（`check_export.py`）。見 [docs/jetson.md](../../docs/jetson.md#偵測tensorrt) |
 | `check_export.py` | 比對 ONNX／TensorRT 跟 PyTorch 版的偵測結果 |
 | `config/training_config.json` | 完整的訓練與模型設定，含 `class_names` |
@@ -59,7 +61,7 @@ ONNX（`model.export()`，輸入 `[1,3,704,704]`，輸出 `dets [1,300,4]`、`la
 - 真正匯出的 640 ONNX（FP32，Jetson 的前後處理程式）在 260 張、407 根柱子上跟 PyTorch 的 640 版找到的一樣。
 - 三亞水下影片 180 幀：極遠的柱子（框寬 < 6 px）在 640 分數略低，過門檻的框 53 個，704 是 65 個；其他差不多。
 - 相機是 640×480，所以 640 時水平方向一個像素都沒少；576 會比相機影像還窄。先試 640。
-- 換的方法：筆電上 `ml/rfdetr/export_onnx.sh 640`（Mac 用 `deploy/mac/export_onnx.sh 640`），再 `deploy/update.sh`、`deploy/up.sh`，Jetson 會自己重轉引擎、跟 640 的 PyTorch 版比對。換回來就不帶 640 再跑一次。量速度見 [docs/jetson.md](../../docs/jetson.md#量偵測的速度)。
+- 換的方法：筆電上 `ml/rfdetr/export_onnx.sh 640`（Mac 用 `deploy/mac/export_onnx.sh 640`），再 `deploy/update.sh`（問到模型時輸入 `m`）、`deploy/up.sh`，Jetson 會自己重轉引擎、跟 640 的 PyTorch 版比對。換回來就不帶 640 再跑一次。量速度見 [docs/jetson.md](../../docs/jetson.md#量偵測的速度)。
 
 ## 在本機跑
 

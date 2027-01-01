@@ -49,7 +49,7 @@ prepare_engine() {
       until check_engine; do
         if (( REBUILT )); then
           echo '重轉過的 TensorRT 引擎，結果還是跟 PyTorch 版對不上（見上面）。不要用這個引擎下水；' \
-            '在筆電上重新匯出（ml/rfdetr/export_onnx.sh）、deploy/update.sh 之後再跑一次，或回報問題' >&2
+            '在筆電上重新匯出（ml/rfdetr/export_onnx.sh）、deploy/update.sh（輸入 m 換模型）之後再跑一次，或回報問題' >&2
           exit 1
         fi
         # 沒有指紋就不知道引擎是哪一份模型轉的（舊版的紀錄、上次驗證沒過或中斷，之後又換了模型），重轉一次再比對
