@@ -37,7 +37,7 @@
 ### 1. 拿程式、安裝
 
 ```bash
-git clone -b feat/bottom-bucket-model https://github.com/NCTU-AUV/orca.git
+git clone https://github.com/NCTU-AUV/orca.git
 cd orca/ml/bottom_bucket
 python3 -m venv .venv
 . .venv/bin/activate
