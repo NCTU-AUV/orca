@@ -46,6 +46,8 @@ DEVICES = {
 }
 
 CAMERAS = ('前相機', '偵測', '底部相機')
+# 有畫面、只是沒有內參：遙控、錄影、偵測都能用，所以起服務時只提醒。用到前視的任務由 WaitReady 擋（task）
+UNCALIBRATED = '沒有內參（沒校正）'
 
 
 # ---------- 問的人（只用標準函式庫，不載入 ROS，才快） ----------
@@ -74,7 +76,7 @@ def wait(skip=()):
     while True:
         answer = ask({'cmd': 'show'})
         bad = {n: p for n, p in answer['problems'].items() if n not in skip}
-        needed = [n for n in bad if DEVICES[n][0]]
+        needed = [n for n in bad if DEVICES[n][0] and bad[n] != UNCALIBRATED]
         # 不必要的設備給它一點時間起來；serve 已經跑很久、還是沒有的話就是真的沒有，不用再等
         if not needed and (not bad or answer['uptime'] > OPTIONAL_LIMIT):
             break
@@ -90,7 +92,8 @@ def wait(skip=()):
         time.sleep(0.5)
     print(f'設備就緒：{"、".join(n for n in DEVICES if n not in bad and n not in skip)}', flush=True)
     for name, problem in bad.items():
-        print(f'注意，{name}：{problem}。{DEVICES[name][1]}', file=sys.stderr)
+        hint = '用到這台相機的任務不會開始' if problem == UNCALIBRATED else DEVICES[name][1]
+        print(f'注意，{name}：{problem}。{hint}', file=sys.stderr)
     return 0
 
 
@@ -136,6 +139,20 @@ def fingerprint():
         for folder, _, files in os.walk(top):
             out += [os.path.join(folder, f) for f in files if f.endswith(('.py', '.yaml'))]
     return sorted((p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in [*out, os.path.realpath(__file__)])
+
+
+def close_on_exec():
+    """讓開著的檔案在 execv 時關掉。
+
+    Fast DDS 開的不會自己關，它在 /dev/shm 的鎖會留給重新載入後的程式：那個埠沒人在用卻一直鎖著，
+    之後每個新開的 ROS 程式都會印 Failed init_port fastrtps_portXXXX: open_and_lock_file failed。
+    """
+    for fd in map(int, os.listdir('/proc/self/fd')):
+        if fd > 2:
+            try:
+                os.set_inheritable(fd, False)
+            except OSError:      # 列完之後剛好關掉的
+                pass
 
 
 def serve():
@@ -235,7 +252,7 @@ def serve():
                 out['kill switch'] = '收不到 /kill_switch'
             for name, camera in ('前相機', 'front'), ('底部相機', 'bottom'):
                 if camera in s.cameras_uncalibrated:
-                    out[name] = '沒有內參（沒校正）'
+                    out[name] = UNCALIBRATED
                 elif camera not in s.cameras_ready:
                     out[name] = '沒有畫面'
             if not self.fresh('detections', DETECTIONS_STALE_S):
@@ -274,6 +291,7 @@ def serve():
             cmd = request.get('cmd')
             if cmd in ('task', 'checklist') and fingerprint() != loaded:
                 print('程式改過了，重新載入', flush=True)
+                close_on_exec()
                 os.execv(sys.executable, [sys.executable, *sys.argv])       # 問的人沒收到回答，會再問一次
             try:
                 if cmd == 'show':

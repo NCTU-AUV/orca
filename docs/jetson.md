@@ -289,6 +289,32 @@ docker compose exec camera /entrypoint.sh ros2 param set /camera/camera rgb_came
 docker compose restart camera
 ```
 
+## 前視相機換成 USB 相機
+
+D435i 壞掉時的替代：SPCA2650 雙鏡頭 USB 相機（2026-12-30 起裝在 orin 上，上下顛倒裝）。[`deploy/jetson/uvc_camera.py`](../deploy/jetson/uvc_camera.py) 發一樣的 topic，下游不用改；只用其中一個鏡頭，沒有深度。
+
+在那台的 `deploy/jetson/.env` 加一行 `FRONT_CAMERA=uvc`，再到 `deploy/jetson` 裡套用。換回 D435i 就拿掉那行，再跑一次：
+
+```bash
+docker compose up -d camera
+```
+
+- **還沒校正**：`camera_info` 的內參是 0，畫面、偵測、錄影、遙控都能用，用到前視的任務不會開始（方位和距離會算錯）。量到 640×480 的水平視角後，在 `.env` 寫 `FRONT_HFOV=<度數，要有小數點>`。
+- **白平衡固定在 4600**，不是 D435i 的 6500：這台在 6500 時畫面很黃，4600 時灰色是中性的，跟相機自動調的結果一樣（2026-12-30 岸上量的，水下還沒看過）。改 `compose.yaml` 裡的 `white_balance:=4600`，0 是自動。
+- 相機裝正了的話，拿掉 `compose.yaml` 裡的 `rotate_180:=true`。
+
+## 底部相機的顏色
+
+水下的藍桶會拍成紫色（空氣中正常），所以 `compose.yaml` 的 `bottom_camera` 用 `controls` 把相機的 `hue` 設成 -2000：每 1000 約轉 10°，負的是把紫往藍轉，白色和亮度不變。代價是空氣中的黃色會偏橘。
+
+不用重開服務就能試別的值（重開後回到 `compose.yaml` 的值）：
+
+```bash
+docker compose exec bottom_camera v4l2-ctl -d /dev/v4l/by-id/usb-lihappe8_Corp._USB_2.0_Camera-video-index0 --set-ctrl=hue=-2000
+```
+
+白平衡是相機自己調的：這台的 `white_balance_temperature` 從 2500 改到 7000，畫面都一樣（2026-12-31）。
+
 ## 踩過的坑
 
 - **改了 `MAV1_*` 要重開飛控**：遙測頻率寫進參數後不會馬上生效，重開才會。重開後 mavros 自己會重新連上，`fc_adapter` 不用重開。
