@@ -90,12 +90,15 @@ class TaskAction(Leaf):
         super().__init__(name, ctx, **params)
         self.task_cls = task_cls
         self.handle = None
+        self.task = None
 
     def initialise(self):
         self.error = None
-        self.task = None
+        prev, self.task = self.task, None
         try:
             self.task = self.task_cls(**resolve(self.params, self.ctx.memory))
+            if prev is not None and prev.status == TaskStatus.CANCELED:
+                self.task.resume_from(prev)
             self.handle = self.ctx.runner.start(self.task, self.ctx.snapshot())
         except RuntimeError as e:       # 例如還沒解鎖就要開始動作、@參數還沒有值
             self.error = str(e)
