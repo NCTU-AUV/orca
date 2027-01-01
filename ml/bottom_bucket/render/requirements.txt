@@ -1,0 +1,5 @@
+# 只有要再算圖時才需要。bpy 5.2.6 要 Python 3.13，請裝在另一個環境，不要跟訓練的混在一起
+--extra-index-url https://download.blender.org/pypi/
+bpy==5.2.6
+numpy
+opencv-python-headless

@@ -1,0 +1,25 @@
+{
+ "url": "https://github.com/NCTU-AUV/orca/releases/download/bottom-bucket-data/",
+ "files": [
+  {
+   "name": "bucket_renders.tar",
+   "size": 354385920,
+   "sha256": "e77d30876d7324adddfbae6450db149f83e2316754f7a0f789e05cd4111ffeeb"
+  },
+  {
+   "name": "bucket_real_own.tar",
+   "size": 11601920,
+   "sha256": "7d22cdffa960636284aeacfaae05c69f3aea1b080f079ba97bef936441d8dd50"
+  },
+  {
+   "name": "v2small.pth",
+   "size": 127352815,
+   "sha256": "2b43fdf524714d7f10e0046600136a9315e1a2a0f8ad6a4bc86d289672ca8c04"
+  },
+  {
+   "name": "v2_40.pth",
+   "size": 127513279,
+   "sha256": "7b2f16ff8ef31c306042df3afb6fc2c126d4e4a034ff0bc4cef49f424ff16b4e"
+  }
+ ]
+}
