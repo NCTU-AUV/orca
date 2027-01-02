@@ -1,0 +1,47 @@
+# bucket_hold_test_big
+
+<!-- 由 render_tree 從 bucket_hold_test_big.yaml 產生，不要手改 -->
+
+大桶：歸零 → 解鎖，浮在水面維持在盆子正上方 → 時間到上鎖（浮上來）。
+
+| 變數（-p 覆寫） | 預設 |
+|---|---|
+| `hold_s` | `180` |
+| `water_depth` | `0.93` |
+| `bucket_width` | `0.38` |
+| `bucket_height` | `0.13` |
+| `lens_depth` | `0.34` |
+| `magnet_ahead` | `-0.05` |
+| `magnet_right` | `0` |
+| `kp` | `0.4` |
+| `kd` | `0.5` |
+| `max_effort` | `0.2` |
+
+```mermaid
+flowchart TD
+  n0["→ 測試對準"]:::seq
+  n1{{"⏱ 60 s"}}:::dec
+  n0 -->|1| n1
+  n2["<b>等就緒（WaitReady）</b><br/>cameras = bottom<br/>bucket = True"]:::mission
+  n1 --> n2
+  n3["<b>檢查清單（Confirm）</b><br/>檢查清單 4 項"]:::mission
+  n0 -->|2| n3
+  n4["<b>歸零（Zero）</b>"]:::mission
+  n0 -->|3| n4
+  n5["<b>解鎖（Arm）</b><br/>floating = True"]:::mission
+  n0 -->|4| n5
+  n6(["<b>維持對準（HoldBucket）</b><br/>water_depth = 0.93<br/>bucket_width = 0.38<br/>bucket_height = 0.13<br/>lens_depth = 0.34<br/>magnet_ahead = -0.05"]):::task
+  n0 -->|5| n6
+  classDef seq fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+  classDef sel fill:#fef3c7,stroke:#b45309,color:#0f172a
+  classDef par fill:#ede9fe,stroke:#6d28d9,color:#0f172a
+  classDef dec fill:#f1f5f9,stroke:#64748b,color:#0f172a
+  classDef task fill:#dcfce7,stroke:#15803d,color:#0f172a
+  classDef mission fill:#fee2e2,stroke:#b91c1c,color:#0f172a
+  classDef cond fill:#fff,stroke:#0f172a,color:#0f172a
+```
+
+圖例：→ Sequence（依序，一個失敗就失敗）、? Selector（依序嘗試，一個成功就成功）、
+⇉ Parallel、⏱ 逾時、↻ 重試；綠色圓角 = 執行器（tasks/，經 TaskRunner 控制推進器）、
+紅色 = 任務層節點（就緒檢查、確認、歸零、解鎖、上鎖）、菱形 = 條件。
+邊上的數字是執行順序。樹結束（成功或失敗）時一律 MANUAL、全 0、DISARM。

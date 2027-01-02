@@ -11,6 +11,8 @@
 | `drop_ball` | 投球：找 drum（左右轉頭；只看到綠墊就先開去綠墊，都沒看到就往前走再找）→ 看到 drum 就轉頭對準、開過去，前視看得到時船頭一直跟著它，看不到才鎖住航向直走到底部相機看到 → 停在正上方 → 放球。需要底部相機與放球機構；綠墊帶路、放球前的顏色確認（預設關閉，`-p fill_min=0.8` 打開）要另外開 `drum_cv.py --mat-only`（模擬自動開） | [drop_ball.md](trees/drop_ball.md) |
 | `drop_ball_mat` | 投球，給傳統 CV（[`tools/cv/drum_cv.py`](../../tools/cv/drum_cv.py)）用：前視只對準、接近綠墊（`target_mat`），到了用底部相機沿綠墊左右平移掃出 drum → 停在正上方 → 放球 | [drop_ball_mat.md](trees/drop_ball_mat.md) |
 | `drop_ball_bucket` | 投球，底部相機用桶子模型（`ml/bottom_bucket` 的 v2_6k，輸出圓心）：找藍桶跟 `drop_ball` 一樣，在綠墊上平移時前視看到也算 → 開過去，前視看得到時一直修 yaw，**前視看不到 1 秒之後才開始看底部相機** → 平移到圓心正上方，連續 2 秒誤差在 0.08 個桶子直徑（約 5 cm）以內才放球。Jetson、模擬的 `mission.sh` 會自己起桶子模型和綠墊偵測 | [drop_ball_bucket.md](trees/drop_ball_bucket.md) |
+| `bucket_hold_test` | 測試底部相機的對準（`tasks/bucket_hold.py`）：小桶（寬 17 cm），從盆子正上方潛 10 cm，維持對準 3 分鐘（`hold_s`），不放球。誤差用盆寬換成公分，再扣掉船身傾斜和磁鐵的位置。水深、盆寬、盆高和船上量來的尺寸寫在任務檔 | [bucket_hold_test.md](trees/bucket_hold_test.md) |
+| `bucket_hold_test_big` | 同上，大桶（寬 38 cm）、不下潛：用 STABILIZE 浮在水面 | [bucket_hold_test_big.md](trees/bucket_hold_test_big.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
 | `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 撞（跟 `flare_single` 一樣：往前走，同時轉 yaw 把柱子放在畫面正中間，柱子離開畫面後再往前 `ram_s` 秒；不估距離），接著找下一支。只撞這次決定的顏色，橘色擋在前面就停下來 | [flare_hit.md](trees/flare_hit.md) |
 | `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`，任何一步失敗就上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |

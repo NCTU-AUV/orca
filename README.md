@@ -75,6 +75,8 @@ deploy/mission.sh avoid_test             # 只測避障，不過門：船頭朝�
 deploy/mission.sh qual_video             # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
 deploy/mission.sh drop_ball              # 投球：轉頭找藍 drum（看不到就往前走再找），對準後直接開過去放球
 deploy/mission.sh drop_ball_bucket       # 投球，底部相機用桶子模型對準圓心：從過門之後的位置出發，看不到藍桶就先去綠墊左右平移找
+deploy/mission.sh bucket_hold_test       # 測底部相機的對準，小桶（寬 17 cm）、潛 10 cm：從盆子正上方開始，維持對準 3 分鐘（-p hold_s=…），用手推開看它回不回得來；不放球
+deploy/mission.sh bucket_hold_test_big   # 同上，大桶（寬 38 cm）、不下潛，浮在水面
 deploy/mission.sh drop_test              # 水下放球測試：下潛、停、放球，不用相機
 deploy/mission.sh flare_hit              # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
 deploy/mission.sh flare_single           # 撞柱測試，只撞一支：離 flare 約 2 m（認得到柱子的距離內）出發，轉頭找、往前走並轉 yaw 把柱子放在畫面中間，離開畫面後再往前 6 秒（-p ram_s=…）；不管顏色，橘色也撞，-p flare=red_flare 只撞紅的

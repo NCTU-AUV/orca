@@ -81,7 +81,8 @@ FINISH_MIN_S = 0.5      # 收尾：至少送這麼久的 MANUAL，這之後收�
 NEXT_STATE_S = 1.5      # /mavros/state 跟著飛控心跳，1 Hz：最多等這麼久會有下一筆
 KILL_SWITCH_STALE_S = 1.0   # /kill_switch 是 10 Hz，超過這麼久沒收到當成不知道
 CONTROL_TOPIC = '/auv_control'
-MODES = {'MANUAL': AuvControl.MODE_MANUAL, 'DEPTH_HOLD': AuvControl.MODE_DEPTH_HOLD}
+MODES = {'MANUAL': AuvControl.MODE_MANUAL, 'STABILIZE': AuvControl.MODE_STABILIZE,
+         'DEPTH_HOLD': AuvControl.MODE_DEPTH_HOLD}
 ARMS = {'': AuvControl.ARM_NO_CHANGE, 'ARM': AuvControl.ARM, 'DISARM': AuvControl.DISARM}
 
 
@@ -273,7 +274,7 @@ class MissionNode(Node):
             cameras_ready=frozenset(self.perception.intrinsics),
             cameras_uncalibrated=frozenset(self.perception.uncalibrated), detections_t=self.detections_t,
             frames=self.perception.snapshot(), last_seen=dict(self.perception.last_seen),
-            dropper_holding=self.dropper_holding, flare_order=self.flare_order,
+            plumb_at=v.plumb_at, dropper_holding=self.dropper_holding, flare_order=self.flare_order,
             pose=self.runner.loc.pose, flare_map=self.runner.loc.flare_map())
 
     # ---------- 行為樹 10 Hz ----------

@@ -22,6 +22,7 @@ class Snapshot:
     detections_t: float = -math.inf            # 最後一次收到 /detections
     frames: dict = field(default_factory=dict)  # Perception.snapshot()
     last_seen: dict = field(default_factory=dict)   # label → Sighting（桶子模型的鍵見 perception.seen_key）
+    plumb_at: object = lambda t: (0.0, 0.0)     # VehicleState.plumb_at
     dropper_holding: object = None  # 放球機構：True 吸住、False 放開、None 沒有回報（/ball_dropper/holding）
     flare_order: str = ''           # 水下通訊收到的 flare 順序（例如 R-B-Y），還沒收到是空字串
     pose: tuple = (0.0, 0.0)        # 推算的位置（localizer.py 的 zero 框：歸零時船頭 +x、右舷 +y）[m]

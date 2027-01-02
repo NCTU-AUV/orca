@@ -4,7 +4,8 @@
   start 新的會先取消舊的。
 - step() 以 20 Hz 被呼叫：推進執行器一步，結果經 Shaper 限幅、限制轉速後回傳 Output。
 - 執行器結束（成功、失敗、取消）後保持它最後的目標深度與航向，推力歸 0。
-- 歸零之後、activate() 之前什麼都不送（Output 是 None）；activate() 之後一直送 DEPTH_HOLD；
+- 歸零之後、activate() 之前什麼都不送（Output 是 None）；activate() 之後一直送 DEPTH_HOLD
+  （Arm 的 floating: true 時是 STABILIZE：不定深，船浮著）；
   finish() 之後一直送 MANUAL、全 0，並送一次 DISARM。
 - 深度或航向沒資料超過 state_timeout：正在跑的執行器失敗。
 - 每一步也更新 Localizer（推算位置、flare 地圖，localizer.py）：送出去的推力就是推算的依據，
@@ -28,7 +29,7 @@ class Mode(enum.Enum):
 
 @dataclasses.dataclass(frozen=True)
 class Output:
-    mode: str               # 'DEPTH_HOLD' 或 'MANUAL'
+    mode: str               # 'DEPTH_HOLD'、'STABILIZE' 或 'MANUAL'
     arm: str                # 'ARM'、'DISARM' 或 ''（不變）
     cmd: Command
 
@@ -40,6 +41,7 @@ class TaskRunner:
         self.state_timeout = state_timeout
         self.log = log
         self.mode = Mode.IDLE
+        self.hold = 'DEPTH_HOLD'        # ACTIVE 時送的飛行模式
         self.cmd = Command()            # 目前送出的指令（已經過 Shaper）
         self.target = Command()         # 目前要的指令（沒經過 Shaper）：執行器最後一步的目標，下一個執行器的起點。
                                         # 不能拿 cmd：執行器結束時把目標航向一口氣改很多（例如 ScanFor 轉回挑到的
@@ -53,11 +55,11 @@ class TaskRunner:
 
     # ---------- 任務層專用 ----------
 
-    def activate(self, cmd):
+    def activate(self, cmd, hold='DEPTH_HOLD'):
         """開始送 DEPTH_HOLD 與 cmd 的目標（解鎖前先送，adapter 解鎖後才把目標送給飛控）。"""
         self.cmd = self.target = cmd.stopped()
         self.shaper.reset(cmd.target_yaw)
-        self.mode = Mode.ACTIVE
+        self.mode, self.hold = Mode.ACTIVE, hold
 
     def arm(self):
         self.arm_event = 'ARM'
@@ -148,5 +150,5 @@ class TaskRunner:
                     self._end(task.status, task.message)
         else:
             self.cmd = self.shaper(self.target, dt)
-        return Output('DEPTH_HOLD', arm, self.cmd)
+        return Output(self.hold, arm, self.cmd)
 

@@ -250,12 +250,16 @@ class Arm(Leaf):
     """切 DEPTH_HOLD、設好目標深度與航向，再解鎖（adapter 解鎖後才把目標送給飛控）。
 
     深度、航向不明就不解鎖：等到 mode_timeout 才失敗，因為第一次 tick 的 Snapshot 是歸零（Zero）之前拍的，
-    這時一定還沒有深度、航向。"""
-    PARAMS = {'depth': 0.0, 'yaw': 0.0, 'mode_timeout': 5.0, 'arm_timeout': 5.0}
+    這時一定還沒有深度、航向。
+
+    floating: true：改用 STABILIZE，不定深、船浮在水面，航向鎖在解鎖時的方向（depth、yaw 沒有作用）。要留在水面時用它：
+    ArduSub 定深時，目標比 SURFACE_DEPTH（10 cm）淺的話會自己改成 10 cm。"""
+    PARAMS = {'depth': 0.0, 'yaw': 0.0, 'floating': False, 'mode_timeout': 5.0, 'arm_timeout': 5.0}
 
     def initialise(self):
         p = self.params
-        self.ctx.runner.activate(Command(0.0, 0.0, p['depth'], p['yaw']))
+        self.fc_mode = 'STABILIZE' if p['floating'] else 'ALT_HOLD'
+        self.ctx.runner.activate(Command(0.0, 0.0, p['depth'], p['yaw']), 'STABILIZE' if p['floating'] else 'DEPTH_HOLD')
         self.t0 = self.ctx.snapshot().now
         self.armed_sent = None
 
@@ -266,13 +270,13 @@ class Arm(Leaf):
                 return self.fail('kill switch：磁鐵沒放上（或收不到 /kill_switch），不解鎖')
             if self.ctx.control_publishers() > 1:       # WaitReady 之後還有 Confirm，那時可能等很久
                 return self.fail(f'{OTHER_CONTROL}，不解鎖')
-            if snap.mode == 'ALT_HOLD' and snap.state_ok:
+            if snap.mode == self.fc_mode and snap.state_ok:
                 self.ctx.runner.arm()
                 self.armed_sent = snap.now
             elif snap.now - self.t0 > p['mode_timeout']:
-                return self.fail(f'沒有切進 ALT_HOLD（目前 {snap.mode}）或收不到深度、航向'
+                return self.fail(f'沒有切進 {self.fc_mode}（目前 {snap.mode}）或收不到深度、航向'
                                  f'（{snap.depth:.2f} m、{snap.heading:+.1f}°），深度計正常嗎？')
-            self.feedback_message = '切 ALT_HOLD'
+            self.feedback_message = f'切 {self.fc_mode}'
             return BtStatus.RUNNING
         if snap.armed:
             self.ctx.log('--- 已解鎖')

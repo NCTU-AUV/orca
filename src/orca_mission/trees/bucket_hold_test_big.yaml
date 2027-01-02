@@ -1,0 +1,49 @@
+# 測試底部相機的對準，大桶（寬 38 cm）、不下潛。說明見 bucket_hold_test.yaml。流程圖：bucket_hold_test_big.md
+# 船浮在水面：不能用 depth: 0，飛控定深時會把太淺的目標改成 10 cm，所以用 floating（STABILIZE，不定深）。
+#
+#   deploy/mission.sh bucket_hold_test_big
+name: bucket_hold_test_big
+description: 大桶：歸零 → 解鎖，浮在水面維持在盆子正上方 → 時間到上鎖（浮上來）。
+
+vars:
+  hold_s: 180             # 維持幾秒後自動停止，從解鎖後開始算
+  # 換池子、換盆子時改這三個 [m]。鏡頭離盆口（水深 − lens_depth − 盆高）是 0.46 m，
+  # 對準時只看得到約 16% 的盆緣（照水平視角 38° 算的），在能不能認出來的邊緣
+  water_depth: 0.93
+  bucket_width: 0.38      # 盆口直徑
+  bucket_height: 0.13
+  # 船上的 [m]。底部相機的朝向在 deploy/jetson/compose.yaml 的 ORCA_BOTTOM_IMAGE_YAW
+  lens_depth: 0.34        # 船浮在水面時，鏡頭在水面下多深
+  magnet_ahead: -0.05     # 磁鐵在鏡頭前方多遠，後方是負的
+  magnet_right: 0.0       # 磁鐵在鏡頭右舷多遠，左舷是負的
+  # 控制
+  kp: 0.4
+  kd: 0.5                 # 0 = 只看距離，不用畫面算的速度
+  max_effort: 0.2
+
+root:
+  type: Sequence
+  name: 測試對準
+  children:
+    - {type: WaitReady, name: 等就緒, cameras: [bottom], bucket: true, timeout: 60}
+    - type: Confirm
+      name: 檢查清單
+      checklist:
+        - 水深、盆寬、盆高跟任務檔寫的一樣
+        - 船浮在水面、靜止，在盆子正上方
+        - kill switch 在手邊，推船的人手離推進器遠一點
+        - QGC 的 joystick 關閉
+    - {type: Zero, name: 歸零}
+    - {type: Arm, name: 解鎖, floating: true}
+    - type: HoldBucket
+      name: 維持對準
+      water_depth: $water_depth
+      bucket_width: $bucket_width
+      bucket_height: $bucket_height
+      lens_depth: $lens_depth
+      magnet_ahead: $magnet_ahead
+      magnet_right: $magnet_right
+      hold_s: $hold_s
+      kp: $kp
+      kd: $kd
+      max_effort: $max_effort

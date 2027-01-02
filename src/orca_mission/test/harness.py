@@ -7,7 +7,7 @@
 - 相機：640 px 寬、fx 462（HFOV 約 69°），10 Hz、延遲 0.15 秒；太近（min_range）就偵測不到。
   前視看門（World），DrumWorld 另外有池底的 drum，前視、底部相機都看得到；FlareWorld 是撞柱用的 flare
 - 放球機構：set_hold 馬上生效，/ball_dropper/holding 跟著變；記下放球時船的位置（drop_xy）
-- 「adapter」：DEPTH_HOLD 時馬上切 ALT_HOLD；ALT_HOLD 才能解鎖；沒解鎖時推進器不出力；
+- 「adapter」：DEPTH_HOLD 時馬上切 ALT_HOLD；ALT_HOLD、STABILIZE 才能解鎖；沒解鎖時推進器不出力；
   目標航向相對歸零時的航向（加回歸零時的世界航向再給「飛控」）
 座標：x 是起點的正前方，y 是右邊，航向順時針為正。
 """
@@ -298,17 +298,19 @@ class Harness:
             out = self.runner.step(self.snap)              # TaskRunner 20 Hz
             cmd = Command(target_depth=0.0, target_yaw=self.world.yaw)
             if out is not None:
-                self.mode = 'ALT_HOLD' if out.mode == 'DEPTH_HOLD' else 'MANUAL'
-                if out.arm == 'ARM' and self.mode == 'ALT_HOLD':
+                self.mode = 'ALT_HOLD' if out.mode == 'DEPTH_HOLD' else out.mode
+                if out.arm == 'ARM' and self.mode != 'MANUAL':
                     self.armed = True
                 elif out.arm == 'DISARM':
                     self.armed = False
                 task = self.runner.running()
                 self.trace.append((self.t, task.name if task else '', out.cmd))
-                if self.armed and self.mode == 'ALT_HOLD':
+                if self.armed and self.mode != 'MANUAL':
                     # 目標航向是相對歸零時的航向；「飛控」跟 adapter 一樣加回歸零時的世界航向
                     yaw_zero = -math.degrees(self.vehicle.yaw0) if self.vehicle.yaw0 is not None else 0.0
                     cmd = dataclasses.replace(out.cmd, target_yaw=wrap(out.cmd.target_yaw + yaw_zero))
+                    if self.mode == 'STABILIZE':        # 不定深，浮在水面
+                        cmd = dataclasses.replace(cmd, target_depth=0.0)
             if cmd.surge > 0 and not self.perception.last_seen:
                 self.world.surged_blind = True
             self.world.step(cmd)

@@ -101,6 +101,7 @@ class VehicleState:
         self.yaw0 = None            # 歸零時的 yaw_enu
         self.history = deque()      # (t, 航向 deg)，歸零後才有
         self.history_s = history_s
+        self.plumbs = deque()       # (t, 往前, 往右舷)，見 plumb_at
 
     # ---------- 輸入（ROS callback 呼叫） ----------
 
@@ -114,6 +115,11 @@ class VehicleState:
     def on_orientation(self, t, x, y, z, w):
         self.yaw_enu = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
         self.yaw_t = t
+        up = 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)     # 世界的上方在船上的（前、左、上）
+        if up[2] > 0.1:
+            self.plumbs.append((t, -up[0] / up[2], up[1] / up[2]))
+            while t - self.plumbs[0][0] > self.history_s:
+                self.plumbs.popleft()
         if self.yaw0 is not None:
             self.history.append((t, self._heading()))
             while self.history and t - self.history[0][0] > self.history_s:
@@ -164,6 +170,10 @@ class VehicleState:
                 a = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
                 return wrap(y0 + a * wrap(y1 - y0))
         return math.nan
+
+    def plumb_at(self, t):
+        """t 時刻的鉛直線往下 1 m，在船上偏了多少：(往前, 往右舷) [m]。船是平的就是 (0, 0)，船頭朝下時往前是正的。"""
+        return min(self.plumbs, key=lambda r: abs(r[0] - t))[1:] if self.plumbs else (0.0, 0.0)
 
     def adapter_alive(self, now):
         return now - self.adapter_t < 0.5
