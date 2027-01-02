@@ -17,3 +17,5 @@ __pycache__/
 .DS_Store
 # tools/sim/layout.py 產生的隨機佈局（SEED=… 跑腳本時產生）
 sim/worlds/generated/
+# C01B 收發測試的紀錄（tools/c01b）
+tools/c01b/logs/

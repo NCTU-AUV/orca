@@ -12,6 +12,8 @@
 #
 # 只有真船：
 #   --record       順便開場次、開始錄影。要跑 ./pool_test.sh 之前用（teleop.sh、mission.sh 會自己開始錄，不用加）
+#   --comms-monitor  （只有 Jetson）記錄水下通訊何時收到什麼，寫進場次的 comms/，同時會開始錄影（同 --record）。
+#                  平常不開；場次收尾（down.sh、關掉遙控）就停。怎麼跟岸上的發送時間比對見 docs/c01b.md
 #   --build        一律重 build 映像。平常不用加：過期了會自己 build
 #   --no-camera    （只有 Jetson）沒接相機時：不起相機和偵測，也不等它們
 #   --no-kill-switch  （只有 Jetson）停用 kill switch：沒放磁鐵也能解鎖，但拿開磁鐵不會停船。只在岸上測試用。
@@ -27,7 +29,7 @@ OPTS=()
 set -- ${ARGS[@]+"${ARGS[@]}"}
 while (( $# )); do
   case $TARGET$1 in
-    real--no-camera|real--no-kill-switch|real--record|real--build|old--record|old--build) OPTS+=("$1"); shift; continue ;;
+    real--no-camera|real--no-kill-switch|real--comms-monitor|real--record|real--build|old--record|old--build) OPTS+=("$1"); shift; continue ;;
   esac
   sim_option "$@" || usage_error "不認識的參數：$1"
   shift "$USED"

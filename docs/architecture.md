@@ -30,7 +30,7 @@ AUV 獨自在水裡時沒有人能按 Ctrl-C，出事時靠三層讓船上鎖、
 - `/detections/raw`（`std_msgs/String`，JSON）：前視相機的，跟 `/detections` 同一次推論，多了分數低到 0.1 的框。只拿來記錄，任務程式不讀；沒人訂閱（沒在錄影）時不會產生。格式見 [`detector.py`](../src/orca_perception/orca_perception/detector.py) 開頭。
 - `/detections/stable`（`vision_msgs/Detection2DArray`）：前視相機的 `/detections` 去掉閃動：漏看時補最多 0.5 秒，每個東西有固定的編號。由 `stable_boxes` 服務發，Jetson 和模擬都預設啟動。**目前只拿來記錄，任務程式不讀。** 說明見 [src/orca_mission/README.md 的「穩定的偵測框」](../src/orca_mission/README.md#穩定的偵測框)。
 - `/ball_dropper/set_hold`（`std_srvs/SetBool`）：放球的電磁鐵，`true` 吸住、`false` 放開；`/ball_dropper/holding`（`std_msgs/Bool`，transient local）是目前的狀態。實機由 `orca_actuators` 的 `ball_dropper` 控制 Jetson 40-pin 的 GPIO，模擬由 `sim_dropper` 提供同一套介面，見 [src/orca_actuators/README.md](../src/orca_actuators/README.md)。
-- `/comms/flare_order`（`std_msgs/String`，transient local）：水下通訊收到的 flare 順序，例如 `R-B-Y`。`orca_mission` 訂閱（topic 名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）；模擬由 `sim_referee` 發，實機由水下通訊的節點發（還沒做）。
+- `/comms/flare_order`（`std_msgs/String`，transient local）：水下通訊收到的 flare 順序，例如 `R-B-Y`。`orca_mission` 訂閱（topic 名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）；模擬由 `sim_referee` 發，實機由 Jetson 的 `c01b` 服務發，空字串 = 還沒收到，見 [c01b.md](c01b.md)。
 - `/mission/status`（`std_msgs/String`，JSON，2 Hz）：行為樹目前跑到哪個節點、執行器的回饋、深度、航向、指令。
 
 ## 幀率

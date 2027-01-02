@@ -116,7 +116,7 @@ deploy/mission.sh sim drop_ball --start drum            # 投球：從藍 drum �
 | `/sim/referee/events` | `std_msgs/String`（JSON） | 一個事件一則，latched（晚訂閱也拿得到之前的）。也寫進 `logs/referee/<名稱>.jsonl` |
 | `/sim/referee/state` | `std_msgs/String`（JSON） | 2 Hz 的現況：分數、正在碰什麼、碰池底／池壁幾次幾秒、過門了沒、掉了哪些球… |
 | `/sim/referee/reset` | `std_msgs/Empty` | 重新開始計分（模擬重開時也會自動重來） |
-| `/comms/flare_order` | `std_msgs/String`（latched） | 決賽時船第一次穿過導航門就發布這次的 flare 順序，例如 `R-B-Y`（空字串 = 還沒告知）；`--start drop`、`drum` 時一開始就發。扮演「Game Master 告訴隊伍、隊伍用通訊設備傳給 AUV」，**任務可以訂閱這一個**（`orca_mission` 有訂閱，名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）。實機的水下通訊做好之後，兩邊的名稱要一致 |
+| `/comms/flare_order` | `std_msgs/String`（latched） | 決賽時船第一次穿過導航門就發布這次的 flare 順序，例如 `R-B-Y`（空字串 = 還沒告知）；`--start drop`、`drum` 時一開始就發。扮演「Game Master 告訴隊伍、隊伍用通訊設備傳給 AUV」，**任務可以訂閱這一個**（`orca_mission` 有訂閱，名稱在 `config/orca.yaml` 的 `comms.flare_order_topic`）。實機由 `c01b` 服務發同一個名稱，見 [c01b.md](../c01b.md) |
 
 **`/sim/*` 只有模擬有，任務程式不要訂閱**（等於偷看答案）。用途是驗證模擬與事後看紀錄；rosbag 會錄到。
 
