@@ -133,7 +133,7 @@ def load_config(path):
     with open(path, encoding='utf-8') as f:
         cfg = yaml.safe_load(f) or {}
     cams = [CameraConfig(name=name, **c) for name, c in (cfg.get('cameras') or {}).items()]
-    yaw = os.environ.get('ORCA_BOTTOM_IMAGE_YAW')       # 實機跟模擬的底部相機裝的方向不一樣（deploy/jetson/compose.yaml）
+    yaw = os.environ.get('ORCA_BOTTOM_IMAGE_YAW')       # 實機底部相機裝的方向（deploy/jetson/compose.yaml）
     if yaw:
         cams = [replace(c, image_yaw=float(yaw)) if c.name == 'bottom' else c for c in cams]
     comms = {'flare_order_topic': '/comms/flare_order', **(cfg.get('comms') or {})}

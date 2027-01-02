@@ -123,7 +123,7 @@ deploy/autostart.sh enable                             # 開機自動起相機�
 
 第一次（或換模型）：在筆電上依序跑 `ml/bottom_bucket/fetch_weights.sh`、`ml/bottom_bucket/export_onnx.sh`、`deploy/update.sh`（桶子模型會直接跟著更新，不會問）。Jetson 第一次起 `bucket_detector` 時會轉引擎、用 `ml/bottom_bucket/check_images/` 的 6 張實拍比對，要幾分鐘；比賽前先在 `deploy/jetson` 跑一次 `docker compose --profile bucket up -d bucket_detector`，看 `docker compose logs -f bucket_detector` 有沒有開始印 fps。
 
-**2027-01-01 還沒在 Jetson 上跑過**：引擎轉不轉得出來、兩個模型一起跑的 GPU 負擔都要先測。`BOTTOM_IMAGE_YAW`（船頭在底部畫面的哪個方向，預設 45）也要先確認：船頭前方的東西應該出現在畫面右上角。
+**2027-01-01 還沒在 Jetson 上跑過**：引擎轉不轉得出來、兩個模型一起跑的 GPU 負擔都要先測。`BOTTOM_IMAGE_YAW`（船頭在底部畫面的哪個方向，預設 0，2027-01-02 起相機正裝）也要先確認：船頭前方的東西應該出現在畫面上方。
 
 ## 任務怎麼跑
 

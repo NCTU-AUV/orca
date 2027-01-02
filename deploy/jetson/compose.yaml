@@ -281,9 +281,9 @@ services:
       <<: *ros-env
       ORCA_TREES_DIR: /opt/orca_ws/src/orca_mission/trees
       ORCA_MISSION_CONFIG_DIR: /opt/orca_ws/src/orca_mission/config
-      # 底部相機轉著裝：船頭在畫面的哪個方向，從畫面上方順時針 [deg]。45 是從錄影看的（ml/bottom_bucket/HANDOFF.md），
-      # 還沒在船上量過。相機重裝過就在這台的 .env 寫 BOTTOM_IMAGE_YAW
-      ORCA_BOTTOM_IMAGE_YAW: ${BOTTOM_IMAGE_YAW:-45}
+      # 底部相機的朝向：船頭在畫面的哪個方向，從畫面上方順時針 [deg]。2027-01-02 起正裝（0），之前的錄影約 45。
+      # 相機轉著裝的話，在這台的 .env 寫 BOTTOM_IMAGE_YAW
+      ORCA_BOTTOM_IMAGE_YAW: ${BOTTOM_IMAGE_YAW:-0}
       ORCA_KILL_SWITCH: "1"         # 開始前要收到 /kill_switch 而且磁鐵在（WaitReady），kill 中不解鎖
     volumes:
       - /etc/localtime:/etc/localtime:ro

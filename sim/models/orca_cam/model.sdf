@@ -93,7 +93,7 @@
         <material><diffuse>0.15 0.15 0.15 1</diffuse></material>
       </visual>
       <!-- pitch +90°：相機的 +x（光軸）朝下，相機的上方 = 船頭。
-           水平視角 40°（0.6981 rad），640x480 的垂直視角約 31°。實機從錄影量起來約 38°（規格寫 120°），畫面還轉了約 45°，模擬沒有轉。
+           水平視角 40°（0.6981 rad），640x480 的垂直視角約 31°。實機從錄影量起來約 38°（規格寫 120°）。
            模擬是針孔模型、沒有畸變；實機 120° 的鏡頭多半有明顯的桶狀畸變，要校正內參（camera_info）。
            改視角時 bottom_depth、sim/gz_camera_bridge.py 的 BOTTOM_CAMERA_HFOV 要一起改 -->
       <sensor name="bottom_camera" type="camera">
