@@ -62,14 +62,14 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `--seed <數字>`／`--seed random` | 隨機佈局（門、flare 的位置、藍 drum 與 pinger 在哪、flare 順序）。同一個數字佈局一樣；`random` 隨機挑一個並印出來 |
 | `--start drop` | 從投完球的位置出發：藍 drum 正上方的水面，球已經拿掉，當作導航已經完成（一開始就發 `/comms/flare_order`）。給 `flare_hit` |
 | `--start drum` | 從投球前的位置出發：藍 drum 前方 4 m 的水面、船頭正對 drum，球還吸在船上，導航一樣當作已經完成。給 `drop_ball` |
-| `--start before_drop` | 同 `drum`，但在更後面：綠墊前方 5.5 m。給 `drop_ball_mat`，也可以拿來跟 `drop_ball` 比較 |
+| `--start before_drop` | 同 `drum`，但在更後面：綠墊前方 5.5 m。給 `drop_ball_bucket`、`drop_ball_mat`，也可以拿來跟 `drop_ball` 比較 |
 | `--start flare` | 離一支紅黃藍 flare 1.8 m 的水面，flare 在正左或正右方固定佈局是黃的，在正右方，球已經拿掉，導航當作已經完成。給 `flare_single`。有些隨機佈局沒有適合的位置，會請你換 seed |
 | `--start flare_avoid` | 離一支黃或藍 flare 4 m 的水面（正左或正右方），橘色 flare 搬到中間、離船 2.2 m、偏 0.35 m。不符合比賽規則的擺法，只給 `flare_single_avoid` 測避障。要撞哪支會印在終端機，用 `-p flare=…` 指定。有些隨機佈局沒有適合的位置，會請你換 seed |
 
 產生的世界檔在 `sim/worlds/generated/`（不進 git），由 [`tools/sim/start_at.py`](../../tools/sim/start_at.py)、[`tools/sim/layout.py`](../../tools/sim/layout.py) 產生。換了出發位置時，樹有 `arena_origin` 變數的話 `mission.sh` 會自動帶上這次的位置。
 
 - 每個世界的原點都是船的出發位置（水面 z = 0，往下為負，船頭 +x）。道具的擺放、尺寸、計分事件見 [world-2027.md](world-2027.md)。
-- 有道具的世界，船都是 `models/orca_cam`：`models/orca` 原封不動併入，多一顆前視相機（640×480、15 Hz、水平視角 55.7°，跟實機 D435i 彩色的 `camera_info` 一致）、一顆朝下的底部相機（640×480、10 Hz、水平視角 70°；實機底部相機的規格是 120°；影像上方 = 船頭），以及碰撞外框（只用來判斷碰撞，不算浮力）。指令看世界檔有沒有 `model://orca_cam` 決定要不要起相機和偵測。
+- 有道具的世界，船都是 `models/orca_cam`：`models/orca` 原封不動併入，多一顆前視相機（640×480、15 Hz、水平視角 55.7°，跟實機 D435i 彩色的 `camera_info` 一致）、一顆朝下的底部相機（640×480、10 Hz、水平視角 40°，2027-01-01 起，照實機錄影估的約 38°；影像上方 = 船頭），以及碰撞外框（只用來判斷碰撞，不算浮力）。指令看世界檔有沒有 `model://orca_cam` 決定要不要起相機和偵測。
 
 ## 服務
 
@@ -81,6 +81,7 @@ Gazebo（泳池 + Orca）⇄ ArduSub 4.7.2（SITL）→ mavproxy → mavros → 
 | `sim_dropper` | 放球機構（[`sim/gz_dropper_bridge.py`](../../sim/gz_dropper_bridge.py)），跟實機 `ball_dropper` 同一套介面：`/ball_dropper/command`（`std_msgs/Bool`，`false` = 放開，不回覆）、`/ball_dropper/set_hold`（`std_srvs/SetBool`，同上）、`/ball_dropper/holding` → Gazebo 放開掛在船底的球。只有 `sauvc_final.sdf` 有球；放掉就吸不回去，要跟 `simulator` 一起重開 | 都會 |
 | `sim_cameras` | Gazebo 前視、底部相機 → ROS 影像（[`sim/gz_camera_bridge.py`](../../sim/gz_camera_bridge.py)），topic 跟實機一樣：`/camera/camera/color/image_raw`、`camera_info`，底部 `/bottom_camera/image_raw`、`camera_info`。另外發池邊相機的 JPEG `/poolside_camera/image/compressed`（只給人看）。轉之前做水下成像的後處理（[`sim/underwater.py`](../../sim/underwater.py)）。不需要 `ros_gz`（`vision` profile） | 有相機的世界 |
 | `object_detector` | 跟實機同一個 RF-DETR 節點，兩台相機輪流推論 → `/detections`、畫好框的影像（`vision` profile） | 有相機的世界 |
+| `bucket_detector` | 底部相機的桶子模型（`ml/bottom_bucket` 的 v2_6k）→ `/detections/bucket`、畫好圓的 `/detections/bucket_image/compressed`（`bucket` profile） | 跑 `drop_ball_bucket` |
 | `stable_boxes` | 穩定的偵測框 → `/detections/stable`，會錄進 rosbag，任務程式不讀（[說明](../../src/orca_mission/README.md#穩定的偵測框)）（`vision` profile） | 有相機的世界 |
 | `recorder` | rosbag（MCAP）（`record` profile） | `mission.sh` |
 | `mission` | 行為樹（`mission` profile），一次性容器，跑完就刪 | `mission.sh` |
@@ -115,6 +116,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 | `qual_video` | 資格影片：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等 kill switch。距離用推算位置 | 資格賽（預設），不需要相機 |
 | `drop_ball` | 投球：找藍 drum（轉頭、靠綠墊帶路）→ 前視轉頭對準 → 開過去，船頭跟著 drum，前視看不到才鎖住航向 → 底部相機看到 → 停在正上方 → 放球（`-p fill_min=0.8`：放球前再確認中央是藍色，預設關閉）。綠墊和藍色比例由 `mat_detector` 服務（`drum_cv.py --mat-only`）發到 `/detections/mat`，`mission.sh` 會一起開 | `--start drum` |
 | `drop_ball_mat` | 投球：前視先對準綠墊、走到上方，再左右平移用底部相機找 drum。給傳統 CV（`tools/cv/drum_cv.py`）用的，RF-DETR 沒有綠墊（`target_mat`）這一類 | `--start before_drop`。要另開終端機跑 `drum_cv.py`（用法見它的檔頭）。`mission.sh` 會起 RF-DETR，兩個預設都發到 `/detections`、會混在一起，要停掉 `object_detector` |
+| `drop_ball_bucket` | 投球，底部用桶子模型：找藍桶（轉頭、靠綠墊帶路，再左右平移掃）→ 開過去，前視看得到時一直修 yaw → 前視看不到之後才看底部相機 → 對準圓心、連續 2 秒才放球。`mission.sh` 會一起開 `bucket_detector`。Mac 的模擬還不能跑 | `--start before_drop`。加 `-p min_score=1.01` 讓前視認不出藍桶，只測平移掃描。2027-01-01～02 固定佈局、`--seed 7` 各跑兩趟（直接開過去、平移掃描），4 趟球都進藍桶，放球前圓心誤差 2～5 cm。球在桶裡滾，有時船浮出水面後才停，裁判會記 `after_end`、不加分 |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | `--world final`（只有它有球） |
 | `flare_hit` | 撞柱：照 `/comms/flare_order` 的順序撞紅黃藍 flare。撞法跟 `flare_single` 一樣（往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒，不估距離），但只撞這次決定的顏色，橘色擋在前面就停下來 | `--start drop`。2026-12-30 固定佈局和 `--seed 1`～`8` 各跑一次（seed 7 重跑過）：6 組三支都撞到，其中 5 組順序正確，250～500 秒。seed 3、5、8 各有一支沒撞到卻記成撞過，見 [notes.md](notes.md) |
 | `flare_single` | 撞柱測試，只撞一支：原地轉 yaw 找 → 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不管顏色（橘色也撞，碰到的話裁判程式會判 abort） | `--start flare`（它不會走過去找，從 1.8 m 出發）。2026-12-30 各跑一次：固定佈局的黃、`--seed 8` 的紅（`ram_s=5`）、`--seed 1` 的藍，三支的球都撞掉。從 3.5 m 出發時紅的兩次都找不到（分數在 0.5 門檻上下） |
@@ -125,7 +127,7 @@ docker compose --profile mission run --rm mission mission gate_pass --print-tree
 `mission.sh` 一個指令做完這些：
 
 1. 沒有權重就先下載 → build image。
-2. 起 `fc_adapter`、`sim_dropper`（有相機的世界加 `sim_cameras`、`object_detector`、`stable_boxes`）。
+2. 起 `fc_adapter`、`sim_dropper`（有相機的世界加 `sim_cameras`、`object_detector`、`stable_boxes`；任務要桶子模型的再加 `bucket_detector`）。
 3. 重開 `simulator` 與 `sim_referee`：船回到水面、出發位置，從 0 分開始。
 4. 等 EKF 對準、飛控連線、偵測都就緒。
 5. 開始錄 rosbag，用 `mission` 服務跑行為樹（`--no-checklist`）。

@@ -21,7 +21,11 @@
 /detections/raw 和畫框的影像只在有人訂閱時才產生（原始、JPEG 各自判斷），沒人看就不花時間。畫框、壓 JPEG 在另一條執行緒做，
 不佔推論的時間；來不及時每台相機只留最新的一張。
 
+底部相機另外有一個桶子模型（ml/bottom_bucket，輸出圓心和半徑，圓心可以在畫面外）：同一支程式再開一個節點，
+detections_topic 設 /detections/bucket，image_topics 只給底部相機（deploy/ 的 bucket_detector 服務）。
+
 參數：weights（/model/checkpoint_best_total.pth）、threshold（0.4）、raw_threshold（0.1）、
+      detections_topic（/detections）、
       raw_topic（/camera/camera/color/image_raw：哪一台相機要發 /detections/raw）、
       image_topics、annotated_topics、publish_image（true）、jpeg_quality（80）、
       cv_threads（1：OpenCV 用幾條執行緒。影像小，多條省不了多少時間，CPU 卻多用將近一倍）
@@ -36,9 +40,11 @@
   .onnx   TensorRT（orca_perception/rfdetr_trt.py），Jetson（deploy/jetson）。實際載入的是這台對應的引擎檔，
           要先用 build_engine 轉好（deploy/up.sh 會做）
 兩種的前後處理一樣，結果只差在 FP16 的數值誤差（ml/rfdetr/check_export.py 驗證）。
+.pth 旁邊有同名的 .json 時照它載入（model: small、類別、clip: false），沒有就是 8 類的 Large。
 """
 
 import json
+import os
 import threading
 import time
 
@@ -58,16 +64,39 @@ COLORS = [(0, 200, 0), (0, 255, 255), (0, 128, 255), (0, 0, 255),
 
 
 class TorchModel:
-    """PyTorch 版（rfdetr 套件），介面同 rfdetr_trt.TrtModel：predict(rgb, threshold)、class_names。"""
+    """PyTorch 版（rfdetr 套件），介面同 rfdetr_trt.TrtModel：predict(rgb, threshold)、class_names、clip。"""
 
-    def __init__(self, weights):
-        from rfdetr import RFDETRLarge
-        self.model = RFDETRLarge(pretrain_weights=weights, num_classes=8)
-        self.class_names = self.model.class_names
+    def __init__(self, weights, meta=None):
+        import rfdetr
+        meta = meta or {}
+        self.clip = meta.get('clip', True)
+        if not self.clip:
+            keep_boxes_outside()
+        kind = {'large': rfdetr.RFDETRLarge, 'small': rfdetr.RFDETRSmall}[meta.get('model', 'large')]
+        self.model = kind(pretrain_weights=weights, num_classes=len(meta.get('class_names', range(8))))
+        self.class_names = meta.get('class_names') or self.model.class_names
 
     def predict(self, rgb, threshold):
         from PIL import Image as PILImage
-        return self.model.predict(PILImage.fromarray(rgb), threshold=threshold)
+        found = self.model.predict(PILImage.fromarray(rgb), threshold=threshold)
+        return found[found.class_id < len(self.class_names)]    # 模型多一個沒在用的類別（背景），偶爾會冒出來
+
+
+def keep_boxes_outside():
+    """rfdetr 輸出時會把框切到畫面內，換成不切的（同 ml/bottom_bucket/train/unclip.py 的 scale）。整個程式都會換掉。"""
+    from importlib.metadata import version
+
+    import torch
+    from rfdetr.models import postprocess
+    from rfdetr.utilities import box_ops
+    if version('rfdetr') != '1.12.0':
+        raise RuntimeError('框不切到畫面內的改法只對過 rfdetr 1.12.0')
+
+    def scale(out_bbox, topk_boxes, target_sizes):
+        b = torch.gather(box_ops.box_cxcywh_to_xyxy(out_bbox), 1, topk_boxes.unsqueeze(-1).expand(-1, -1, 4))
+        h, w = target_sizes.unbind(1)
+        return b * torch.stack([w, h, w, h], dim=1).to(b.dtype)[:, None, :]
+    postprocess.PostProcess._gather_and_scale_boxes = staticmethod(scale)
 
 
 def load_model(weights):
@@ -78,6 +107,10 @@ def load_model(weights):
             return rfdetr_trt.TrtModel(engine)
         except FileNotFoundError:
             raise RuntimeError(f'沒有 {engine}：先跑 ros2 run orca_perception build_engine {weights}') from None
+    meta = os.path.splitext(weights)[0] + '.json'
+    if os.path.exists(meta):
+        with open(meta) as f:
+            return TorchModel(weights, json.load(f))
     return TorchModel(weights)
 
 
@@ -166,7 +199,7 @@ class Detector(Node):
         self.names = list(self.model.class_names)
         self.get_logger().info(f'classes: {self.names}')
 
-        self.pub_det = self.create_publisher(Detection2DArray, '/detections', 10)
+        self.pub_det = self.create_publisher(Detection2DArray, self.declare_parameter('detections_topic', '/detections').value, 10)
         self.pub_raw = self.create_publisher(String, '/detections/raw', 10)
         # 深度 1、best effort：推論比相機慢時只留最新一幀。
         # （qos_profile_sensor_data 的深度是 5，會排隊排出約 150 ms 的延遲）
@@ -247,9 +280,14 @@ class Detector(Node):
         for (x1, y1, x2, y2), cid, conf in det:
             c = COLORS[cid % len(COLORS)]
             p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
-            cv2.rectangle(bgr, p1, p2, c, 2)
+            if getattr(self.model, 'clip', True):
+                cv2.rectangle(bgr, p1, p2, c, 2)
+            else:                       # 桶子模型：畫圓和圓心，圓心可能在畫面外
+                center = (int((x1 + x2) / 2), int((y1 + y2) / 2))
+                cv2.circle(bgr, center, max(1, int((x2 - x1 + y2 - y1) / 4)), c, 2, cv2.LINE_AA)
+                cv2.drawMarker(bgr, center, c, cv2.MARKER_CROSS, 24, 2)
             label = f'{self.names[cid]} {conf:.2f}'
-            cv2.putText(bgr, label, (p1[0], max(p1[1] - 6, 12)),
+            cv2.putText(bgr, label, (max(p1[0], 0), max(p1[1] - 6, 12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, c, 1, cv2.LINE_AA)
         return bgr
 

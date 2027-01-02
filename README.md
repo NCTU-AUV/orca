@@ -74,6 +74,7 @@ deploy/mission.sh gate_pass -p depth=0.5     # -p 覆寫任務的參數，可以
 deploy/mission.sh avoid_test             # 只測避障，不過門：船頭朝紅色柱子、離約 3 m 出發，擋路就繞過去，繞完上浮；整趟往前約 4 m
 deploy/mission.sh qual_video             # 拍資格影片：直走 5 m → 順時針轉 180° → 回 2 m → 停在水下等按 kill switch；不用相機
 deploy/mission.sh drop_ball              # 投球：轉頭找藍 drum（看不到就往前走再找），對準後直接開過去放球
+deploy/mission.sh drop_ball_bucket       # 投球，底部相機用桶子模型對準圓心：從過門之後的位置出發，看不到藍桶就先去綠墊左右平移找
 deploy/mission.sh drop_test              # 水下放球測試：下潛、停、放球，不用相機
 deploy/mission.sh flare_hit              # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
 deploy/mission.sh flare_single           # 撞柱測試，只撞一支：離 flare 約 2 m（認得到柱子的距離內）出發，轉頭找、往前走並轉 yaw 把柱子放在畫面中間，離開畫面後再往前 6 秒（-p ram_s=…）；不管顏色，橘色也撞，-p flare=red_flare 只撞紅的
@@ -81,6 +82,7 @@ deploy/mission.sh flare_single_avoid     # 同上，但只撞紅黃藍；途中�
 
 deploy/mission.sh sim gate_pass                    # 模擬，資格賽場地；每次船都回到出發位置，會錄 rosbag
 deploy/mission.sh sim drop_ball --start drum       # 模擬，決賽場地，從藍 drum 前方 4 m 出發
+deploy/mission.sh sim drop_ball_bucket --start before_drop   # 模擬，決賽場地，從綠墊前方 5.5 m 出發
 deploy/mission.sh sim flare_hit --start drop       # 模擬，決賽場地，從投完球的位置出發
 deploy/mission.sh sim flare_single --start flare   # 模擬，決賽場地，從一支 flare 旁邊 1.8 m 出發
 deploy/mission.sh sim flare_single_avoid --start flare_avoid -p flare=yellow_flare   # 模擬，離黃色 flare 4 m 出發，橘色搬到中間擋路

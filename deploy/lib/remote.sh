@@ -242,6 +242,8 @@ port_used() {
 #   Mac 的原生環境（deploy/mac/.pixi、.native，約 5 GB）、訓練 v3 的資料和存檔（ml/rfdetr/v3 的 data/、runs/，約 16 GB）、
 #   Python 的 .venv/。rsync 不看 .gitignore，大的東西要在這裡列出來。
 # - ml/rfdetr/weights/（偵測模型）不跟著程式更新，要換的話 env_update 會另外問，見 pick_model。換的時候也只蓋掉、不刪。
+# - ml/bottom_bucket/weights/（底部相機的桶子模型）跟著更新：檔名帶版本，不會混到別版。這台沒有的話船上的留著。
+#   .pth 船上用不到，不帶。
 # - macOS 內建的 rsync（openrsync）也能用，所以用 --stats，不用它不認得的 --info。
 sync_code() {
   rsync -a --delete --stats \
@@ -249,6 +251,7 @@ sync_code() {
     --exclude '*.engine' --exclude '*.engine.checked' \
     --exclude '/deploy/jetson/.env' \
     --filter 'P /ml/rfdetr/weights/*' \
+    --filter 'P /ml/bottom_bucket/weights/*' --exclude '/ml/bottom_bucket/weights/*.pth' \
     --exclude '/deploy/mac/.pixi/' --exclude '/deploy/mac/.native/' --exclude '/.claude/' \
     --exclude '/ml/rfdetr/v3/data/' --exclude '/ml/rfdetr/v3/runs/' --exclude '.venv/' \
     --exclude '__pycache__/' --exclude '*.pyc' --exclude '.pytest_cache/' \

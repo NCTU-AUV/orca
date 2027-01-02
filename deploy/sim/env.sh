@@ -65,6 +65,13 @@ need_weights() {
   if [[ ! -f $ROOT/ml/rfdetr/weights/checkpoint_best_total.pth ]]; then "$ROOT/ml/rfdetr/fetch_weights.sh"; fi
 }
 
+# 這個任務要不要底部相機的桶子模型（樹的 WaitReady 有 bucket: true）
+needs_bucket() { grep -q '^ *bucket: true' "$ROOT/src/orca_mission/trees/$1.yaml" 2> /dev/null; }
+start_bucket() {
+  "$ROOT/ml/bottom_bucket/fetch_weights.sh"
+  docker compose --profile vision --profile bucket up -d bucket_detector
+}
+
 no_old_vehicle() {
   if [[ -n $(container "$REAL_PROJECT" fc_adapter) ]]; then die '舊機體的服務還開著，跟模擬搶同一個埠。先 ./down.sh old'; fi
 }
@@ -166,6 +173,7 @@ env_mission() {
   need_docker
   if what=$(busy "$PROJECT"); then die "${what}還在跑，先 ./stop.sh sim"; fi
   no_old_vehicle
+  if [[ $MACHINE != ubuntu ]] && needs_bucket "$tree"; then die "$tree 要底部相機的桶子模型，還不能在 Mac 的模擬裡跑"; fi
   pick_world
   echo "任務 ${tree}，場地 ${WORLD}"
   prepare_sim
@@ -183,6 +191,7 @@ env_mission() {
   if (( vision )); then
     # sim_cameras 的水下效果跟 UNDERWATER 走，設定變了 compose 會自己重建它
     docker compose --profile vision up -d fc_adapter sim_cameras object_detector mat_detector stable_boxes
+    if needs_bucket "$tree"; then start_bucket; fi
   else
     docker compose up -d fc_adapter
   fi

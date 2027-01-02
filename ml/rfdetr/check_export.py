@@ -57,15 +57,23 @@ def iou(a, b):
 
 
 def reference(args):
-    from PIL import Image
-    from rfdetr import RFDETRLarge
-    model = RFDETRLarge(pretrain_weights=args.weights, num_classes=8)
-    names = list(model.class_names)
+    if os.path.exists(os.path.splitext(args.weights)[0] + '.json'):     # 桶子模型：載入、前後處理跟偵測節點同一份
+        from orca_perception.detector import load_model
+        model = load_model(args.weights)
+        names, predict = list(model.class_names), lambda rgb: model.predict(rgb, LIST_THRESHOLD)
+    else:
+        from PIL import Image
+        from rfdetr import RFDETRLarge
+        model = RFDETRLarge(pretrain_weights=args.weights, num_classes=8)
+        names = list(model.class_names)
+
+        def predict(rgb):
+            return model.predict(Image.fromarray(rgb), threshold=LIST_THRESHOLD, shape=(args.size, args.size))
     images = sorted(glob.glob(os.path.join(args.images, '*.jpg')) + glob.glob(os.path.join(args.images, '*.png')))
     out = {'class_names': names, 'images': {}}
     for path in images:
         rgb = load_rgb(path)
-        det = model.predict(Image.fromarray(rgb), threshold=LIST_THRESHOLD, shape=(args.size, args.size))
+        det = predict(rgb)
         out['images'][os.path.basename(path)] = {'path': path, 'detections': to_list(det, names)}
         n = sum(d['conf'] >= CHECK_THRESHOLD for d in out['images'][os.path.basename(path)]['detections'])
         print(f'  {os.path.basename(path)}: {n} 個框 ≥ {CHECK_THRESHOLD}')
@@ -83,11 +91,13 @@ class OnnxModel:
         _, _, self.height, self.width = inp.shape
         outs = [o.name for o in self.session.get_outputs()]
         self.order = [next(n for n in outs if 'dets' in n), next(n for n in outs if 'labels' in n)]
-        self.class_names = rfdetr_trt.load_meta(path)['class_names']
+        meta = rfdetr_trt.load_meta(path)
+        self.class_names, self.clip = meta['class_names'], meta.get('clip', True)
 
     def predict(self, rgb, threshold):
         boxes, logits = self.session.run(self.order, {self.input: rfdetr_trt.preprocess(rgb, self.height, self.width)})
-        return rfdetr_trt.decode(boxes[0], logits[0], rgb.shape[1], rgb.shape[0], threshold, len(self.class_names))
+        return rfdetr_trt.decode(boxes[0], logits[0], rgb.shape[1], rgb.shape[0], threshold, len(self.class_names),
+                                 self.clip)
 
 
 def compare(args):

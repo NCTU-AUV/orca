@@ -14,6 +14,7 @@ import dataclasses
 import enum
 import math
 
+from ..perception import seen_key
 from ..vehicle import Command, wrap
 
 
@@ -123,7 +124,7 @@ def _labels(v):
 def just_seen(snap, labels, camera, min_score, within=2.0):
     """within 秒內 camera 看過 labels 其中之一（不一定還看得到）：最近的那筆，沒有就 None。
     給「剛在底部相機看到、船還在滑行就換下一個執行器」用：畫面邊緣的目標常常掉幀，不能當成沒看過。"""
-    seen = [s for s in (snap.last_seen.get(label) for label in labels)
+    seen = [s for s in (snap.last_seen.get(seen_key(label, camera)) for label in labels)
             if s is not None and s.camera == camera and s.score >= min_score and snap.now - s.t < within]
     return max(seen, key=lambda s: s.t, default=None)
 

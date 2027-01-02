@@ -202,6 +202,10 @@ env_mission() {
   trap 'rm -rf "$WORK"' EXIT
   FORCE=0 RECORD=1
   services_up < /dev/null                  # < /dev/null：不要吃掉下面等 Enter 要讀的輸入
+  # 樹的 WaitReady 有 bucket: true：要底部相機的桶子模型和綠墊偵測，平常不開。之後開著，到 down.sh 才關
+  if grep -q '^ *bucket: true' "$ROOT/src/orca_mission/trees/$(basename "$tree" .yaml).yaml" 2> /dev/null; then
+    docker compose --profile bucket up -d --no-build --no-deps bucket_detector mat_detector
+  fi
   checklist=$(checks checklist "$tree" ${vars[@]+"${vars[@]}"})      # 順便確認樹載得起來、參數沒寫錯
 
   # 要好幾秒的在背景做，不擋著等 Enter

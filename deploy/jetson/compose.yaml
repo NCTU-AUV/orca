@@ -13,6 +13,8 @@
 #   camera           realsense2_camera 直接讀 D435i → /camera/camera/color/*（跟筆電轉接時的 topic 一樣）；
 #                    .env 設 FRONT_CAMERA=uvc 時改讀一般的 USB 相機（uvc_camera.py）
 #   object_detector  RF-DETR（TensorRT FP16）：影像 → /detections
+#   bucket_detector  底部相機的桶子模型 → /detections/bucket（圓心、半徑）。只有 drop_ball_bucket 用，mission.sh 跑它時才會起
+#   mat_detector     傳統 CV 找綠墊 → /detections/mat，同上
 #   fc_adapter       飛控介面：mavros（USB 直插，mavros_serial.yaml；開了 QGC 時經主機的 mavproxy，見 qgc.sh）+ auv_adapter
 #   kill_switch      霍爾感測器（GPIO）：磁鐵移開就讓飛控上鎖 → /kill_switch
 #   ball_dropper     放球的電磁鐵（GPIO）：/ball_dropper/command、set_hold → 吸住／放開，回報 /ball_dropper/holding
@@ -143,6 +145,38 @@ services:
       - ../../docs/sim/reference:/images:ro         # 驗證用的影像
     command: [ros2, run, orca_perception, detector, --ros-args, -p, weights:=/model/rfdetr-large.onnx]
 
+  # 底部相機的桶子模型 v2_6k（ml/bottom_bucket，TensorRT）：同一支偵測節點，只看底部相機，發到 /detections/bucket。
+  # 第一次跑會轉引擎（幾分鐘）、跟筆電上 PyTorch 版的結果比對，見 bucket_detector.sh。
+  # 不隨 up.sh 起：平常用不到，省 GPU。deploy/mission.sh 跑 drop_ball_bucket 時會起它和 mat_detector，down.sh 關掉
+  bucket_detector:
+    <<: *ros
+    image: orca-perception-jetson
+    profiles: [bucket]
+    runtime: nvidia
+    restart: unless-stopped
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+      - ../../ml/bottom_bucket/weights:/model
+      - ../../ml/bottom_bucket/check_images:/images:ro
+      - ../../ml/rfdetr:/rfdetr:ro                  # check_export.py（驗證引擎）
+      - .:/jetson:ro
+    command: [bash, /jetson/bucket_detector.sh]
+
+  # 綠墊（target_mat）：傳統 CV，發到 /detections/mat，投球找藍桶時帶路。同模擬的 mat_detector
+  mat_detector:
+    <<: [*ros, *base]
+    profiles: [bucket]
+    restart: unless-stopped
+    environment:
+      <<: *ros-env
+      FASTRTPS_DEFAULT_PROFILES_FILE: /orca/docker/fastdds-shm.xml   # 同 camera
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../tools:/orca/tools:ro
+      - ../../docker/fastdds-shm.xml:/orca/docker/fastdds-shm.xml:ro
+    command: [python3, -u, /orca/tools/cv/drum_cv.py, --headless, --mat-only]
+
   # mavros + auv_adapter（/auv_control）。飛控 USB 直插（mavros_serial.yaml 用 /dev/serial/by-id/ 的名稱）。
   # /dev 整個掛進來加上 ttyACM（major 166）的權限：飛控重開機、USB 重新列舉後 ttyACM 的編號可能會變
   fc_adapter:
@@ -212,7 +246,7 @@ services:
         until s=$$(cat /sessions/current 2>/dev/null) && [ -n "$$s" ]; do
         echo '還沒有場次（logs/session/current），等 ./up.sh 建立'; sleep 5; done;
         exec ros2 bag record -a -s mcap --max-bag-duration 300
-        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image|/detections/mat/(bottom_)?image(_masks.*)?)$$|/(theora|compressedDepth)$$'
+        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image|/detections/bucket_image|/detections/mat/(bottom_)?image(_masks.*)?)$$|/(theora|compressedDepth)$$'
         -o "/sessions/$$s/bag_$$(date +%Y%m%d_%H%M%S)"
 
   marker_log:
@@ -247,6 +281,9 @@ services:
       <<: *ros-env
       ORCA_TREES_DIR: /opt/orca_ws/src/orca_mission/trees
       ORCA_MISSION_CONFIG_DIR: /opt/orca_ws/src/orca_mission/config
+      # 底部相機轉著裝：船頭在畫面的哪個方向，從畫面上方順時針 [deg]。45 是從錄影看的（ml/bottom_bucket/HANDOFF.md），
+      # 還沒在船上量過。相機重裝過就在這台的 .env 寫 BOTTOM_IMAGE_YAW
+      ORCA_BOTTOM_IMAGE_YAW: ${BOTTOM_IMAGE_YAW:-45}
       ORCA_KILL_SWITCH: "1"         # 開始前要收到 /kill_switch 而且磁鐵在（WaitReady），kill 中不解鎖
     volumes:
       - /etc/localtime:/etc/localtime:ro

@@ -27,7 +27,7 @@ from orca_mission.vehicle import Command, Limits, Shaper, VehicleState, wrap
 
 DT = 0.05
 W, H, FX, CX, CY = 640, 480, 462.0, 320.0, 240.0
-FXB = (W / 2) / math.tan(math.radians(35.0))      # 底部相機：水平視角 70°（同 sim/models/orca_cam）
+FXB = (W / 2) / math.tan(math.radians(35.0))      # 底部相機的預設：水平視角 70°（drop_ball 系列是照這個寫的；模擬現在是 40°）
 GATE_W = 1.5
 SPEED = 1.0         # 推力 1.0 時的速度 [m/s]（surge 0.3 → 0.3 m/s，2026-12-12 實機的 DVL 量到的）
 FRONT = CameraConfig('front', 'front_frame', '/front/camera_info')
@@ -111,8 +111,9 @@ class DrumWorld(World):
     """池底（floor 深）有一個 drum（直徑 60 cm、高 30 cm），沒有門。
 
     前視相機：drum 中心投影到畫面，太近（< 0.3 m）或出畫面就看不到。
-    底部相機：光軸朝下、水平視角 70°，畫面上方 = 船頭、右方 = 右舷；drum 口的中心在畫面內就看得到。
+    底部相機：光軸朝下、焦距 fxb（預設水平視角 70°），畫面上方 = 船頭、右方 = 右舷；drum 口的中心在畫面內就看得到。
     """
+    fxb = FXB
 
     def __init__(self, drum_xy=(6.0, 0.5), floor=2.0, label='blue_drum', **kw):
         super().__init__(has_gate=False, **kw)
@@ -130,7 +131,7 @@ class DrumWorld(World):
                 out[FRONT.frame_id].append((self.label, 0.9, u, v, w, w * DRUM_H / DRUM_D))
         h = self.floor - DRUM_H - self.depth          # 相機到 drum 口
         if h > 0.1:
-            u, v, w = CX + FXB * right / h, CY - FXB * fwd / h, FXB * DRUM_D / h
+            u, v, w = CX + self.fxb * right / h, CY - self.fxb * fwd / h, self.fxb * DRUM_D / h
             if self.label == 'blue_drum':
                 out[(BOTTOM.frame_id, 'mat')] = blue_fills(math.hypot(u - CX, v - CY), w / 2)
             if 0 <= u <= W and 0 <= v <= H:
@@ -226,7 +227,8 @@ class Harness:
         self.perception = Perception([FRONT, BOTTOM])
         # ROS 的 camera_info.k 是 numpy 陣列：換算出來的 offset、方位是 numpy 的數字，比較的結果是 np.bool_
         self.perception.on_camera_info('front', W, H, np.array([FX, 0, CX, 0, FX, CY, 0, 0, 1], float))
-        self.perception.on_camera_info('bottom', W, H, np.array([FXB, 0, CX, 0, FXB, CY, 0, 0, 1], float))
+        fxb = getattr(self.world, 'fxb', FXB)
+        self.perception.on_camera_info('bottom', W, H, np.array([fxb, 0, CX, 0, fxb, CY, 0, 0, 1], float))
         self.dropper_holding = True
         self.drop_xy = None             # 放球時船（電磁鐵）的位置
         self.dropper_cmds = []          # /ball_dropper/command 發過的值（DropBall confirm: false）

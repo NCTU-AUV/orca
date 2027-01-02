@@ -117,6 +117,14 @@ deploy/autostart.sh enable                             # 開機自動起相機�
 
 換了權重：在筆電上依序跑 `ml/rfdetr/export_onnx.sh`、`deploy/update.sh`（問到模型時輸入 `m`）、`deploy/up.sh`（會自己重轉引擎、重驗證，要幾分鐘；不用手動刪檔案）。任務在跑時不轉，結束後要再跑一次 `deploy/up.sh`。`fetch_weights.sh` 指定的版本換了的話，匯出之前先跑一次 `ml/rfdetr/fetch_weights.sh`（會蓋掉 `weights/` 裡自己訓練的 `.pth`）。
 
+### 底部相機的桶子模型（`drop_ball_bucket`）
+
+第二個偵測器 `bucket_detector`，跟綠墊的 `mat_detector` 一起放在 `bucket` profile：平常不開，`mission.sh drop_ball_bucket` 會起，之後開著到 `down.sh`。
+
+第一次（或換模型）：在筆電上依序跑 `ml/bottom_bucket/fetch_weights.sh`、`ml/bottom_bucket/export_onnx.sh`、`deploy/update.sh`（桶子模型會直接跟著更新，不會問）。Jetson 第一次起 `bucket_detector` 時會轉引擎、用 `ml/bottom_bucket/check_images/` 的 6 張實拍比對，要幾分鐘；比賽前先在 `deploy/jetson` 跑一次 `docker compose --profile bucket up -d bucket_detector`，看 `docker compose logs -f bucket_detector` 有沒有開始印 fps。
+
+**2027-01-01 還沒在 Jetson 上跑過**：引擎轉不轉得出來、兩個模型一起跑的 GPU 負擔都要先測。`BOTTOM_IMAGE_YAW`（船頭在底部畫面的哪個方向，預設 45）也要先確認：船頭前方的東西應該出現在畫面右上角。
+
 ## 任務怎麼跑
 
 `deploy/mission.sh` 先起服務、開始錄影（不等設備就緒），在終端機列出樹的檢查清單，按 Enter 後用 `docker compose run -d --name orca-mission` 在背景啟動 `mission <樹> --start-delay <秒>`：
@@ -329,7 +337,7 @@ docker compose exec bottom_camera v4l2-ctl -d /dev/v4l/by-id/usb-lihappe8_Corp._
 
 ## 還沒做
 
-- DVL（Nortek DVL1000，192.168.50.2）、底部相機的校正（`camera_info` 還是空的，`orca_mission` 先用標稱視角 120° 換算）。
+- DVL（Nortek DVL1000，192.168.50.2）、底部相機的校正（`camera_info` 還是空的，`orca_mission` 先用標稱視角 120° 換算；`drop_ball_bucket` 對準時只看圓心離中央幾個直徑，不受影響）。
 - 每顆推進器的轉速、電流、溫度錄不到：電變是 Blue Robotics Basic ESC，只吃 PWM（`MOT_PWM_TYPE 0`），沒有回傳的線，原廠韌體也不支援雙向 DShot（2026-12-05 查的，Blue Robotics 論壇的官方回覆）。錄得到的是送出去的 PWM（bag 的 `/mavros/rc/out` 20 Hz、`.BIN` 的 `RCOU` 10 Hz、`MOTB`）和整台的電池電壓、電流（`BAT`）。
   - 刷第三方韌體（Bluejay、JESC）最多只多轉速，電流、溫度一樣沒有；原廠說大概不能用，換掉韌體也可能失去原廠的支援，不做。
   - 要每顆的電流、轉速：換成有回傳的電變（BLHeli32／AM32 加回傳線，或支援雙向 DShot 的），或每顆推進器的電源線加電流感測。

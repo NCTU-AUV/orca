@@ -46,6 +46,16 @@ def test_nothing_above_threshold():
     assert det.xyxy.shape == (0, 4) and len(det.class_id) == len(det.confidence) == 0
 
 
+def test_boxes_outside_the_image():
+    """桶子模型 clip=False：框不切，中心就是圓心，可以在畫面外。"""
+    boxes, logits = np.full((300, 4), 0.5, np.float32), np.full((300, 4), -9.0, np.float32)
+    boxes[0], logits[0, 0] = (1.1, -0.1, 1.0, 1.25), 3.0
+    (x1, y1, x2, y2), = decode(boxes, logits, 640, 480, 0.4, 3, clip=False).xyxy
+    assert ((x1 + x2) / 2, (y1 + y2) / 2) == pytest.approx((704, -48), abs=0.01)
+    assert (x2 - x1, y2 - y1) == pytest.approx((640, 600), abs=0.01)
+    assert decode(boxes, logits, 640, 480, 0.4, 3).xyxy[0].tolist() == pytest.approx([384, 0, 640, 252], abs=0.01)
+
+
 def test_result_does_not_share_the_model_buffers():
     """畫框在另一條執行緒做，那時模型的輸出緩衝區已經被下一張圖蓋掉。"""
     boxes, logits = np.full((300, 4), 0.5, np.float32), np.full((300, 9), 3.0, np.float32)

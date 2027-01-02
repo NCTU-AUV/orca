@@ -55,8 +55,9 @@ def preprocess(rgb, height, width, out=None):
     return out
 
 
-def decode(boxes, logits, width, height, threshold, num_classes):
-    """一張圖的模型輸出（boxes Q×4、logits Q×C）→ Detections。width、height 是原圖大小。"""
+def decode(boxes, logits, width, height, threshold, num_classes, clip=True):
+    """一張圖的模型輸出（boxes Q×4、logits Q×C）→ Detections。width、height 是原圖大小。
+    clip：把框切到畫面內（同 rfdetr）。底部的桶子模型（ml/bottom_bucket）不能切：桶子超出畫面時，切過的框中心不是圓心。"""
     logits = logits.astype(np.float32)
     scores = 1.0 / (1.0 + np.exp(-np.clip(logits, -88, 88)))
     flat = scores.reshape(-1)
@@ -68,11 +69,11 @@ def decode(boxes, logits, width, height, threshold, num_classes):
     cx, cy, w, h = boxes[query].astype(np.float32).T
     scale = np.array([width, height, width, height], np.float32)
     xyxy = np.stack([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], axis=1) * scale
-    return Detections(np.clip(xyxy, 0, scale), cls.astype(np.int64), conf)
+    return Detections(np.clip(xyxy, 0, scale) if clip else xyxy, cls.astype(np.int64), conf)
 
 
 def load_meta(onnx_or_engine):
-    """模型旁邊的 .json（類別名稱、解析度）。引擎的檔名是 <模型>.<GPU>.trt<版本>.fp16.engine，往回找 <模型>.json。"""
+    """模型旁邊的 .json（類別名稱、解析度；clip: false 是框不切到畫面內，沒寫就是要切）。引擎的檔名是 <模型>.<GPU>.trt<版本>.fp16.engine，往回找 <模型>.json。"""
     base = re.sub(r'(\.[^./]+)*\.(onnx|engine)$', '', onnx_or_engine)
     with open(base + '.json') as f:
         return json.load(f)
@@ -112,6 +113,7 @@ class TrtModel:
             print(f'cudaSetDeviceFlags 失敗（CUDA error {err}），等 GPU 的方式照預設', file=sys.stderr)
         meta = load_meta(engine_path)
         self.class_names = list(meta['class_names'])
+        self.clip = meta.get('clip', True)
         self.logger = trt.Logger(trt.Logger.WARNING)
         with open(engine_path, 'rb') as f:
             self.engine = trt.Runtime(self.logger).deserialize_cuda_engine(f.read())
@@ -160,7 +162,7 @@ class TrtModel:
         t1 = time.perf_counter()
         boxes, logits = self.infer(x)
         t2 = time.perf_counter()
-        det = decode(boxes, logits, rgb.shape[1], rgb.shape[0], threshold, len(self.class_names))
+        det = decode(boxes, logits, rgb.shape[1], rgb.shape[0], threshold, len(self.class_names), self.clip)
         self.stages = (t1 - t0, t2 - t1, time.perf_counter() - t2)
         return det
 

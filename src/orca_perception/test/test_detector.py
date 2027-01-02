@@ -135,6 +135,17 @@ def test_raw_has_low_scores(ros):
     assert rec['boxes'] == [['gate', 0.75, 25.0, 25.0, 10.0, 40.0], ['red_flare', 0.2, 25.0, 25.0, 10.0, 40.0]]
 
 
+def test_bucket_model_is_drawn_as_a_circle(ros):
+    """桶子模型的框沒切過：畫圓和圓心，圓心在畫面外也畫得出來。"""
+    node, _, model, _ = ros
+    model.clip = False
+    black = np.zeros((48, 64, 3), np.uint8)
+    bgr = node.draw(black, [([-60.0, -36.0, 60.0, 84.0], 0, 0.9)])       # 圓心 (0, 24)、半徑 60
+    assert bgr[24, 60].any() and not bgr[30, 40].any()
+    model.clip = True
+    assert not node.draw(black, [([20.0, 20.0, 40.0, 40.0], 0, 0.9)])[30, 30].any()
+
+
 def test_annotation_error_does_not_stop_detection(ros):
     """畫框壞掉（這裡讓它一定出錯），偵測照發，下一張照樣試著畫。"""
     node, peer, _, until = ros

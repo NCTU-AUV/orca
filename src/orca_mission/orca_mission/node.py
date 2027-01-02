@@ -43,6 +43,7 @@ import signal
 import sys
 import time
 import traceback
+from dataclasses import replace
 
 import py_trees
 import py_trees_ros
@@ -66,7 +67,7 @@ from orca_session.session import log_dir as session_log_dir
 from .bt.behaviours import Context
 from .bt.loader import TreeError, build, find_tree, read
 from .localizer import Localizer, OdomConfig, describe_flares
-from .perception import FILL_LABEL, MAT_SOURCE, CameraConfig, Perception
+from .perception import BUCKET_SOURCE, FILL_LABEL, MAT_SOURCE, CameraConfig, Perception
 from .snapshot import Snapshot
 from .task_runner import Mode, TaskRunner
 from .vehicle import Limits, Shaper, SurfaceWatch, VehicleState
@@ -132,6 +133,9 @@ def load_config(path):
     with open(path, encoding='utf-8') as f:
         cfg = yaml.safe_load(f) or {}
     cams = [CameraConfig(name=name, **c) for name, c in (cfg.get('cameras') or {}).items()]
+    yaw = os.environ.get('ORCA_BOTTOM_IMAGE_YAW')       # 實機跟模擬的底部相機裝的方向不一樣（deploy/jetson/compose.yaml）
+    if yaw:
+        cams = [replace(c, image_yaw=float(yaw)) if c.name == 'bottom' else c for c in cams]
     comms = {'flare_order_topic': '/comms/flare_order', **(cfg.get('comms') or {})}
     return cams, Limits(**(cfg.get('limits') or {})), comms, OdomConfig(**(cfg.get('odometry') or {}))
 
@@ -193,6 +197,9 @@ class MissionNode(Node):
         # 綠墊、底部的藍色比例（傳統 CV，tools/cv/drum_cv.py --mat-only）。要不要一定收得到由樹決定（WaitReady 的 fill_min）
         self.create_subscription(Detection2DArray, '/detections/mat',
                                  lambda m: self.on_detections(m, MAT_SOURCE), 10)
+        # 底部相機的桶子模型（bucket_detector 服務）。要不要一定收得到由樹決定（WaitReady 的 bucket）
+        self.create_subscription(Detection2DArray, '/detections/bucket',
+                                 lambda m: self.on_detections(m, BUCKET_SOURCE), 10)
         self.create_subscription(Bool, '/kill_switch', lambda m: setattr(self, 'kill', (m.data, self.now())), 10)
         for cam in cameras:
             self.create_subscription(

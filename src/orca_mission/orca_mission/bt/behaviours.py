@@ -21,6 +21,7 @@ import time
 import py_trees
 from py_trees.common import Status as BtStatus
 
+from ..perception import BUCKET_SOURCE
 from ..tasks.avoid import Dodge, FlareTrack, gate_lane, in_the_way
 from ..tasks.base import Status as TaskStatus
 from ..tasks.base import _labels
@@ -127,8 +128,10 @@ OTHER_CONTROL = '還有別的程式在送 /auv_control（遙控、測試程式�
 
 class WaitReady(Leaf):
     """等到開始條件都成立。逾時用 YAML 的 timeout 設（中斷時會印出還缺什麼）。
-    fill_min、labels：同 CenterOver；會用顏色確認時（fill_min > 0、要投藍 drum），也要收得到底部的藍色比例。"""
-    PARAMS = {'cameras': [], 'detections': False, 'disarmed': True, 'dropper': False, 'fill_min': 0.0, 'labels': []}
+    fill_min、labels：同 CenterOver；會用顏色確認時（fill_min > 0、要投藍 drum），也要收得到底部的藍色比例。
+    bucket：要收得到底部相機的桶子模型（/detections/bucket，看不到桶子時也會一直發空的）。"""
+    PARAMS = {'cameras': [], 'detections': False, 'disarmed': True, 'dropper': False, 'fill_min': 0.0, 'labels': [],
+              'bucket': False}
 
     def missing(self, snap):
         p = self.params
@@ -155,6 +158,8 @@ class WaitReady(Leaf):
                 out.append(f'收不到相機 {cam} 的 camera_info')
         if p['detections'] and snap.now - snap.detections_t > 2.0:
             out.append('收不到 /detections（object_detector 在跑嗎？）')
+        if p['bucket'] and snap.now - snap.frames.get(f'bottom:{BUCKET_SOURCE}', (0, -math.inf, ()))[1] > 2.0:
+            out.append('收不到底部的桶子模型（/detections/bucket；bucket_detector 在跑嗎？第一次跑要幾分鐘轉檔）')
         fills = [fill_label(x) for x in _labels(p['labels']) if fill_label(x)] if p['fill_min'] > 0 else []
         if fills and not snap.sightings(fills, 'bottom', 2.0):
             out.append('收不到底部的藍色比例（/detections/mat；tools/cv/drum_cv.py --headless --mat-only 在跑嗎？'

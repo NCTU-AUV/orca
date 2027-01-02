@@ -1278,7 +1278,11 @@ test_commands() {
     tty_on $m '' '按 Enter 啟動' mission.sh drop_ball --delay 90 -p 'a=[0, 1]'
     ok "$m 沒寫 sim：在船上跑任務，參數照傳" called "$launch drop_ball .*--start-delay 90 -p a=\[0, 1\]\$"
     ok "$m 沒寫 sim：任務結束就結束" rc 0
+    ok "$m 用不到桶子模型的任務：不起它" not called 'bucket_detector'
   done
+  tty_on mac '' '按 Enter 啟動' mission.sh drop_ball_bucket
+  ok 'drop_ball_bucket：先起桶子模型、綠墊偵測' called '^compose --profile bucket up -d --no-build --no-deps bucket_detector mat_detector$'
+  ok 'drop_ball_bucket：任務有開' called "$launch drop_ball_bucket "
   on mac mark.sh surge 0.4 '第 2 趟'
   ok '標記：傳到船上' called "orca_session mark --source mark.sh -- surge 0.4 第 2 趟\$"
   on mac pool_test.sh nope
@@ -1339,6 +1343,9 @@ test_commands() {
   ok 'Mac 模擬任務：成功' rc 0
   ok 'Mac 模擬任務：macOS 上的程式先開' called '^NATIVE_UP'
   ok 'Mac 模擬任務' called '^compose --profile mission run --rm mission mission drop_ball .*-p depth=0.5$'
+  on mac mission.sh sim drop_ball_bucket
+  ok 'Mac 模擬沒有桶子模型：有說' said '還不能在 Mac 的模擬裡跑'
+  ok 'Mac 模擬沒有桶子模型：不開任務' not called 'mission run'
   on mac down.sh sim
   ok 'Mac 關模擬：容器' called '^compose --profile \* down --remove-orphans$'
   ok 'Mac 關模擬：macOS 上的程式' called '^NATIVE_DOWN'
@@ -1726,10 +1733,10 @@ test_recorder_topics() {
   for m in jetson laptop sim; do
     skip=$(sed -n "s/^ *-x '\(.*\)'\$/\1/p" "$REPO/deploy/$m/compose.yaml" | sed 's/\$\$/$/g')
     ok "${m}：找得到 -x" test -n "$skip"
-    for t in /camera/camera/color/image_raw /bottom_camera/image_raw /detections{,/mat}/{,bottom_}image; do
+    for t in /camera/camera/color/image_raw /bottom_camera/image_raw /detections{,/mat}/{,bottom_}image /detections/bucket_image; do
       ok "${m}：不錄 $t" skips "$t"
     done
-    for t in /detections /detections/mat /detections/stable /detections{,/mat}/{,bottom_}image/compressed /mavros/state; do
+    for t in /detections /detections/mat /detections/bucket /detections/bucket_image/compressed /detections/stable /detections{,/mat}/{,bottom_}image/compressed /mavros/state; do
       ok "${m}：要錄 $t" not skips "$t"
     done
   done

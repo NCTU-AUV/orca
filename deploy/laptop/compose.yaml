@@ -122,7 +122,7 @@ services:
         until s=$$(cat /sessions/current 2>/dev/null) && [ -n "$$s" ]; do
         echo '還沒有場次（logs/session/current），等 ./up.sh 建立'; sleep 5; done;
         exec ros2 bag record -a -s mcap --max-bag-duration 300
-        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image|/detections/mat/(bottom_)?image(_masks.*)?)$$|/(theora|compressedDepth)$$'
+        -x '^(/camera/camera/color/image_raw|/bottom_camera/image_raw|/detections/image|/detections/bottom_image|/detections/bucket_image|/detections/mat/(bottom_)?image(_masks.*)?)$$|/(theora|compressedDepth)$$'
         -o "/sessions/$$s/bag_$$(date +%Y%m%d_%H%M%S)"
 
   # 標記（/session/marker，std_msgs/String「來源: 內容」）附加到目前場次的 markers.csv。

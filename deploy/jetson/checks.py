@@ -161,7 +161,7 @@ def serve():
     from orca_mission.bt.behaviours import Context, WaitReady
     from orca_mission.bt.loader import build, find_tree, read
     from orca_mission.node import CONTROL_TOPIC, checklist_items, find_config, load_config, parse_overrides
-    from orca_mission.perception import MAT_SOURCE, Perception
+    from orca_mission.perception import BUCKET_SOURCE, MAT_SOURCE, Perception
     from orca_mission.snapshot import Snapshot
     from orca_mission.vehicle import VehicleState
     from rclpy.executors import ExternalShutdownException
@@ -182,7 +182,7 @@ def serve():
             self.perception = Perception(cameras)
             self.seen = {}                  # 名稱 → 最後一次收到的時間（time.monotonic()）
             self.killed = self.holding = None
-            self.frames = {}                # 給 Snapshot 的偵測，只有綠墊偵測的（on_mat）
+            self.frames = {}                # 給 Snapshot 的偵測，只有綠墊、桶子模型的（on_extra）
             self.controllers = self.droppers = 0
             self.said = None
             now = time.monotonic
@@ -194,7 +194,8 @@ def serve():
             listen(Imu, '/mavros/imu/data', self.on_imu, qos_profile_sensor_data)
             listen(ManualControl, '/mavros/manual_control/send', lambda m: self.vehicle.on_adapter(now()), 10)
             listen(Detection2DArray, '/detections', lambda m: self.seen.update(detections=now()), 10)
-            listen(Detection2DArray, '/detections/mat', self.on_mat, 10)
+            listen(Detection2DArray, '/detections/mat', lambda m: self.on_extra(m, MAT_SOURCE), 10)
+            listen(Detection2DArray, '/detections/bucket', lambda m: self.on_extra(m, BUCKET_SOURCE), 10)
             listen(Bool, '/kill_switch', self.on_kill, 10)
             listen(Bool, '/ball_dropper/holding', lambda m: setattr(self, 'holding', m.data),
                    QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -210,14 +211,14 @@ def serve():
             self.killed = m.data
             self.seen['kill'] = time.monotonic()
 
-        def on_mat(self, m):
-            """投球開了 fill_min 時，WaitReady 要看得到底部的藍色比例。
+        def on_extra(self, m, source):
+            """投球開了 fill_min 時，WaitReady 要看得到底部的藍色比例；drop_ball_bucket 要收得到桶子模型。
             任務看的是拍攝時間，所以這裡也是（換成 snapshot() 的時鐘）：相機的時鐘不對的話，按 Enter 之前就要知道。"""
             stamp = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
             t = time.monotonic() - (self.get_clock().now().nanoseconds * 1e-9 - stamp)
             found = [(r.hypothesis.class_id, r.hypothesis.score, d.bbox.center.position.x, d.bbox.center.position.y,
                       d.bbox.size_x, d.bbox.size_y) for d in m.detections for r in d.results[:1]]
-            self.perception.on_detections(t, m.header.frame_id, found, lambda t: math.nan, MAT_SOURCE)
+            self.perception.on_detections(t, m.header.frame_id, found, lambda t: math.nan, source)
             self.frames = self.perception.snapshot()        # 整個換掉：回答問題的是別的執行緒
 
         def on_camera(self, name, m):

@@ -20,6 +20,8 @@
 偵測可以有好幾個來源（source）：主要的是 /detections（RF-DETR，source 是空字串），另外 /detections/mat 是傳統 CV 的
 綠墊和「底部畫面中央圓圈裡藍色的比例」（tools/cv/drum_cv.py --mat-only，source 'mat'）。每台相機、每個來源各留最新一次，
 不會互相蓋掉。
+/detections/bucket 是底部相機專用的桶子模型（ml/bottom_bucket，source 'bucket'）：框的中心就是圓心，可以在畫面外。
+它跟 RF-DETR 認的是同一種東西，所以分開查：相機要寫 'bottom:bucket' 才找得到，寫 'bottom' 或不指定相機的都看不到它。
 """
 import math
 from dataclasses import dataclass, field
@@ -32,6 +34,7 @@ class CameraConfig:
     info_topic: str             # camera_info 的 topic
     mount_yaw: float = 0.0      # 光軸相對船頭，往右為正 [deg]
     mount_pitch: float = 0.0    # 光軸仰角，0 = 前視、-90 = 朝下 [deg]
+    image_yaw: float = 0.0      # 朝下的相機：船頭在畫面的哪個方向，從畫面上方順時針 [deg]
     hfov: float = 0.0           # 標稱水平視角 [deg]：camera_info 沒有內參時用；0 = 不用
     width: int = 0              # 標稱的影像大小 [px]：camera_info 連大小都沒有時用
     height: int = 0
@@ -80,6 +83,18 @@ class Sighting:
     elev_bottom: float = math.nan
     clip_top: bool = False          # 框碰到畫面的上緣（東西超出畫面）
     clip_bottom: bool = False       # 框碰到畫面的下緣
+    image_yaw: float = 0.0          # 這台相機的 CameraConfig.image_yaw
+    aspect: float = 4 / 3           # 畫面寬 / 高
+
+    def on_deck(self, x, y):
+        """朝下的相機：畫面上的向量（往右 x、往下 y，兩個要同單位）→ 船上的（往前, 往右舷）。"""
+        a = math.radians(self.image_yaw)
+        return x * math.sin(a) - y * math.cos(a), x * math.cos(a) + y * math.sin(a)
+
+    @property
+    def ahead(self):
+        """目標在船的前方多遠（負的是後方），單位同 offset_y（半個畫面高）。"""
+        return self.on_deck(self.offset_x * self.aspect, self.offset_y)[0]
 
     @property
     def clipped(self):
@@ -99,6 +114,13 @@ MAT_SOURCE = 'mat'          # /detections/mat：傳統 CV
 # blue_fill：score 是藍色佔圓圈的比例、框是圓圈（圓心在畫面正中央，有大有小好幾個）；不是東西，不記進 last_seen
 FILL_LABEL = 'blue_fill'
 MAT_LABELS = ('target_mat', FILL_LABEL)
+BUCKET_SOURCE = 'bucket'    # /detections/bucket：底部相機的桶子模型
+BUCKET_LABELS = ('blue_drum', 'red_drum')
+# 分數不到 BUCKET_SURE 的，圓至少要有幾個直徑伸進畫面才算看到。2027-01-01 模擬：池底加綠墊的邊會被認成很大的圓、
+# 只有一小角在畫面裡（分數 0.21～0.31，伸進來最多 0.18 個直徑），當真的話還沒到桶子就停下來對準、跟丟。
+# 真的桶子只露一段時：模擬 0.25 個直徑就有 0.9 以上；實拍有一張 0.33 分、0.32 個直徑
+BUCKET_SURE = 0.5
+BUCKET_MIN_INSIDE = 0.25
 
 
 class Perception:
@@ -134,7 +156,13 @@ class Perception:
         k = self.intrinsics.get(cam.name)
         if source == MAT_SOURCE:
             detections = [d for d in detections if d[0] in MAT_LABELS]
-        frame = self.frames.setdefault(f'{cam.name}:{source}' if source else cam.name, _Frame())
+        elif source == BUCKET_SOURCE:
+            detections = [d for d in detections if d[0] in BUCKET_LABELS and k is not None
+                          and (d[1] >= BUCKET_SURE
+                               or inside(d[2], d[3], (d[4] + d[5]) / 2, k.width, k.height) >= BUCKET_MIN_INSIDE)]
+        key = f'{cam.name}:{source}' if source else cam.name
+        name = key if source == BUCKET_SOURCE else cam.name     # Sighting.camera：要用這個名稱才查得到
+        frame = self.frames.setdefault(key, _Frame())
         frame.seq += 1
         frame.t = stamp
         if k is None:                   # 還沒有內參
@@ -149,26 +177,45 @@ class Perception:
             if cam.forward_looking and math.isfinite(heading):
                 absb = (heading + cam.mount_yaw + bearing + 180.0) % 360.0 - 180.0
             out.append(Sighting(
-                label=label, score=score, camera=cam.name, t=stamp, frame=frame.seq, u=u, v=v,
+                label=label, score=score, camera=name, t=stamp, frame=frame.seq, u=u, v=v,
                 offset_x=(u - k.cx) / (k.width / 2), offset_y=(v - k.cy) / (k.height / 2),
                 bearing=bearing, elevation=elevation, width=w / k.width, height=h / k.height,
                 heading=heading, abs_bearing=absb,
                 elev_top=math.degrees(math.atan2(k.cy - (v - h / 2), k.fy)),
                 elev_bottom=math.degrees(math.atan2(k.cy - (v + h / 2), k.fy)),
-                clip_top=v - h / 2 <= 1.0, clip_bottom=v + h / 2 >= k.height - 1.0))
+                clip_top=v - h / 2 <= 1.0, clip_bottom=v + h / 2 >= k.height - 1.0,
+                image_yaw=cam.image_yaw, aspect=k.width / k.height))
         out.sort(key=lambda s: -s.score)
         frame.sightings = out
         for s in out:
             if s.label == FILL_LABEL:
                 continue
-            prev = self.last_seen.get(s.label)
+            label = seen_key(s.label, s.camera)
+            prev = self.last_seen.get(label)
             if prev is None or s.t >= prev.t:
-                self.last_seen[s.label] = s
+                self.last_seen[label] = s
         return out
 
     def snapshot(self):
         """給 Snapshot 用：每台相機、每個來源最新一次的偵測（唯讀的 tuple）。"""
         return {name: (f.seq, f.t, tuple(f.sightings)) for name, f in self.frames.items()}
+
+
+def inside(u, v, d, width, height):
+    """圓（圓心 u, v、直徑 d）伸進畫面多少個直徑：圓心在畫面裡 ≥ 0.5，整個在畫面外 ≤ 0。"""
+    out = math.hypot(u - min(max(u, 0.0), width), v - min(max(v, 0.0), height))
+    return 0.5 - out / d if d > 0 else 0.0
+
+
+def seen_key(label, camera):
+    """last_seen 的鍵：平常是 label；桶子模型的另外放，不跟 RF-DETR 看到的同名桶子互相蓋掉。"""
+    return f'{camera}/{label}' if camera and camera.endswith(':' + BUCKET_SOURCE) else label
+
+
+def _from(name, camera):
+    """frames 的這一筆是不是 camera 的。桶子模型的要指名才算。"""
+    cam, _, source = name.partition(':')
+    return name == camera if source == BUCKET_SOURCE else camera is None or cam == camera
 
 
 def find(frames, now, labels, camera=None, max_age=0.5, min_score=0.0):
@@ -177,7 +224,7 @@ def find(frames, now, labels, camera=None, max_age=0.5, min_score=0.0):
     labels = {labels} if isinstance(labels, str) else set(labels)
     out = []
     for name, (_, t, sightings) in frames.items():
-        if camera is not None and name.partition(':')[0] != camera:
+        if not _from(name, camera):
             continue
         if now - t > max_age:
             continue

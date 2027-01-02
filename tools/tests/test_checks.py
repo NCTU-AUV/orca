@@ -45,6 +45,7 @@ class FakeBoat:
 
     def __init__(self, node):
         self.node, self.off, self.magnet, self.mat, self.count = node, set(), True, None, 0
+        self.bucket = False         # 底部的桶子模型有在跑（沒看到桶子，發空的）
         pub, sensor = node.create_publisher, qos_profile_sensor_data
         self.state = pub(State, '/mavros/state', sensor)
         self.alt = pub(Float64, '/mavros/global_position/rel_alt', sensor)
@@ -54,6 +55,7 @@ class FakeBoat:
         self.bottom = pub(CameraInfo, '/bottom_camera/camera_info', sensor)
         self.detections = pub(Detection2DArray, '/detections', 10)
         self.mat_detections = pub(Detection2DArray, '/detections/mat', 10)
+        self.bucket_detections = pub(Detection2DArray, '/detections/bucket', 10)
         self.kill = pub(Bool, '/kill_switch', 10)
         self.dropper = pub(Bool, '/ball_dropper/holding',
                            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -74,6 +76,11 @@ class FakeBoat:
             self.bottom.publish(CameraInfo(width=640, height=480))      # 還沒校正，用標稱視角
         if 'detector' not in self.off:
             self.detections.publish(Detection2DArray())
+        if self.bucket:
+            empty = Detection2DArray()
+            empty.header.frame_id = 'bottom_camera_optical_frame'
+            empty.header.stamp = self.node.get_clock().now().to_msg()
+            self.bucket_detections.publish(empty)
         if self.mat is not None:
             self.mat_detections.publish(self.blue_fill())
         if 'kill' not in self.off:
@@ -152,7 +159,7 @@ def boat(world):
     checks.until(lambda out: out == '', 'show', limit=30)
     yield boat, checks
     boat.off.clear()
-    boat.magnet, boat.mat = True, None
+    boat.magnet, boat.mat, boat.bucket = True, None, False
 
 
 def test_all_good(boat):
@@ -215,6 +222,16 @@ def test_color_check(boat):
     time.sleep(0.5)
     code, out = checks(*command)
     assert code == 1 and '收不到底部的藍色比例' in out
+    assert checks('task', 'drop_ball') == (0, '')
+
+
+def test_bucket_detector(boat):
+    """drop_ball_bucket：底部的桶子模型沒在跑就不能開始；有在跑、還沒看到桶子就可以。"""
+    fake, checks = boat
+    code, out = checks('task', 'drop_ball_bucket')
+    assert code == 1 and '收不到底部的桶子模型' in out
+    fake.bucket = True
+    assert checks.until(lambda out: out == '', 'task', 'drop_ball_bucket') == (0, '')
     assert checks('task', 'drop_ball') == (0, '')
 
 

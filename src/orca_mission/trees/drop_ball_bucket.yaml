@@ -1,0 +1,140 @@
+# 投球，底部用桶子模型（行為樹）。流程圖：drop_ball_bucket.md（render_tree 產生）
+# 從過門之後的位置開始：
+#   1. 前視找藍桶（FindDrum，跟 drop_ball 一樣）：左右轉頭，看到就去。沒看到但看到綠墊：先開去綠墊，到了左右平移掃；
+#      路上、掃的時候前視或底部一看到藍桶就改去藍桶。什麼都沒看到：往前走一段再找
+#   2. 開過去（ApproachTarget）：前視看得到時船頭一直跟著藍桶修 yaw，這時不看底部相機
+#   3. 藍桶從前視消失 1 秒之後才開始看底部相機，航向鎖住直走，直到底部看到藍桶
+#   4. 對準圓心（CenterBucket）：條件見 tasks/drum.py。沒對準就不放球，球還在船上
+#   5. 電磁鐵放球
+# 跟 drop_ball 差在 2、3（drop_ball 是底部一看到就切過去）和底部相機的模型：
+# 底部的藍桶只看 v2_6k（ml/bottom_bucket，/detections/bucket），它輸出圓心，桶子超出畫面也算得出來。
+#
+# 需要 bucket_detector（桶子模型）和 mat_detector（綠墊）兩個服務，deploy/mission.sh 會自己起。
+#
+#   deploy/mission.sh drop_ball_bucket                         # 實機
+#   deploy/mission.sh sim drop_ball_bucket --start before_drop # 模擬
+name: drop_ball_bucket
+description: >
+  歸零 → 解鎖 → 下潛 → 前視轉頭找藍桶（只看到綠墊就先開過去，再左右平移掃）→ 對準、開過去，前視看得到時一直修 yaw →
+  藍桶從前視消失後才開始看底部相機（桶子模型）→ 平移到圓心正上方，連續對準才放球 → 停 → 上鎖。
+
+vars:
+  depth: 0.5              # 投球深度 [m]。鏡頭離桶口太近時整個畫面都在桶子裡、看不到桶緣，模型算不出圓心，就對不準、不放球。
+                          # 實機底部相機視角約 38°（估的，還沒量過）：對準時要看得到左右的桶緣，鏡頭離桶口要 0.95 m 以上。
+                          # 桶高 0.3 m、鏡頭比深度讀數深約 0.2 m，所以深度 ≤ 池深 − 1.45 m：2 m 深的池子 0.5 剛好，更淺的池子要調小
+  labels: [blue_drum]
+  min_score: 0.5          # 前視
+  bucket_min_score: 0.21  # 底部的桶子模型。0.21 是 v2_6k 的門檻（ml/bottom_bucket/HANDOFF.md），偵測節點也只發這個以上的
+  bucket_hits: 3          # 底部 1 秒內看到幾幀才算看到，單獨一幀的誤報不算
+  mat_labels: [target_mat]
+  mat_min_score: 0.5
+  surge_far: 0.25         # 前視看得到藍桶時的前進推力
+  surge: 0.15             # 看不到之後的
+  blind_s: 45.0           # 前視看不到之後最多再直走幾秒等底部看到。比 drop_ball 久：底部相機視角窄（實機約 38°），要更靠近。
+                          # 2027-01-01 模擬（推力 0.15）走了 29 秒才看到
+  find_step: 30.0
+  find_angle: 90.0
+  find_rounds: 4
+  find_advance_s: 6.0
+  find_surge: 0.25
+  onto_extra_s: 4.0       # 到了綠墊近緣再往前開幾秒才左右掃（推力 0.2 約 0.2 m/s，綠墊寬 2 m、drum 在中線上）。
+                          # 底部相機視角窄，不往前開的話掃描線貼著近緣，掃不到中線上的藍桶
+  sweep_sway: 0.20        # 在綠墊上左右平移的推力
+  sweep_leg_s: 60.0       # 單程的時間上限。平常是看到綠墊的邊緣才折返；0.2 m/s 從一端外面掃到另一端（約 9 m）要 45 秒以上
+  align_tol: 3.0          # 出發前轉向對準的門檻 [deg]
+  aim_x: 0.0              # 電磁鐵正下方在底部畫面的位置（畫面中央 0、右緣／下緣 +1），裝好後在岸上量
+  aim_y: 0.0
+  center_tol: 0.08        # 對準：圓心離 aim 幾個桶子直徑以內（0.08 × 60 cm ≈ 5 cm）
+  center_s: 2.0           # 　　　連續這麼久 [s]
+  center_hits: 6          # 　　　而且至少看到這麼多幀
+  confirm_drop: false     # true：開始前等 /ball_dropper/holding 回報吸住、放球要確認放開
+  ready_timeout: 60
+
+root:
+  type: Sequence
+  name: 投球（桶子模型）
+  children:
+    - type: WaitReady
+      name: 等就緒
+      cameras: [front, bottom]
+      detections: true
+      bucket: true
+      dropper: $confirm_drop
+      timeout: $ready_timeout
+
+    - type: Confirm
+      name: 檢查清單
+      checklist:
+        - 球裝在電磁鐵上、吸住了
+        - 船浮在水面、靜止，在門的後面，船頭朝綠墊那一側（歸零時的航向就是之後掃綠墊的航向）
+        - 繩子綁好，kill switch 在手邊
+        - QGC 的 joystick 關閉
+
+    - {type: Zero, name: 歸零}
+    - {type: Arm, name: 解鎖, depth: $depth}
+
+    - type: Sequence
+      name: 下水之後
+      timeout: 480
+      children:
+        - type: Dive
+          name: 下潛
+          depth: $depth
+          tol: 0.05
+          stable_s: 2.0
+          timeout: 60
+
+        - type: FindDrum
+          name: 找藍桶
+          labels: $labels
+          mat_labels: $mat_labels
+          min_score: $min_score
+          stop_camera: 'bottom:bucket'
+          stop_min_score: $bucket_min_score
+          stop_hits: $bucket_hits
+          mat_min_score: $mat_min_score
+          step: $find_step
+          max_angle: $find_angle
+          rounds: $find_rounds
+          advance_s: $find_advance_s
+          surge: $find_surge
+          onto_extra_s: $onto_extra_s
+          sweep_sway: $sweep_sway
+          sweep_leg_s: $sweep_leg_s
+          sweep_front: true
+
+        - type: AlignTo
+          name: 轉向對準藍桶
+          labels: $labels
+          min_score: $min_score
+          tol: $align_tol
+          stop_camera: 'bottom:bucket'      # 在綠墊上掃到的：已經在下面，不用轉
+          stop_min_score: $bucket_min_score
+
+        - type: ApproachTarget
+          name: 開到藍桶
+          labels: $labels
+          min_score: $min_score
+          stop_camera: 'bottom:bucket'
+          stop_min_score: $bucket_min_score
+          stop_hits: $bucket_hits
+          front_first: true
+          surge: $surge
+          surge_far: $surge_far
+          track_yaw: true
+          blind_s: $blind_s
+          timeout: 120
+
+        - type: CenterBucket
+          name: 對準圓心
+          labels: $labels
+          min_score: $bucket_min_score
+          aim_x: $aim_x
+          aim_y: $aim_y
+          tol: $center_tol
+          stable_s: $center_s
+          min_hits: $center_hits
+
+        - {type: DropBall, name: 放球, wait_s: 3.0, confirm: $confirm_drop}
+        - {type: Hold, name: 停, seconds: 2.0}
+        - {type: Finish, name: 上鎖}

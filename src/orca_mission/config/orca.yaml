@@ -37,6 +37,9 @@ limits:
 #   mount_yaw：光軸相對船頭，往右為正 [deg]
 #   mount_pitch：光軸仰角，0 = 前視、-90 = 朝下 [deg]；朝下的相機不算絕對方位
 #   朝下相機的影像：上方 = 船頭、右方 = 右舷（sim/models/orca_cam 照這個方向裝）
+#   image_yaw：朝下的相機轉著裝時，船頭在畫面的哪個方向，從畫面上方順時針 [deg]。底部相機可以用環境變數
+#     ORCA_BOTTOM_IMAGE_YAW 蓋過（實機在 deploy/jetson/compose.yaml 設 45，模擬是 0）。只有對準桶子模型的圓心（CenterBucket）
+#     和沿綠墊平移會用，CenterOver 一律當作 0
 cameras:
   front:
     frame_id: camera_color_optical_frame        # realsense2_camera、cam_bridge、模擬都用這個

@@ -22,6 +22,7 @@
 #   sim_cameras      Gazebo 的前視、底部相機 → ROS 影像（topic、frame_id 同實機），含水下後處理
 #   object_detector  RF-DETR：影像 → /detections、畫好框的影像（原始、JPEG）
 #   mat_detector     傳統 CV：影像 → /detections/mat（綠墊、底部中央的藍色比例，給 drop_ball）
+#   bucket_detector  底部相機的桶子模型 → /detections/bucket（圓心、半徑，給 drop_ball_bucket；mission.sh 跑這個任務才會起）
 #   stable_boxes     穩定的偵測框：漏看一兩幀不會閃 → /detections/stable，recorder 會一起錄。只聽、只記，任務程式不讀它
 #   recorder         每次任務錄一個 rosbag（MCAP），影像只錄畫好框的 JPEG
 #   mission          行為樹決策層（orca_mission）：/detections + mavros 狀態 → /auv_control
@@ -197,6 +198,27 @@ services:
       - torch-cache:/root/.cache
     command: [ros2, run, orca_perception, detector]
 
+  # 底部相機的桶子模型 v2_6k（ml/bottom_bucket）：同一支偵測節點，換模型、只看底部相機，發到 /detections/bucket。
+  # 框不切到畫面內，所以框的中心就是圓心。權重先跑 ml/bottom_bucket/fetch_weights.sh
+  bucket_detector:
+    image: orca-perception
+    profiles: [bucket]
+    network_mode: host
+    ipc: host
+    init: true
+    gpus: all
+    environment:
+      <<: *ros-env
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ../../src:/opt/orca_ws/src:ro
+      - ../../ml/bottom_bucket/weights:/model:ro
+      - torch-cache:/root/.cache
+    command: [ros2, run, orca_perception, detector, --ros-args, -r, "__node:=bucket_detector",
+              -p, "weights:=/model/bucket_v2_6k.pth", -p, "detections_topic:=/detections/bucket", -p, "threshold:=0.21",
+              -p, "raw_topic:=none", -p, "image_topics:=[/bottom_camera/image_raw]",
+              -p, "annotated_topics:=[/detections/bucket_image]"]
+
   # 綠墊（target_mat，RF-DETR 沒有這一類）、底部畫面中央的藍色比例（blue_fill）：傳統 CV，發到 /detections/mat，不會跟 object_detector 的 /detections 混在一起
   mat_detector:
     image: orca-base
@@ -252,7 +274,7 @@ services:
       - -c
       - >-
         exec ros2 bag record -a -s mcap
-        -x '^(/camera/camera/color/image_raw.*|/bottom_camera/image_raw.*|/detections/image|/detections/bottom_image|/detections/mat/(bottom_)?image(_masks.*)?)$$'
+        -x '^(/camera/camera/color/image_raw.*|/bottom_camera/image_raw.*|/detections/image|/detections/bottom_image|/detections/bucket_image|/detections/mat/(bottom_)?image(_masks.*)?)$$'
         -o /bags/$${BAG_NAME:-$$(date +%Y%m%d_%H%M%S)}
 
   # 行為樹決策層。不隨 up 啟動，用 deploy/mission.sh sim 或：

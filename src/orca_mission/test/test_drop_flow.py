@@ -351,7 +351,7 @@ class MatDrumWorld(DrumWorld):
                 return None
             dx, dy = px - self.x, py - self.y
             fwd, right = dx * c + dy * s, -dx * s + dy * c
-            return 320.0 + FXB * right / h, 240.0 - FXB * fwd / h
+            return 320.0 + self.fxb * right / h, 240.0 - self.fxb * fwd / h
 
         mat_front = self._project_mat(proj_front)
         if mat_front is not None:
@@ -365,7 +365,7 @@ class MatDrumWorld(DrumWorld):
             fwd, right = dx * c + dy * s, -dx * s + dy * c
             h = self.floor - 0.3 - self.depth
             if h > 0.1:
-                u, v, w = 320.0 + FXB * right / h, 240.0 - FXB * fwd / h, FXB * 0.6 / h
+                u, v, w = 320.0 + self.fxb * right / h, 240.0 - self.fxb * fwd / h, self.fxb * 0.6 / h
                 if 0 <= u <= 640 and 0 <= v <= 480:
                     out[BOTTOM.frame_id].append((self.label, 0.9, u, v, w, w))
         return out
