@@ -56,6 +56,11 @@ class Marker:
     """
 
     SETTLE_S = 0.3      # 訂閱者到齊後再等多久才發（見 wait_subscribers）
+    # 第一筆標記最多等訂閱者幾秒，到齊就馬上發。有場次時 recorder、marker_log 一定在跑，等久一點：2026-12-30 在
+    # Jetson 上，別的節點過了 2 秒多才看到剛起來的 mission，只等 1 秒時開始的標記兩邊都漏掉。
+    # 沒有場次（模擬）沒有 marker_log，永遠等不到兩個，不要每次都等這麼久
+    SESSION_WAIT_S = 5.0
+    NO_SESSION_WAIT_S = 1.0
 
     def __init__(self, node, source):
         self.node = node
@@ -79,10 +84,13 @@ class Marker:
         time.sleep(self.SETTLE_S)
         return self.subscribers()
 
-    def __call__(self, text, wait=0.0):
-        """發一筆標記。wait > 0 時先等訂閱者最多 wait 秒（只在剛建立、不趕時間的時候用）。"""
-        if wait > 0:
-            self.wait_subscribers(wait)
+    def __call__(self, text, first=False):
+        """發一筆標記。first=True：剛建立之後的第一筆，先等訂閱者接上（會卡住幾秒，不趕時間的時候才用）。"""
+        if first:
+            session = current()
+            n = self.wait_subscribers(self.SESSION_WAIT_S if session else self.NO_SESSION_WAIT_S)
+            if session and n < MARKER_SUBSCRIBERS:
+                self.node.get_logger().warn(f'recorder、marker_log 只接上 {n} 個，下面這筆標記可能沒錄到')
         line = f'{self.source}: {text}'
         self.pub.publish(String(data=line))
         self.node.get_logger().info(f'標記 {line}')
