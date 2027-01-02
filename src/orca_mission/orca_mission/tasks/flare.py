@@ -565,15 +565,20 @@ class ApproachFlare(Task):
 
 
 class ChaseFlare(Task):
-    """看著柱子往前走，轉 yaw 把它放在畫面正中間；柱子離開畫面後，照最後的航向再往前 after_s 秒就成功。
+    """看著柱子往前走，轉 yaw 把它放在畫面正中間；貼近之後柱子離開畫面，照最後的航向再往前 after_s 秒就成功。
 
     全程不估距離，也不平移。目標航向 = 柱子的絕對方位（拍攝當下的航向 + 畫面上的方位角），轉到了柱子就在正中間；
-    用拍攝當下的航向算，影像晚到也不會轉過頭。
-    一看到就開始往前，不等對準；掉幀、看不見的時候也照樣往前，推力不中斷。after_s 從最後一次看到的那一幀算起，
-    時間還沒到又看到了：繼續對準，之後再看不見時重新算 after_s（偵測在 2～3 m 常斷 2～3.5 s，2026-12-10 模擬）。
-    因為不知道距離，離柱子還很遠就再也看不見時，一樣走完 after_s 秒算成功，不一定撞到。
-    還沒看到過柱子時不往前（不知道距離，走完 after_s 就會記成撞過；前一步掃描留下的舊畫面不算看到）：rescan_s 秒都沒看到，就從現在的航向開始重新轉一圈找
-    （ScanFor，每次轉 scan_step 度，看到就停），找到就轉過去、繼續撞；轉完一圈都沒看到才失敗。
+    用拍攝當下的航向算，影像晚到也不會轉過頭。一看到就開始往前，不等對準。
+
+    看不見的時候分兩種，看消失之前柱子的底部是不是已經在畫面外（框碰到畫面下緣，near_s 秒內有過就算）：
+    - 已經在畫面外：貼近了。照同樣的推力往前，從最後看到的那一幀算起 after_s 秒就成功。又看到了就繼續對準、重新計時。
+      2027-01-02 量過：模擬的藍、黃柱離船中心約 0.3 m（快碰到）才看不見，實機 3 趟也都是底部出了畫面、貼上去才看不見。
+    - 整支都還在畫面裡：還很遠，只是沒偵測到。不算撞過。先照原來的航向往前（偵測在 2～3 m 常斷 2～3.5 s，
+      2026-12-10 模擬，不能一斷就停），rescan_s 秒都沒再看到就停下來重新找。
+      2027-01-02 模擬：紅柱在 6 m 外只看到半秒，之後分數 0.2～0.3，舊的寫法往前 6 秒、離 5 m 就記成撞過。
+    重新找（find_again）：從現在的航向開始轉一圈（ScanFor，每次轉 scan_step 度，看到就停），找到就轉過去、繼續撞；
+    轉完一圈都沒看到才失敗。一開始就沒看到也一樣，只是等的 rescan_s 秒不往前（前一步掃描留下的舊畫面不算看到）。
+    一直找不到、撞不到的上限是行為樹那個節點的 timeout：flare_hit 跳過這支，flare_single 上浮。
 
     不判斷顏色：labels 裡的都當成同一種柱子。同一支柱子的 label 跳來跳去也照樣跟。要撞特定的一支就只給那一個 label
     （flare_hit）；flare_single 給全部，包括橘色。畫面裡有好幾支時，跟方位離現在的目標航向最近的那支；開始跟之後，
@@ -597,12 +602,13 @@ class ChaseFlare(Task):
         max_age: float = 0.5
         surge: float = 0.2              # 整段都用這個推力，看不見之後也是
         surge_ramp_s: float = 2.0       # 一開始 surge 從 0 加到 surge 花幾秒
-        after_s: float = 3.0            # 柱子離開畫面後再往前幾秒（小於 max_age 時等於 max_age）
+        after_s: float = 3.0            # 貼近、柱子離開畫面後再往前幾秒（小於 max_age 時等於 max_age）
         track_min_score: float = -1.0
         track_gate: float = 5.0
         track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         follow_gate: float = 20.0       # 開始跟之後，方位離目標航向超過這個 [deg] 的當成別支柱子
-        rescan_s: float = 5.0           # 還沒看到過柱子，等這麼久就重新轉一圈找（偵測常斷 2～3.5 s，也含轉過去的時間）
+        near_s: float = 1.0             # 最後看到之前這麼久以內，柱子底部出過畫面：算貼近了（撞到時柱子會晃，底部偶爾又入鏡）
+        rescan_s: float = 5.0           # 還沒貼近就這麼久沒看到：重新轉一圈找（偵測常斷 2～3.5 s，也含轉過去的時間）
         scan_step: float = 45.0         # 重新找的時候每次轉幾度（同 ScanFor 的 step）
         dodge_yaw_tol: float = 5.0      # 以下兩個只有外面包 AvoidObstacle 時用到
         commit_s: float = 0.5
@@ -614,10 +620,15 @@ class ChaseFlare(Task):
 
     def on_start(self, snap):
         self.yaw = self.hold.target_yaw
+        self.scan = None                # 正在重新找（ScanFor），沒有就 None
+        self.forget(snap.now)
+
+    def forget(self, wait_t):
+        """當成還沒看到過柱子。wait_t：從什麼時候開始等看到柱子。"""
+        self.wait_t = wait_t
         self.go_t = None                # 開始往前的時間，surge 從這裡 ramp
         self.seen = None                # 最後一次看到的那筆
-        self.wait_t = snap.now          # 從什麼時候開始等看到柱子
-        self.scan = None                # 正在重新找（ScanFor），沒有就 None
+        self.clip_t = None              # 最後一次看到柱子底部在畫面外的時間
         self.close_t = None             # 從什麼時候開始「柱子很近、沒有更近的障礙物」
         self.committed = False          # 到柱子前面了，不再閃
 
@@ -659,7 +670,7 @@ class ChaseFlare(Task):
         return min(found, key=lambda f: f[0])[1] if found else None
 
     def find_again(self, snap):
-        """還沒看到過柱子：先等 rescan_s 秒，還是沒有就轉一圈找。回傳這一步的指令（不往前）。"""
+        """沒看到柱子：等到 rescan_s 秒還是沒有，就轉一圈找。回傳這一步的指令（不往前）。"""
         p = self.p
         stop = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
         if self.scan is None:
@@ -678,7 +689,8 @@ class ChaseFlare(Task):
             return self.fail(f'沒看到柱子，重新找也沒有：{self.scan.message}', cmd)
         if self.scan.status == Status.SUCCEEDED:
             self.outputs = self.scan.outputs        # 給了好幾個 label 時，這次找到的可能是別支
-            self.yaw, self.wait_t, self.scan = cmd.target_yaw, snap.now, None
+            self.yaw, self.scan = cmd.target_yaw, None
+            self.forget(snap.now)
         return cmd
 
     def step(self, snap):
@@ -688,6 +700,8 @@ class ChaseFlare(Task):
         s = self.pick(snap) if self.scan is None else None
         if s is not None:
             self.seen = s
+            if s.clip_bottom:
+                self.clip_t = s.t
             self.go_t = snap.now if self.go_t is None else self.go_t
             if math.isfinite(s.abs_bearing):
                 self.yaw = s.abs_bearing
@@ -696,9 +710,16 @@ class ChaseFlare(Task):
             return self.find_again(snap)
         else:
             gone = snap.now - self.seen.t
-            self.feedback = f'看不見 {gone:.1f} / {p.after_s:g} s，照航向 {self.yaw:+.1f}° 往前'
-            if gone >= p.after_s:
-                return self.succeed(f'柱子離開畫面後又往前走了 {gone:.1f} s（最後在畫面 {self.seen.bearing:+.1f}°、'
-                                    f'框高 {self.seen.height:.2f}）', Command(0.0, 0.0, depth, self.yaw))
+            near = self.clip_t is not None and self.seen.t - self.clip_t <= p.near_s
+            if not near:
+                if gone > p.rescan_s:           # 還很遠，不是撞到了：重新找
+                    self.forget(self.seen.t)
+                    return self.find_again(snap)
+                self.feedback = f'還沒貼近就看不見 {gone:.1f} / {p.rescan_s:g} s，照航向 {self.yaw:+.1f}° 往前'
+            else:
+                self.feedback = f'貼近後看不見 {gone:.1f} / {p.after_s:g} s，照航向 {self.yaw:+.1f}° 往前'
+                if gone >= p.after_s:
+                    return self.succeed(f'貼近後柱子離開畫面，又往前走了 {gone:.1f} s（最後在畫面 {self.seen.bearing:+.1f}°、'
+                                        f'框高 {self.seen.height:.2f}）', Command(0.0, 0.0, depth, self.yaw))
         ramp = (snap.now - self.go_t) / p.surge_ramp_s if p.surge_ramp_s > 0 else 1.0
         return Command(p.surge * min(1.0, ramp), 0.0, depth, self.yaw)

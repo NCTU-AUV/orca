@@ -32,14 +32,14 @@ class FakeSnap:
         return found[0] if found else None
 
 
-def sighting(t, frame, label='red_flare', bearing=0.0, heading=0.0, score=0.6, dist=None, height=0.3):
+def sighting(t, frame, label='red_flare', bearing=0.0, heading=0.0, score=0.6, dist=None, height=0.3, clip=False):
     """dist：flare（高 0.8 m、立在池底）的水平距離，給框的上下緣仰角；None 是不給（估不出距離）。"""
     below = 2.0 - (DEPTH + 0.2)
     elev_bottom = -math.degrees(math.atan2(below, dist)) if dist else math.nan
     return SimpleNamespace(label=label, score=score, camera='front', t=t, frame=frame, bearing=bearing,
                            heading=heading, abs_bearing=heading + bearing, offset_x=0.0, height=height,
                            elev_bottom=elev_bottom, elev_top=0.0 if dist else math.nan,
-                           clipped=False, clip_bottom=False, clip_top=False)
+                           clipped=clip, clip_bottom=clip, clip_top=False)
 
 
 def approach(**kw):
@@ -284,9 +284,9 @@ def test_chase_turns_to_the_pole_bearing_while_moving():
 
 
 def test_chase_keeps_going_after_s_then_succeeds():
-    """看不見之後照最後的航向、同樣的推力往前，從最後一幀算起 after_s 秒才結束。"""
+    """貼近（底部出了畫面）後看不見：照最後的航向、同樣的推力往前，從最後一幀算起 after_s 秒才結束。"""
     task = chaser(after_s=3.0)
-    done, cmds = run(task, lambda i, t: sighting(t, i, bearing=5.0) if i <= 30 else None, 20)
+    done, cmds = run(task, lambda i, t: sighting(t, i, bearing=5.0, clip=True) if i <= 30 else None, 20)
     assert task.status == Status.SUCCEEDED, task.message
     assert done == pytest.approx(6.0, abs=0.21)
     assert all(c.surge == task.p.surge and c.target_yaw == 5.0 for c in cmds[25:-1])
@@ -299,7 +299,7 @@ def test_chase_resumes_when_seen_again():
     def frames(i, t):
         if i <= 30:
             return sighting(t, i, bearing=5.0)
-        return sighting(t, i, bearing=-8.0) if 50 <= i <= 60 else None
+        return sighting(t, i, bearing=-8.0, clip=True) if 50 <= i <= 60 else None
     done, cmds = run(task, frames, 20)
     assert task.status == Status.SUCCEEDED and done == pytest.approx(9.0, abs=0.21)
     assert cmds[-2].target_yaw == -8.0 and all(c.surge == task.p.surge for c in cmds[25:-1])
@@ -332,13 +332,39 @@ def test_chase_looks_around_and_hits_what_it_finds():
     """一開始的方向沒有柱子，柱子其實在右邊 90 度：自己轉過去找到、接著往前；找到之前不往前。"""
     def frames(i, t, heading):
         off = (90.0 - heading + 180.0) % 360.0 - 180.0
-        return [sighting(t, i, 'yellow_flare', bearing=off, heading=heading)] if abs(off) < 25 and t < 25 else []
+        return [sighting(t, i, 'yellow_flare', bearing=off, heading=heading, clip=t > 20)] if abs(off) < 25 and t < 25 else []
     task = chaser(rescan_s=5.0, after_s=3.0)
     out = chase_turning(task, frames, 60)
     assert task.status == Status.SUCCEEDED, task.message
     assert task.outputs == {'flare_target': ['yellow_flare']}
     moving = [(t, c) for t, c in out if c.surge > 0]
     assert moving and moving[0][0] > 5.0 and all(c.target_yaw == pytest.approx(90.0) for _, c in moving)
+
+
+def test_chase_lost_far_away_is_not_a_hit():
+    """整支柱子都還在畫面裡就看不見（還很遠）：往前 rescan_s 秒、不算撞過，停下來轉一圈找，都沒有就失敗。"""
+    task = chaser(rescan_s=5.0, after_s=3.0)
+    out = chase_turning(task, lambda i, t, h: [sighting(t, i, heading=h)] if i <= 30 else [], 80)
+    assert task.status == Status.FAILED, task.message
+    assert all(c.surge > 0 for t, c in out if 0.5 < t < 7.9)            # 偵測斷一下不停
+    assert all(c.surge == 0.0 for t, c in out if t > 8.2)               # 最後一幀 3.0 s + 5 s
+    assert len({c.target_yaw for t, c in out if t > 8.2}) == 8
+
+
+def test_chase_lost_far_away_then_found_and_hit():
+    """很遠跟丟、重新找到之後接著撞：貼近才看不見，成功。"""
+    def frames(i, t, h):
+        return [sighting(t, i, heading=h, clip=t > 18)] if (t <= 3 or 9 <= t < 20) and h == 0 else []
+    task = chaser(rescan_s=5.0, after_s=3.0)
+    out = chase_turning(task, frames, 80)
+    assert task.status == Status.SUCCEEDED and out[-1][0] == pytest.approx(23.0, abs=0.3), task.message
+
+
+def test_chase_pole_wobbling_at_contact_still_counts_as_near():
+    """撞到時柱子在晃：消失前最後幾幀底部又入鏡，還是算貼近。"""
+    task = chaser(after_s=3.0, near_s=1.0)
+    run(task, lambda i, t: sighting(t, i, clip=i <= 25) if i <= 30 else None, 20)
+    assert task.status == Status.SUCCEEDED, task.message
 
 
 def test_chase_ignores_single_frames_while_looking_around():
@@ -357,7 +383,7 @@ def test_chase_stays_on_the_same_pole():
         t = round(i * DT, 6)
         found = [sighting(t, i, 'red_flare', bearing=30.0, score=0.9)]
         if i <= 30:
-            found.append(sighting(t, i, 'orange_flare', bearing=4.0, score=0.6))
+            found.append(sighting(t, i, 'orange_flare', bearing=4.0, score=0.6, clip=True))
         cmds.append(task.tick(FakeSnap(t, found)))
         if task.status != Status.RUNNING:
             break

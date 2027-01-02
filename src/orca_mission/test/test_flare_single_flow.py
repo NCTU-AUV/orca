@@ -93,11 +93,12 @@ def test_nothing_there_surfaces_without_moving_forward():
     assert h.task_order() == ['Dive', 'ScanFor']
 
 
-def test_lost_far_away_still_goes_forward_then_surfaces():
-    """離 3.7 m 就再也看不見：不知道距離，一樣往前 6 秒就上浮，沒撞到。"""
+def test_lost_far_away_looks_again_and_is_not_a_hit():
+    """離 3.7 m 就再也看不見：還很遠，不算撞過。重新轉一圈找，找不到就失敗、上浮。"""
     w = FlareWorld({'blue_flare': (5.0, 0.0)}, near=3.7)
     h = run(w)
-    assert h.status == Status.SUCCESS and w.drops == []
+    assert h.status == Status.FAILURE and w.drops == []
+    assert not any('撞過' in line for line in h.logs), h.logs
     assert 1.3 < w.x < 3.0
 
 
@@ -159,6 +160,7 @@ def test_label_flickering_between_colours():
 @pytest.mark.parametrize('xy', [(2.0, 0.2), (2.8, 0.3)])
 def test_shallow_pool_only_needs_depth(xy):
     """0.84 m 的池子：只要改 depth，池深設定（2 m）不用改。"""
-    w = FlareWorld({'red_flare': xy}, floor=0.84, near=1.0)
+    # 淺池的柱子要更近，底部才出畫面（這裡約 0.75 m）。實機的紀錄是貼上去才看不見
+    w = FlareWorld({'red_flare': xy}, floor=0.84, near=0.4)
     h = run(w, depth=0.25)
     assert h.status == Status.SUCCESS and w.drops == ['red_flare'], h.logs

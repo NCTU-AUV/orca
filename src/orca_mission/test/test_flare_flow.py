@@ -87,8 +87,29 @@ def test_keeps_going_until_flares_leave_the_view():
     w = FlareWorld(LAYOUT, near=1.0)
     h = run(w, order='R-B-Y')
     assert w.drops == ['red_flare', 'blue_flare', 'yellow_flare'], (w.drops, h.logs)
-    assert sum('柱子離開畫面後' in line for line in h.logs) == 3, h.logs
+    assert sum('貼近後柱子離開畫面' in line for line in h.logs) == 3, h.logs
     assert all(c.sway == 0.0 for c in h.cmds('ChaseFlare'))
+
+
+def test_lost_far_away_is_not_marked_and_is_hit_later():
+    """2027-01-02 模擬：紅柱在遠處只看到一下就偵測不到，被記成撞過，少了 20 分和順序的 60 分。
+    現在不算撞過，重新找到再撞，三支照順序。"""
+    w = FlareWorld(LAYOUT)
+    detect, t0 = w.detect, []
+
+    def flaky():
+        task = h.runner.running()
+        if not t0 and task is not None and task.name == 'ChaseFlare' and task.seen is not None:
+            t0.append(h.t)
+        out = detect()
+        if t0 and h.t - t0[0] < 9.0:
+            return {k: [d for d in v if d[0] != 'red_flare'] for k, v in out.items()}
+        return out
+    w.detect = flaky
+    h = Harness(w, read(TREE, {}))
+    h.flare_order = 'R-B-Y'
+    h.run(max_s=900.0)
+    assert t0 and w.drops == ['red_flare', 'blue_flare', 'yellow_flare'], (w.drops, h.logs)
 
 
 def test_other_colours_are_not_chased():
