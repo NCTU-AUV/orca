@@ -70,7 +70,7 @@ def test_same_ram_as_flare_single_and_same_dodge_as_avoid_test():
     def only(spec, kind, *skip):
         (n,) = nodes(spec['root'], kind)
         return {k: v for k, v in n.items() if k not in skip}
-    assert only(mine, 'ChaseFlare', 'labels') == only(single, 'ChaseFlare', 'labels')
+    assert only(mine, 'ChaseFlare', 'labels', 'scan_step') == only(single, 'ChaseFlare', 'labels')
     assert only(mine, 'ScanFor', 'labels', 'step', 'away_from') == only(single, 'ScanFor', 'labels')
     skip = ('name', 'child', 'labels', 'pass_s')
     assert only(mine, 'AvoidObstacle', *skip) == only(avoid, 'AvoidObstacle', *skip)

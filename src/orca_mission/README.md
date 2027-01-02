@@ -14,8 +14,8 @@
 | `bucket_hold_test` | 測試底部相機的對準（`tasks/bucket_hold.py`）：小桶（寬 17 cm），從盆子正上方潛 10 cm，維持對準 3 分鐘（`hold_s`），不放球。誤差用盆寬換成公分，再扣掉船身傾斜和磁鐵的位置。水深、盆寬、盆高和船上量來的尺寸寫在任務檔 | [bucket_hold_test.md](trees/bucket_hold_test.md) |
 | `bucket_hold_test_big` | 同上，大桶（寬 38 cm）、不下潛：用 STABILIZE 浮在水面 | [bucket_hold_test_big.md](trees/bucket_hold_test_big.md) |
 | `drop_test` | 水下放球測試：下潛、停、放球，不需要相機 | [drop_test.md](trees/drop_test.md) |
-| `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 撞（跟 `flare_single` 一樣：往前走，同時轉 yaw 把柱子放在畫面正中間，柱子離開畫面後再往前 `ram_s` 秒；不估距離），接著找下一支。只撞這次決定的顏色，橘色擋在前面就停下來 | [flare_hit.md](trees/flare_hit.md) |
-| `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`，任何一步失敗就上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |
+| `flare_hit` | 撞柱（紅黃藍 flare）：從投球完的位置出發，照水下通訊給的順序撞（等 3 秒沒收到就用預設的 `default_order`）。每支：掃一圈找（沒看到就照 `legs` 走一段再掃）→ 撞（跟 `flare_single` 一樣：往前走，同時轉 yaw 把柱子放在畫面正中間，柱子離開畫面後再往前 `ram_s` 秒；不估距離），接著找下一支。只撞這次決定的顏色，不看橘色（規則上它在導航門之前，不在撞柱的區域） | [flare_hit.md](trees/flare_hit.md) |
+| `flare_single` | 撞柱測試，只撞一支：下潛 → 原地轉 yaw 找（看到就停）→ 往前走，同時轉 yaw 把柱子放在畫面正中間 → 柱子離開畫面後再往前 6 秒（`-p ram_s=…`）→ 上浮。不估距離、不看順序、不走 `legs`。找到之後又看不到、還沒開始往前時，5 秒後重新轉一圈找（`flare_hit`、`flare_single_avoid` 也是），都沒有就上浮；其他任何一步失敗也上浮。不判斷顏色，**橘色也會撞**，`-p flare=red_flare` 只撞紅的 | [flare_single.md](trees/flare_single.md) |
 | `flare_single_avoid` | 撞柱測試，只撞一支、途中會避障：撞法跟 `flare_single` 一樣，但預設只撞藍色。往前撞時看到黃色柱子擋路、而且比藍色近，就往旁邊讓開、直走過去（`avoid_pass_s` 預設 2 秒，照約 4～5 cm 的細柱子訂的），在那裡重新轉 yaw 找柱子（往右繞就先往左找），直接走過去，不平移回原來的線。繞 2 次還擋路就失敗、上浮。`-p flare=…` 換目標，`-p avoid=…` 換要閃的 | [flare_single_avoid.md](trees/flare_single_avoid.md) |
 | `qual_video` | 資格影片（Rulebook 第 6 節）：下潛 → 直走約 5 m → 順時針轉 180° → 往回約 2 m → 停在水下等潛水員按 kill switch。距離用推算位置，不需要相機 | [qual_video.md](trees/qual_video.md) |
 
@@ -48,7 +48,7 @@ mission <樹> [-p 名稱=值 ...] [--no-checklist] [--print-tree] [--run-name �
 - `/mission/status`（`std_msgs/String`，JSON，2 Hz）。
 - 即時看整棵樹每個節點的狀態：`docker compose --profile mission run --rm mission py-trees-tree-watcher`。
 - CSV（20 Hz）：實機在 `deploy/jetson/logs/session/<場次>/mission/<樹>_<時間>.csv`，模擬在 `deploy/sim/logs/mission/<樹>_<時間>.csv`（`--run-name` 可以指定檔名）。
-- 標記（`/session/marker`）：開始時一筆，帶程式版本（`ORCA_GIT`，`mission.sh` 傳進來）；結束（上浮後）一筆，帶結果。兩筆都含 run 的名稱。
+- 標記（`/session/marker`）：開始時一筆，帶程式版本（`ORCA_GIT`，`mission.sh` 傳進來）；每換一個步驟一筆，例如 `gate_pass_20261120_101500 → 下潛`；結束（上浮後）一筆，帶結果。每一筆都含 run 的名稱。一次 tick（0.1 秒）之內就跑完的節點不會有標記，同一個步驟重試也不另外標。
 - rosbag（MCAP，Foxglove 直接開）：模擬每次 `deploy/mission.sh sim` 錄一個，在 `deploy/sim/logs/bag/<樹>_<時間>/`，跟 CSV 同名，影像只有畫好框的 JPEG；實機是場次的全程錄影，用 `deploy/slice.sh --match <樹>_<時間>` 切出這次任務（見 [docs/laptop-rpi-relay.md](../../docs/laptop-rpi-relay.md#紀錄)）。
 
 ## 穩定的偵測框
@@ -215,5 +215,5 @@ cd src/orca_mission && python3 -m pytest test        # 要有 py_trees；或在 
   - **Gazebo 跟實機的差別**：秒數用真實時間數，Gazebo 只有 0.84～0.91 倍速，15 秒只走 3.4～3.8 m，實機約 4.5 m；模擬的 flare 框比實物寬約 1.37 倍，讓開得比較多（約 2 m），flare 也比較早離開畫面。實機的黃柱框寬沒有這個偏差，橘柱還沒單獨驗證。
   - 還沒處理：第一輪找不到門、往前走之後，flare 可能在船的側面，前視看不到，平移會撞上（舊做法的平面模型刻意排 560 組，撞 4 組）。選哪邊繞不看池壁。經過 flare 時看不到它，水流把船橫著推也不會發現。
   - **這個做法還沒下過水**。`gate_pass` 不閃。
-- **撞柱**：flare 的偵測距離短（模擬、水下效果開：紅約 4 m、黃藍約 6 m），從 drum 原地掃常常看不到，所以 `Search` 照固定的 `legs`（航向、秒數）走一段再掃。從沒看過的 flare 只能靠 `legs` 盲找，在 `legs` 先走的反方向又在偵測距離外時，常常找到 `search_timeout` 就跳過。橘色 flare 只認模型給的 `orange_flare`（2026-12-30 起不再用框上下緣的仰角量高度來猜顏色）；模型把橘色認成 `yellow_flare` 時（模擬常見）會被當成黃的去撞，要靠模型改善。池深只在 `config/orca.yaml` 的 `odometry.floor` 改一個地方（估距離用），執行器和 flare 地圖都用它，樹的 `depth` 要跟著池深改。深度全程固定在 `depth`（1.0）：深度是飛控讀數，從船浮在水面時歸零，船中心的實際深度要再加約 0.2 m（模擬 0.21 m），所以船身實際在 1.06～1.34 m，撞球和桿子最上面。2026-12-03 模擬用 1.3 撞在離桿底 0.42 m 處，flare 被推走、球沒掉。因為船身跟 flare 一樣高，`Search` 走的時候前面近處（約 1.5 m、±20°）有別的 flare 或橘色 flare 就停下來掃，不撞它。看過的 flare 記在地圖上（推算位置），之後要找它就先往那裡走；走的範圍限制在 `arena_bounds`（泳池座標，避開池壁、不回到門的另一邊），`arena_origin` 是出發時船在泳池的位置（模擬 `--start drop` 自動帶）。沒有範圍限制時，`legs` 沿 flare 帶往 +x 走撞了 x = 50 的池壁兩次（−5 分，5 次 abort），現在走到 `arena_bounds` 邊上就停。撞完不驗證球有沒有掉。
+- **撞柱**：flare 的偵測距離短（模擬、水下效果開：紅約 4 m、黃藍約 6 m），從 drum 原地掃常常看不到，所以 `Search` 照固定的 `legs`（航向、秒數）走一段再掃。從沒看過的 flare 只能靠 `legs` 盲找，在 `legs` 先走的反方向又在偵測距離外時，常常找到 `search_timeout` 就跳過。橘色 flare 只認模型給的 `orange_flare`（2026-12-30 起不再用框上下緣的仰角量高度來猜顏色）；模型把橘色認成 `yellow_flare` 時（模擬常見）會被當成黃的去撞，要靠模型改善。池深只在 `config/orca.yaml` 的 `odometry.floor` 改一個地方（估距離用），執行器和 flare 地圖都用它，樹的 `depth` 要跟著池深改。深度全程固定在 `depth`（1.0）：深度是飛控讀數，從船浮在水面時歸零，船中心的實際深度要再加約 0.2 m（模擬 0.21 m），所以船身實際在 1.06～1.34 m，撞球和桿子最上面。2026-12-03 模擬用 1.3 撞在離桿底 0.42 m 處，flare 被推走、球沒掉。因為船身跟 flare 一樣高，`Search` 走的時候前面近處（約 1.5 m、±20°）有別的 flare（紅黃藍）就停下來掃，不撞它。看過的 flare 記在地圖上（推算位置），之後要找它就先往那裡走；走的範圍限制在 `arena_bounds`（泳池座標，避開池壁、不回到門的另一邊），`arena_origin` 是出發時船在泳池的位置（模擬 `--start drop` 自動帶）。沒有範圍限制時，`legs` 沿 flare 帶往 +x 走撞了 x = 50 的池壁兩次（−5 分，5 次 abort），現在走到 `arena_bounds` 邊上就停。撞完不驗證球有沒有掉。
 - **底部相機**：模擬有；實機在 Jetson 上由 `bottom_camera` 服務（`deploy/jetson/uvc_camera.py`）發 `/bottom_camera/image_raw`、`camera_info`（frame_id `bottom_camera_optical_frame`），RPi 轉接沒有這一路。還沒校正，`camera_info` 的內參是 0，所以用 `config/orca.yaml` 的標稱視角（120°、640×480）換算，收到有校正的內參就改用那份。前視相機沒有標稱值，沒校正就不會開始。

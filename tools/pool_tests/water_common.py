@@ -378,7 +378,7 @@ def run(name, body, checklist=CHECKLIST, depth=True, kill_switch=False, countdow
     spinner.start()
     print(f'記錄到 {log_path}')
     mark = t.mark = Marker(t, 'pool_test')
-    mark(f'{run_name} 開始（{git_version()}）{note}', wait=1.0)
+    mark(f'{run_name} 開始（{git_version()}）{note}', first=True)
 
     started = False     # 開始送指令後才需要收尾
     outcome = '沒開始'  # 結束標記的內容

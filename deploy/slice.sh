@@ -2,6 +2,7 @@
 # 從場次的全程 rosbag 切出一段（例如一次任務），另存成獨立的 .mcap。只有真船有（模擬一次任務一個 bag，不用切）。
 #
 #   ./slice.sh --match gate_pass_20261120_101500                   目前場次；收工後是最近的場次
+#   ./slice.sh --match 'gate_pass_20261120_101500 → 下潛' --duration 10    任務裡的一個步驟
 #   ./slice.sh 20261120_093000 --match 'keyboard: #3' --duration 60
 #   ./slice.sh --start 10:15 --end 10:18:30
 #   ./slice.sh old --match …                                       舊機體的紀錄

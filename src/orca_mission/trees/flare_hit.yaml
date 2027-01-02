@@ -13,11 +13,11 @@
 #   快出 arena_bounds 就不走了）→ ChaseFlare → MarkHit。
 # 撞法（ChaseFlare，跟只撞一支的測試 flare_single.yaml 一樣，數值也要一起改）：看到柱子就一直往前走，同時轉 yaw
 #   把它放在畫面正中間；柱子離開畫面後照最後的航向再往前 ram_s 秒。不估距離、不平移、不停下來對準，衝完不後退，
-#   直接找下一支。跟 flare_single 不同的只有兩點，都是因為比賽要照順序撞、碰到橘色會 abort：
-#   - 只跟 PickFlare 決定的那個顏色（flare_single 不管顏色）。
-#   - 橘色 flare 擋在前面就停下來、不撞（flare_single 照撞）。
+#   直接找下一支。跟 flare_single 不同的是只跟 PickFlare 決定的那個顏色（flare_single 不管顏色）。
+#   不看橘色 flare：規則上它在導航門之前，不在撞柱的區域。
 #   不知道距離，所以還很遠就跟丟時也是走完 ram_s 秒就記成撞過，不代表真的撞到。
-# 橘色擋住、一開始就沒看到：再找一次（地圖上推算在遠處就先往那裡走）再撞。找不到（search_timeout）：跳過這支
+# 找到之後要往前撞時又看不到：ChaseFlare 不往前，5 秒後自己重新轉一圈找，找到就接著撞。轉一圈還是沒有：
+# 再找一次（地圖上推算在遠處就先往那裡走）再撞。找不到（search_timeout）：跳過這支
 # （ForceSuccess），之後改成最近的先撞（順序亂了、60 分拿不到，不再花時間找特定顏色），最後再回頭補撞跳過的。
 # 樹結束（成功或失敗）、逾時、Ctrl-C 都會 MANUAL、全 0、DISARM（node.py），船浮上來。
 name: flare_hit
@@ -37,10 +37,6 @@ vars:
   track_min_score: 0.4   # 往前撞的時候放寬到這個，但只收目標航向 ± track_gate 度內的框。
                          # 2026-12-10 模擬：flare 在 2～3 m 時分數常在 0.5 上下，門檻 0.5 時時有時無、一直跟丟
   track_gate: 5.0
-  # 黃的不放寬：2026-12-10 用 6 趟模擬的 bag 對真值，分數 0.4～0.5 的框 18.6% 方位對不上，幾乎都是標成
-  # yellow_flare 的（729 幀其實是橘色 flare，124 幀是紅 flare）；紅、藍在 0.4～0.5 幾乎沒有誤判（5、3 幀）。
-  # 黃的認錯會撞到橘色（abort）或紅的（順序亂掉）
-  track_skip: [yellow_flare]
   order_wait_s: 3.0     # 下潛後等 flare 順序最多幾秒（投球之前就收到的話馬上往下走）
   default_order: R-Y-B  # 等不到（或看不懂）水下通訊的順序時用這個；之後才收到的會蓋過它。
                         # 空字串（-p default_order=""）：改成最近的先撞
@@ -119,8 +115,8 @@ root:
                     name: 撞
                     children:
                       - {type: ChaseFlare, name: 對準中間往前撞, labels: '@flare_target', min_score: $min_score,
-                         track_min_score: $track_min_score, track_gate: $track_gate, track_skip: $track_skip,
-                         surge: $surge, after_s: $ram_s, avoid: [orange_flare], find_timeout: 15.0, timeout: 90}
+                         track_min_score: $track_min_score, track_gate: $track_gate,
+                         surge: $surge, after_s: $ram_s, timeout: 90}
                       - {type: MarkHit, name: 記成撞過}
                   - type: Sequence
                     name: 再找一次、撞

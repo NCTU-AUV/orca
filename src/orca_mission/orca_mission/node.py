@@ -31,8 +31,8 @@
 - 狀態：/mission/status（std_msgs/String，JSON，2 Hz）；py_trees_ros 的樹快照
   （py-trees-tree-watcher 可以即時看）；CSV 記錄到 <樹>_<日期_時間>.csv（20 Hz）：實機在目前場次的
   mission/（deploy/laptop/logs/session/<場次>/mission/），模擬在容器的 /logs（deploy/sim/logs/mission/）。
-- 標記（/session/marker）：開始時一筆（帶程式版本），結束（上浮後）一筆，內容都有 run 的名稱，
-  實機用 deploy/slice.sh --match <名稱> 從場次的 rosbag 切出這次任務。
+- 標記（/session/marker）：開始時一筆（帶程式版本），每換一個步驟一筆（「<run> → 下潛」），結束（上浮後）一筆，
+  內容都有 run 的名稱，實機用 deploy/slice.sh --match <名稱> 從場次的 rosbag 切出這次任務。
 """
 import argparse
 import csv
@@ -154,10 +154,13 @@ def find_config(path):
 
 
 class MissionNode(Node):
-    def __init__(self, spec, cameras, limits, interactive, log_path, comms=None, odom=None,
+    def __init__(self, spec, cameras, limits, interactive, run_name, log_path, comms=None, odom=None,
                  start_delay=0.0, kill_switch=False):
         super().__init__('mission')
         self.tree_name = spec.get('name', 'mission')
+        self.run_name = run_name
+        self.mark = Marker(self, 'mission')
+        self.step = None                # 最後一筆步驟標記是哪個節點（見 mark_step）
         self.vehicle = VehicleState()
         self.perception = Perception(cameras)
         self.runner = TaskRunner(Shaper(limits), log=self.say, localizer=Localizer(odom))
@@ -290,12 +293,21 @@ class MissionNode(Node):
                 return self.end(False, 'kill switch 觸發（磁鐵移開），飛控被上鎖' if self.snap.killed
                                 else '飛控在流程中上鎖了（failsafe？）')
         self.tree.tick()
+        self.mark_step()
         status = self.tree.root.status
         if status in (py_trees.common.Status.SUCCESS, py_trees.common.Status.FAILURE):
             tip = self.tree.root.tip()
             why = '' if status == py_trees.common.Status.SUCCESS else \
                 f'（{tip.name}：{tip.feedback_message}）' if tip else ''
             self.end(status == py_trees.common.Status.SUCCESS, f'行為樹 {status.value}{why}')
+
+    def mark_step(self):
+        """樹換到另一個節點時插一筆標記。一次 tick 之內就跑完的節點（例如馬上成立的條件）不算。
+        比的是節點、不是名稱：同一段子樹用好幾次（flare_hit）時名稱一樣，換了還是要標。"""
+        tip = self.tree.root.tip()
+        if tip is not None and tip is not self.step:
+            self.step = tip
+            self.mark(f'{self.run_name} → {tip.name}')
 
     def end(self, ok, message):
         """收尾：已經開始送指令就 MANUAL、全 0、DISARM。"""
@@ -507,12 +519,12 @@ def main(argv=None):
     log_path = os.path.join(folder, f'{run_name}.csv')
     interactive = not (args.no_checklist or args.start_delay > 0)
     kill_switch = os.environ.get('ORCA_KILL_SWITCH', '') == '1'
-    node = MissionNode(spec, cameras, limits, interactive, log_path, comms, odom, args.start_delay, kill_switch)
+    node = MissionNode(spec, cameras, limits, interactive, run_name, log_path, comms, odom, args.start_delay,
+                       kill_switch)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     say(f'行為樹 {path}\n{py_trees.display.unicode_tree(node.tree.root)}\n記錄到 {log_path}')
-    mark = Marker(node, 'mission')
-    mark(f'{run_name} 開始（{git_version()}）', wait=1.0)
+    node.mark(f'{run_name} 開始（{git_version()}）', first=True)
 
     try:
         while node.done is None:
@@ -552,7 +564,7 @@ def main(argv=None):
                 wait_surface(node, executor)
         say(f'記錄在 {log_path}')
         ok = node.done[0]
-        mark(f'{run_name} 結束：{"完成" if ok else "中止"}，{node.done[1]}')
+        node.mark(f'{run_name} 結束：{"完成" if ok else "中止"}，{node.done[1]}')
         time.sleep(0.3)     # 讓結束的標記送出去
         node.flush_csv()
         node.f.close()

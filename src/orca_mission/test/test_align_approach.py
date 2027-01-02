@@ -258,7 +258,7 @@ def test_track_ignores_low_score_off_bearing():
 
 
 def test_track_skip_keeps_strict_threshold():
-    """track_skip 裡的 label（flare_hit 給 yellow_flare：0.4～0.5 的黃框多半是橘色 flare）不放寬。"""
+    """track_skip 裡的 label 不放寬。"""
     frames = lambda i, t: sighting(t, i, label='yellow_flare', bearing=1.0, score=0.45)  # noqa: E731
     task = AlignTo(labels=['yellow_flare'], track_min_score=0.4, track_skip=['yellow_flare'], find_timeout=5.0)
     run(task, frames, 10)
@@ -305,10 +305,47 @@ def test_chase_resumes_when_seen_again():
     assert cmds[-2].target_yaw == -8.0 and all(c.surge == task.p.surge for c in cmds[25:-1])
 
 
-def test_chase_never_seen_fails_in_place():
-    task = chaser(find_timeout=5.0)
-    _, cmds = run(task, lambda i, t: None, 20)
-    assert task.status == Status.FAILED and all(c.surge == 0.0 for c in cmds)
+def chase_turning(task, frames, seconds):
+    """同 run，但船頭每個 tick 直接轉到目標航向。frames(t, heading) → 這一幀看到的列表。回傳 [(t, 指令)]。"""
+    task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
+    heading, out = 0.0, []
+    for i in range(int(seconds / DT)):
+        t = round(i * DT, 6)
+        cmd = task.tick(FakeSnap(t, frames(i, t, heading), heading=heading))
+        heading = cmd.target_yaw
+        out.append((t, cmd))
+        if task.status != Status.RUNNING:
+            break
+    return out
+
+
+def test_chase_never_seen_looks_all_around_then_fails():
+    """一直沒看到：不往前，rescan_s 秒後轉一圈找，轉完都沒有才失敗。"""
+    task = chaser(rescan_s=5.0)
+    out = chase_turning(task, lambda i, t, h: [], 60)
+    assert task.status == Status.FAILED and all(c.surge == 0.0 for _, c in out)
+    assert all(c.target_yaw == 0.0 for t, c in out if t <= 5.0)
+    assert len({c.target_yaw for _, c in out}) == 8        # 45 度一步，整圈都看過
+
+
+def test_chase_looks_around_and_hits_what_it_finds():
+    """一開始的方向沒有柱子，柱子其實在右邊 90 度：自己轉過去找到、接著往前；找到之前不往前。"""
+    def frames(i, t, heading):
+        off = (90.0 - heading + 180.0) % 360.0 - 180.0
+        return [sighting(t, i, 'yellow_flare', bearing=off, heading=heading)] if abs(off) < 25 and t < 25 else []
+    task = chaser(rescan_s=5.0, after_s=3.0)
+    out = chase_turning(task, frames, 60)
+    assert task.status == Status.SUCCEEDED, task.message
+    assert task.outputs == {'flare_target': ['yellow_flare']}
+    moving = [(t, c) for t, c in out if c.surge > 0]
+    assert moving and moving[0][0] > 5.0 and all(c.target_yaw == pytest.approx(90.0) for _, c in moving)
+
+
+def test_chase_ignores_single_frames_while_looking_around():
+    """重新找的時候只閃過一幀（誤判）：不往前。"""
+    task = chaser(rescan_s=2.0)
+    out = chase_turning(task, lambda i, t, h: [sighting(t, i, heading=h)] if i == 40 else [], 60)
+    assert task.status == Status.FAILED and all(c.surge == 0.0 for _, c in out)
 
 
 def test_chase_stays_on_the_same_pole():
@@ -330,26 +367,7 @@ def test_chase_stays_on_the_same_pole():
 
 def test_chase_track_skip_keeps_strict_threshold():
     """track_skip 裡的 label，分數低於 min_score 就不收，方位再近也一樣；其他的在 track_gate 內照收。"""
-    for skip, status in ([], Status.RUNNING), (['red_flare'], Status.FAILED):
-        task = chaser(track_min_score=0.4, track_skip=skip, find_timeout=2.0)
-        run(task, lambda i, t: sighting(t, i, bearing=1.0, score=0.45), 3)
-        assert task.status == status, (skip, task.message)
-
-
-@pytest.mark.parametrize('avoid, bearing, height, status', [
-    (['orange_flare'], 5.0, 0.8, Status.FAILED),      # 在前面、比較近
-    (['orange_flare'], 5.0, 0.3, Status.RUNNING),     # 比柱子遠
-    (['orange_flare'], 25.0, 0.8, Status.RUNNING),    # 在旁邊
-    ([], 5.0, 0.8, Status.RUNNING),                   # 預設不避開（flare_single）
-])
-def test_chase_stops_for_avoided_label_in_the_way(avoid, bearing, height, status):
-    task = ChaseFlare(labels=['red_flare'], avoid=avoid)
-    task.start(FakeSnap(0.0, []), Command(0.0, 0.0, DEPTH, 0.0))
-    for i in range(40):
-        t = round(i * DT, 6)
-        orange = sighting(t, i, 'orange_flare', bearing=bearing, height=height)
-        cmd = task.tick(FakeSnap(t, [sighting(t, i), orange]))
-        if task.status != Status.RUNNING:
-            break
-    assert task.status == status, task.message
-    assert status == Status.RUNNING or cmd.surge == 0.0
+    for skip, moves in ([], True), (['red_flare'], False):
+        task = chaser(track_min_score=0.4, track_skip=skip)
+        _, cmds = run(task, lambda i, t: sighting(t, i, bearing=1.0, score=0.45), 3)
+        assert (cmds[-1].surge > 0) == moves, skip
