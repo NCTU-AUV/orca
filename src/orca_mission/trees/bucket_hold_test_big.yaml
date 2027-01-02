@@ -25,7 +25,11 @@ root:
   type: Sequence
   name: 測試對準
   children:
-    - {type: WaitReady, name: 等就緒, cameras: [bottom], bucket: true, timeout: 60}
+    - type: WaitReady
+      name: 等就緒
+      cameras: [bottom]
+      bucket: true              # 要自己一行：env.sh 用 grep 找這行，決定要不要啟動桶子偵測
+      timeout: 60
     - type: Confirm
       name: 檢查清單
       checklist:

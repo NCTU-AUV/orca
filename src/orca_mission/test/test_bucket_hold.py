@@ -1,7 +1,9 @@
 """維持在盆子正上方（tasks/bucket_hold.py、trees/bucket_hold_test.yaml）：換水深、盆寬，同一組控制參數都要回得來。"""
+import glob
 import math
 import os
 import random
+import re
 
 import pytest
 import yaml
@@ -148,3 +150,16 @@ def test_two_trees_differ_only_in_width_and_depth():
     for t in (small, big):
         t['root']['children'] = [c for c in t['root']['children'] if c['type'] != 'Arm']
     assert small['root'] == big['root']
+
+
+def test_scripts_start_the_bucket_detector():
+    """mission.sh 用 grep 找自己一行的 `bucket: true` 來決定要不要啟動桶子偵測；寫在 {} 裡就找不到，任務會等到逾時。"""
+    def needs_bucket(node):
+        if isinstance(node, dict):
+            return node.get('bucket') is True or any(map(needs_bucket, node.values()))
+        return isinstance(node, list) and any(map(needs_bucket, node))
+
+    for path in glob.glob(os.path.join(os.path.dirname(TREE), '*.yaml')):
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        assert needs_bucket(yaml.safe_load(text)) == bool(re.search('^ *bucket: true', text, re.M)), path
