@@ -50,7 +50,7 @@ def actual_height(label):
 
 def blocking(snap, target, p):
     """前進方向上比目標近的障礙物（avoid 的 label，例如橘色 flare），沒有就 None。
-    p：ApproachFlare 或 ChaseFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
+    p：ApproachFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
     for a in snap.sightings(_labels(p.avoid), p.camera, p.max_age, p.min_score):
         closer = a.height / p.avoid_size > target.height / p.target_size
         if abs(a.bearing) <= p.avoid_bearing and closer:
@@ -250,8 +250,8 @@ class Search(Task):
 
     走的時候（legs、往地圖上的點）一直看：
     - 看到目標持續 see_s 秒：停下來原地掃（掃到就成功）。
-    - 前方 ± block_bearing 度內、估約 block_dist 公尺內有別的 flare 或橘色 flare：
-      停下來原地掃，不撞它（深度固定時船身跟 flare 一樣高；照順序時順手撞掉別支會丟掉 60 分；橘色碰到就 abort）。
+    - 前方 ± block_bearing 度內、估約 block_dist 公尺內有別的 flare（紅黃藍）：
+      停下來原地掃，不撞它（深度固定時船身跟 flare 一樣高；照順序時順手撞掉別支會丟掉 60 分）。
       ignore 裡的（已經撞過的，行為樹給 '@flares_hit'）不擋：撞倒的 flare 躺在旁邊還認得出來，
       2026-12-03 模擬撞完藍的之後一直被它擋住、走不回黃的那邊。
     - 推算的位置再往前 look_ahead 公尺會出 bounds（arena 座標，見 Area）：這段不走了（不撞池壁、不回到門的另一邊）。
@@ -354,12 +354,11 @@ class Search(Task):
         cam = snap.depth + p.cam_offset
         found = None
         ignore = set(_labels(p.ignore))
-        for s in snap.sightings(FLARE_LABELS + ['orange_flare'], p.camera, 0.5, p.min_score):
-            orange = s.label == 'orange_flare'
-            if s.label in targets and not orange:
+        for s in snap.sightings(FLARE_LABELS, p.camera, 0.5, p.min_score):
+            if s.label in targets:
                 found = found or ('target', s)
                 continue
-            if s.label in ignore and not orange:
+            if s.label in ignore:
                 continue
             d = flare_distance(s, cam, p.floor)
             near = d <= p.block_dist if math.isfinite(d) else s.clip_bottom
@@ -573,15 +572,14 @@ class ChaseFlare(Task):
     一看到就開始往前，不等對準；掉幀、看不見的時候也照樣往前，推力不中斷。after_s 從最後一次看到的那一幀算起，
     時間還沒到又看到了：繼續對準，之後再看不見時重新算 after_s（偵測在 2～3 m 常斷 2～3.5 s，2026-12-10 模擬）。
     因為不知道距離，離柱子還很遠就再也看不見時，一樣走完 after_s 秒算成功，不一定撞到。
-    開始後 find_timeout 秒都沒看到：失敗（這段時間停在原地）。
+    還沒看到過柱子時不往前（不知道距離，走完 after_s 就會記成撞過；前一步掃描留下的舊畫面不算看到）：rescan_s 秒都沒看到，就從現在的航向開始重新轉一圈找
+    （ScanFor，每次轉 scan_step 度，看到就停），找到就轉過去、繼續撞；轉完一圈都沒看到才失敗。
 
     不判斷顏色：labels 裡的都當成同一種柱子。同一支柱子的 label 跳來跳去也照樣跟。要撞特定的一支就只給那一個 label
     （flare_hit）；flare_single 給全部，包括橘色。畫面裡有好幾支時，跟方位離現在的目標航向最近的那支；開始跟之後，
     差超過 follow_gate 度的是別支，不跟（撞完之後看到遠處的另一支，不會轉過去）。
     track_min_score、track_gate：分數只有 track_min_score～min_score 的，離目標航向 track_gate 度以內才收；
     track_skip 裡的 label 不放寬。
-    avoid：碰到會 abort 的障礙物（flare_hit 給橘色 flare）。看得到柱子時，它在前方 ± avoid_bearing 度內、而且比柱子近
-    （blocking，比框高）：停下來、失敗。預設不避開。
 
     外面包 AvoidObstacle 時（flare_single_avoid，繞過去而不是失敗），下面三種情形不用閃（ignores）：
     - 船頭離目標航向超過 dodge_yaw_tol 度：一看到柱子就邊走邊轉，還沒轉到時船頭前面的東西不在路上。
@@ -604,11 +602,8 @@ class ChaseFlare(Task):
         track_gate: float = 5.0
         track_skip: list = dataclasses.field(default_factory=list)   # 這些 label 不放寬
         follow_gate: float = 20.0       # 開始跟之後，方位離目標航向超過這個 [deg] 的當成別支柱子
-        find_timeout: float = 10.0
-        avoid: list = dataclasses.field(default_factory=list)        # 擋在前面就停下來的 label
-        avoid_size: float = 1.5         # avoid、目標的實際高度 [m]，只用來比誰近
-        target_size: float = 0.8
-        avoid_bearing: float = 15.0
+        rescan_s: float = 5.0           # 還沒看到過柱子，等這麼久就重新轉一圈找（偵測常斷 2～3.5 s，也含轉過去的時間）
+        scan_step: float = 45.0         # 重新找的時候每次轉幾度（同 ScanFor 的 step）
         dodge_yaw_tol: float = 5.0      # 以下兩個只有外面包 AvoidObstacle 時用到
         commit_s: float = 0.5
 
@@ -621,6 +616,8 @@ class ChaseFlare(Task):
         self.yaw = self.hold.target_yaw
         self.go_t = None                # 開始往前的時間，surge 從這裡 ramp
         self.seen = None                # 最後一次看到的那筆
+        self.wait_t = snap.now          # 從什麼時候開始等看到柱子
+        self.scan = None                # 正在重新找（ScanFor），沒有就 None
         self.close_t = None             # 從什麼時候開始「柱子很近、沒有更近的障礙物」
         self.committed = False          # 到柱子前面了，不再閃
 
@@ -656,27 +653,47 @@ class ChaseFlare(Task):
                 continue
             if self.seen is not None and off > p.follow_gate:
                 continue
+            if self.seen is None and s.t < self.wait_t:
+                continue                # 剛才掃描時拍的舊畫面不算，轉過來之後要真的再看到
             found.append((off, s))
         return min(found, key=lambda f: f[0])[1] if found else None
+
+    def find_again(self, snap):
+        """還沒看到過柱子：先等 rescan_s 秒，還是沒有就轉一圈找。回傳這一步的指令（不往前）。"""
+        p = self.p
+        stop = Command(0.0, 0.0, self.hold.target_depth, self.yaw)
+        if self.scan is None:
+            waited = snap.now - self.wait_t
+            self.feedback = f'找 {"/".join(_labels(p.labels))}（{waited:.1f} s 沒看到）'
+            if waited <= p.rescan_s:
+                return stop
+            # 多轉一步，最後回到原來的方向再看一次：柱子最可能在那裡，第一次看的時候可能剛好偵測不到。
+            # 不估距離（floor = 0），同一個方向看到好幾支時比框高
+            self.scan = ScanFor(labels=p.labels, camera=p.camera, min_score=p.min_score, max_age=p.max_age,
+                                step=p.scan_step, sweep=360.0 + p.scan_step, stop_on_seen=True, floor=0.0, cam_offset=0.0)
+            self.scan.start(snap, stop)
+        cmd = self.scan.tick(snap)
+        self.feedback = f'沒看到柱子，重新找：{self.scan.feedback}'
+        if self.scan.status == Status.FAILED:
+            return self.fail(f'沒看到柱子，重新找也沒有：{self.scan.message}', cmd)
+        if self.scan.status == Status.SUCCEEDED:
+            self.outputs = self.scan.outputs        # 給了好幾個 label 時，這次找到的可能是別支
+            self.yaw, self.wait_t, self.scan = cmd.target_yaw, snap.now, None
+        return cmd
 
     def step(self, snap):
         p = self.p
         depth = self.hold.target_depth
-        s = self.pick(snap)
+        # 重新找的時候由 ScanFor 決定看到了沒（停住、好幾幀才算），不因為轉頭時的一幀就往前
+        s = self.pick(snap) if self.scan is None else None
         if s is not None:
             self.seen = s
             self.go_t = snap.now if self.go_t is None else self.go_t
             if math.isfinite(s.abs_bearing):
                 self.yaw = s.abs_bearing
             self.feedback = f'{s.label} 在畫面 {s.bearing:+.1f}°（{s.score:.2f}），目標航向 {self.yaw:+.1f}°'
-            blocker = blocking(snap, s, p)
-            if blocker is not None:
-                return self.fail(f'{blocker.label} 擋在前面（方位 {blocker.bearing:+.1f}°、框高 {blocker.height:.2f}）',
-                                 Command(0.0, 0.0, depth, self.yaw))
         elif self.seen is None:
-            self.feedback = f'找 {"/".join(_labels(p.labels))}（{self.elapsed(snap):.1f} s 沒看到）'
-            stop = Command(0.0, 0.0, depth, self.yaw)
-            return self.fail('前視沒看到目標', stop) if self.elapsed(snap) > p.find_timeout else stop
+            return self.find_again(snap)
         else:
             gone = snap.now - self.seen.t
             self.feedback = f'看不見 {gone:.1f} / {p.after_s:g} s，照航向 {self.yaw:+.1f}° 往前'

@@ -52,7 +52,7 @@ flowchart TD
   n11 -->|1| n12
   n13{{"⏱ 90 s"}}:::dec
   n11 -->|2| n13
-  n14(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = red_flare/yellow_flare/blue_flare<br/>track_min_score = 0.4<br/>after_s = 6"]):::task
+  n14(["<b>對準中間往前撞（ChaseFlare）</b><br/>labels = red_flare/yellow_flare/blue_flare<br/>track_min_score = 0.4<br/>after_s = 6<br/>scan_step = 30"]):::task
   n13 --> n14
   n15["<b>記成撞過（MarkHit）</b>"]:::mission
   n7 -->|3| n15

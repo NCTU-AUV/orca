@@ -1,7 +1,7 @@
 """撞柱的行為樹（trees/flare_hit.yaml）在平面模型裡跑，加上撞柱相關節點的單元測試。
 
 座標同 harness：x 是出發時的正前方（歸零的航向 0），y 是右邊。legs 的 180° 是往後（−x）。
-flare 的偵測距離照模擬 detect_sweep：紅 4 m、黃藍 6 m、橘 8 m（FlareWorld.RANGE）。
+flare 的偵測距離照模擬 detect_sweep：紅 4 m、黃藍 6 m（FlareWorld.RANGE）。
 
     cd src/orca_mission && python3 -m pytest test/test_flare_flow.py
 """
@@ -23,7 +23,7 @@ from orca_mission.tasks.flare import flare_distance
 TREE = os.path.join(os.path.dirname(__file__), '..', 'trees', 'flare_hit.yaml')
 
 # 從 drum 出發：往後（−x）約 4～5 m 是 flare 帶，三支沿帶子（y）散開，彼此在偵測距離內（撞完一支、
-# 原地掃就看得到下一支），所以這些測試只看決策（順序、最近的、跳過、橘色），不受 legs 怎麼走影響。
+# 原地掃就看得到下一支），所以這些測試只看決策（順序、最近的、跳過），不受 legs 怎麼走影響。
 # legs 走得到遠處的 flare 另外測（test_search_legs_reach_far_flares）
 LAYOUT = {'red_flare': (-4.5, -1.0), 'yellow_flare': (-5.0, 2.5), 'blue_flare': (-3.5, -3.0)}
 
@@ -40,7 +40,6 @@ def test_hits_in_given_order():
     h = run(w, order='R-B-Y')
     assert h.status == Status.SUCCESS, h.logs
     assert w.drops == ['red_flare', 'blue_flare', 'yellow_flare'], (w.drops, h.logs)
-    assert not w.orange_hit
     assert h.runner.mode == Mode.FINISH and not h.armed
 
 
@@ -75,12 +74,12 @@ def nodes(tree, kind):
 
 
 def test_hits_every_flare_the_same_way_as_flare_single():
-    """每一支的撞法、數值都跟 flare_single 一樣。只差在：只跟決定的那個顏色、黃的不放寬分數、避開橘色。"""
+    """每一支的撞法、數值都跟 flare_single 一樣。只差在：只跟決定的那個顏色。"""
     full, (single,) = nodes('flare_hit.yaml', 'ChaseFlare'), nodes('flare_single.yaml', 'ChaseFlare')
     assert len(full) == 8 and all(n == full[0] for n in full)     # 三支＋補撞，各有「再找一次」
     differ = {k for k in {*full[0], *single} if full[0].get(k) != single.get(k)}
-    assert differ == {'labels', 'track_skip', 'avoid', 'find_timeout'}, differ
-    assert full[0]['labels'] == '@flare_target' and full[0]['avoid'] == ['orange_flare']
+    assert differ == {'labels'}, differ
+    assert full[0]['labels'] == '@flare_target'
 
 
 def test_keeps_going_until_flares_leave_the_view():
@@ -125,16 +124,6 @@ def test_garbled_order_falls_back_to_default():
     assert any('看不懂' in line for line in h.logs), h.logs
 
 
-def test_orange_in_the_way_is_not_rammed():
-    """橘色 flare 擋在往黃 flare 的路上：ChaseFlare 停下來、失敗，黃的跳過（之後補撞），
-    整趟都沒碰到橘色。（還不會繞過去）"""
-    w = FlareWorld(LAYOUT, orange_xy=(-3.0, 2.0))
-    h = run(w, order='Y-R-B')
-    assert not w.orange_hit, h.logs
-    assert any('擋在前面' in line for line in h.logs), h.logs
-    assert set(w.drops) >= {'red_flare', 'blue_flare'}, (w.drops, h.logs)
-
-
 def test_missing_flare_is_skipped_and_rest_still_hit():
     """順序第 1 支（紅）不在場上：找到 search_timeout 跳過，之後改成最近的先撞，照樣撞到藍和黃
     （拿不到順序的 60 分，但各 20 分還在）。最後補撞時還在找紅的，整段 600 秒逾時結束（上鎖）。"""
@@ -155,7 +144,6 @@ def test_search_legs_reach_far_flares():
     w = FlareWorld(far)
     h = run(w, order='B-Y-R')
     assert w.drops == ['blue_flare', 'yellow_flare', 'red_flare'], (w.drops, h.logs)
-    assert not w.orange_hit
 
 
 def test_legs_do_not_knock_other_flares():
@@ -165,7 +153,6 @@ def test_legs_do_not_knock_other_flares():
     w = FlareWorld(layout)
     h = run(w, order='B-R-Y')
     assert w.drops and w.drops[0] == 'blue_flare', (w.drops, h.logs)
-    assert not w.orange_hit
 
 
 def test_map_leads_back_to_flare_seen_earlier():
