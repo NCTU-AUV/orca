@@ -80,14 +80,14 @@ deploy/mission.sh bucket_hold_test_big   # 同上，大桶（寬 38 cm）、不�
 deploy/mission.sh drop_test              # 水下放球測試：下潛、停、放球，不用相機
 deploy/mission.sh flare_hit              # 撞柱：從投完球的位置（藍 drum 正上方）出發，照水下通訊的順序撞，收不到用 R-Y-B
 deploy/mission.sh flare_single           # 撞柱測試，只撞一支：離 flare 約 2 m（認得到柱子的距離內）出發，轉頭找、往前走並轉 yaw 把柱子放在畫面中間，離開畫面後再往前 6 秒（-p ram_s=…）；不管顏色，橘色也撞，-p flare=red_flare 只撞紅的
-deploy/mission.sh flare_single_avoid     # 同上，但只撞紅黃藍；途中橘色柱子擋路就繞過去，再重新轉頭找柱子。下水建議加 -p flare=red_flare 或 blue_flare（橘色可能被認成黃的）
+deploy/mission.sh flare_single_avoid     # 同上，但只撞藍色；途中黃色柱子擋路就繞過去，再重新轉頭找藍色。換顏色用 -p flare=… -p avoid=…
 
 deploy/mission.sh sim gate_pass                    # 模擬，資格賽場地；每次船都回到出發位置，會錄 rosbag
 deploy/mission.sh sim drop_ball --start drum       # 模擬，決賽場地，從藍 drum 前方 4 m 出發
 deploy/mission.sh sim drop_ball_bucket --start before_drop   # 模擬，決賽場地，從綠墊前方 5.5 m 出發
 deploy/mission.sh sim flare_hit --start drop       # 模擬，決賽場地，從投完球的位置出發
 deploy/mission.sh sim flare_single --start flare   # 模擬，決賽場地，從一支 flare 旁邊 1.8 m 出發
-deploy/mission.sh sim flare_single_avoid --start flare_avoid -p flare=yellow_flare   # 模擬，離黃色 flare 4 m 出發，橘色搬到中間擋路
+deploy/mission.sh sim flare_single_avoid --start flare_avoid   # 模擬，離藍色 flare 4 m 出發，黃色搬到中間擋路
 deploy/mission.sh sim gate_pass --world final --seed 7   # 決賽場地的隨機佈局，同一個數字佈局一樣
 deploy/mission.sh sim smoke_test --world pool      # 動作測試，空池
 ```

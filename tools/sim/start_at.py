@@ -23,9 +23,9 @@
     flare        離一支紅黃藍 flare FLARE_AWAY 公尺的水面，flare 在船的正左或正右方（船頭一樣朝 arena +y，要轉 yaw 才看得到）。
                  單獨測撞一支（flare_single）：球拿掉，導航當作已經完成。挑哪一支、哪一邊：船衝過去的路上離其他 flare
                  最遠，而且前後都不會碰到池壁。
-    flare_avoid  離一支黃或藍 flare AVOID_AWAY 公尺的水面，一樣在正左或正右方，並把橘色 flare 搬到中間：船前方 AVOID_ORANGE
-                 公尺、往旁邊偏 AVOID_OFFSET 公尺（擋路，但沒有把柱子遮住）。單獨測撞一支加避障（flare_single_avoid）。
-                 不符合比賽規則的擺法（橘色本來在導航門之前），只為了測試。紅的不挑：2 m 外常常認不到。
+    flare_avoid  離藍 flare AVOID_AWAY 公尺的水面，一樣在正左或正右方，並把黃 flare 搬到中間：船前方 AVOID_BETWEEN
+                 公尺、往旁邊偏 AVOID_OFFSET 公尺（擋路，但沒有把藍的遮住）。單獨測撞一支加避障（flare_single_avoid，
+                 預設撞藍閃黃）。位置從黃、藍原本的兩個裡面挑，挑到黃的就把藍的搬過去。
 
 （XML 註解裡不能有兩個連續的減號，產生的註解不要寫指令列的選項。）
 輸出在 sim/worlds/generated/<輸入的檔名去掉 .sdf>_<出發位置>.sdf（不進 git），旁邊的 .start.json 是出發位置
@@ -49,9 +49,9 @@ FLARE_AWAY = 1.8     # START=flare：離 flare 幾公尺。2026-12-30 模擬 7 �
 FLARE_BEYOND = 3.0   # 柱子離開畫面後還會往前約 1 m（flare_single 的 ram_s，預設 3 秒）再滑一段，留這麼長
 FLARE_X = (22.5, 48.5)   # 上面這段路的 x 範圍：主場地裡，離 x = 50 的池壁 1.5 m
 FLARE_CLEAR = 1.0    # 這段路離其他 flare 至少這麼遠
-AVOID_AWAY = 4.0     # START=flare_avoid：離要撞的 flare 幾公尺（黃、藍認得到約 5 m）
-AVOID_ORANGE = 2.2   # 橘色 flare 在船和它中間，離船幾公尺
-AVOID_OFFSET = 0.35  # 橘色往旁邊偏幾公尺，才不會把後面的柱子擋住
+AVOID_AWAY = 4.0     # START=flare_avoid：離要撞的藍 flare 幾公尺（認得到約 5 m）
+AVOID_BETWEEN = 2.2  # 黃 flare 在船和它中間，離船幾公尺
+AVOID_OFFSET = 0.35  # 黃的往旁邊偏幾公尺，才不會把後面的藍柱子擋住
 AVOID_CLEAR = 3.0    # 避障會往旁邊讓開約 2 m，所以這段路離其他 flare、導航門的中心至少這麼遠
 
 
@@ -118,13 +118,13 @@ def to_before_drop(text):
                                         mat_center=[mx, my], where='綠墊正前方 5.5 m')
 
 
-def flare_start(lay, away=FLARE_AWAY, need=FLARE_CLEAR, colours=('red', 'yellow', 'blue'), obstacle='orange_flare'):
+def flare_start(lay, away=FLARE_AWAY, need=FLARE_CLEAR, colours=('red', 'yellow', 'blue'), obstacles=('orange_flare',)):
     """(離其他 flare 最近多遠, 顏色, 船的 x, 船的 y, 'left'|'right')：船沿 x 方向衝過 flare，挑離其他 flare 最遠的。
-    away：離要撞的那支幾公尺；need：至少離別的東西這麼遠；obstacle：除了紅黃藍還要離什麼遠（lay 的哪一個）。"""
+    away：離要撞的那支幾公尺；need：至少離別的東西這麼遠；obstacles：除了紅黃藍還要離什麼遠（lay 的哪幾個）。"""
     best = None
     for colour in colours:
         f = lay['flares'][colour]
-        others = [o for c, o in lay['flares'].items() if c != colour] + [lay[obstacle]]
+        others = [o for c, o in lay['flares'].items() if c != colour] + [lay[k] for k in obstacles]
         for side, sign in (('right', 1), ('left', -1)):       # 船頭朝 +y，右舷是 +x
             x0, x1 = f['x'] - sign * away, f['x'] + sign * FLARE_BEYOND
             lo, hi = min(x0, x1), max(x0, x1)
@@ -148,15 +148,17 @@ def to_flare(text):
 
 def to_flare_avoid(text):
     lay = extract(text)
-    clear, colour, x, y, side = flare_start(lay, AVOID_AWAY, AVOID_CLEAR, ('yellow', 'blue'), 'gate')   # 橘色會搬走
+    _, spot, x, y, side = flare_start(lay, AVOID_AWAY, AVOID_CLEAR, ('yellow', 'blue'), ('gate', 'orange_flare'))
     sign = 1 if side == 'right' else -1
-    orange = dict(x=round(x + sign * AVOID_ORANGE, 3), y=round(y + AVOID_OFFSET, 3))
-    text = set_xy(text, find(text, 'orange_flare'), orange['x'], orange['y'])
+    flares = {**lay['flares'], 'blue': lay['flares'][spot],
+              'yellow': dict(x=round(x + sign * AVOID_BETWEEN, 3), y=round(y + AVOID_OFFSET, 3))}
+    for c in ('blue', 'yellow'):
+        text = set_xy(text, find(text, f'flare_{c}'), flares[c]['x'], flares[c]['y'])
     text = without_ball(move_arena(text, x, y), 'flare_avoid')
-    return after_navigation(text), dict(at='flare_avoid', x=x, y=y, heading='arena +y', flare=colour, side=side,
-                                        orange_flare=orange,
-                                        where=f'{colour} flare 在正{"右" if side == "right" else "左"}方 {AVOID_AWAY:g} m，'
-                                              f'橘色 flare 搬到中間 {AVOID_ORANGE:g} m；任務加 -p flare={colour}_flare')
+    return after_navigation(text), dict(at='flare_avoid', x=x, y=y, heading='arena +y', flare='blue', side=side,
+                                        flares=flares,
+                                        where=f'藍 flare 在正{"右" if side == "right" else "左"}方 {AVOID_AWAY:g} m，'
+                                              f'黃 flare 搬到中間 {AVOID_BETWEEN:g} m')
 
 
 def generate(world, at):
@@ -182,8 +184,8 @@ def generate(world, at):
         with open(layout_src) as f:
             layout = json.load(f)
         layout.update(world=rel, start=start)
-        if 'orange_flare' in start:
-            layout['orange_flare'] = start['orange_flare']      # 搬過了，真值要跟著改
+        if 'flares' in start:
+            layout['flares'] = start['flares']      # 搬過了，真值要跟著改
         with open(layout_dst, 'w') as f:
             json.dump(layout, f, ensure_ascii=False, indent=1)
     elif os.path.exists(layout_dst):

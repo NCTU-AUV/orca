@@ -43,11 +43,6 @@ def flare_distance(s, cam_depth, floor, size=0.8):
     return math.nan
 
 
-def actual_height(label):
-    """柱子的實際高度 [m]（rulebook：橘色 1.5 m，紅黃藍 0.8 m），只用來比誰近。"""
-    return 1.5 if label == 'orange_flare' else 0.8
-
-
 def blocking(snap, target, p):
     """前進方向上比目標近的障礙物（avoid 的 label，例如橘色 flare），沒有就 None。
     p：ApproachFlare 或 ChaseFlare 的參數。遠近用「框高 / 實際高度」比，不估距離。"""
@@ -585,7 +580,7 @@ class ChaseFlare(Task):
 
     外面包 AvoidObstacle 時（flare_single_avoid，繞過去而不是失敗），下面三種情形不用閃（ignores）：
     - 船頭離目標航向超過 dodge_yaw_tol 度：一看到柱子就邊走邊轉，還沒轉到時船頭前面的東西不在路上。
-    - 看到的障礙物都沒有比柱子近（closer）：走不到它那裡。柱子看不見時跟最後看到的那一幀比，
+    - 看到的障礙物都沒有比柱子近（closer，直接比框高：這個任務的柱子都一樣高）：走不到它那裡。柱子看不見時跟最後看到的那一幀比，
       所以柱子被障礙物擋住時照樣會閃。
     - 柱子的下緣已經在畫面外（約 1.5～2.7 m 內）、而且沒有比它近的障礙物，這樣連續 commit_s 秒：之後都不閃了。
       不然撞到柱子後繼續往前，會為了後面的障礙物去閃。
@@ -625,8 +620,8 @@ class ChaseFlare(Task):
         self.committed = False          # 到柱子前面了，不再閃
 
     def closer(self, s):
-        """障礙物 s 比柱子（最後看到的那一幀）近。用「框高 / 實際高度」比，不估距離。"""
-        return s.height / actual_height(s.label) > self.seen.height / actual_height(self.seen.label)
+        """障礙物 s 比柱子（最後看到的那一幀）近：這個任務的柱子都一樣高，所以框比較高的就是比較近的。"""
+        return s.height > self.seen.height
 
     def ignores(self, snap, obstacles):
         if self.seen is None:
